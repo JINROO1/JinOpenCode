@@ -1,0 +1,330 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardReturn
+import androidx.compose.material.icons.filled.CleaningServices
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.dp
+import com.example.proot.AnsiScreenLine
+import com.example.proot.AnsiTerminalBuffer
+import com.example.proot.DeviceCompatibilityReport
+import com.example.ui.theme.DiffAddedText
+import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.ui.theme.ObsidianBg
+import com.example.ui.theme.ObsidianBorder
+import com.example.ui.theme.ObsidianSurface
+import com.example.ui.theme.ObsidianSurfaceElevated
+import com.example.ui.theme.OpenCodeAmber
+import com.example.ui.theme.OpenCodePlanBlue
+import com.example.ui.theme.StatusError
+import com.example.ui.theme.StatusSuccess
+import com.example.ui.theme.TextMuted
+import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.TextSecondary
+
+@Composable
+fun DebianTerminalPane(
+    lines: List<AnsiScreenLine>,
+    isShellRunning: Boolean,
+    workingDir: String,
+    compatibilityReport: DeviceCompatibilityReport,
+    onStartShell: () -> Unit,
+    onSendCommand: (String) -> Unit,
+    onSendControl: (String) -> Unit,
+    onResizeTerminal: (rows: Int, cols: Int) -> Unit = { _, _ -> },
+    onClearTerminal: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var commandInput by rememberSaveable { mutableStateOf("") }
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(lines.size) {
+        if (lines.isNotEmpty()) {
+            listState.animateScrollToItem(lines.lastIndex)
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(ObsidianBg)
+    ) {
+        Surface(
+            color = ObsidianSurface,
+            border = BorderStroke(1.dp, ObsidianBorder),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(if (isShellRunning) StatusSuccess else StatusError)
+                )
+                Spacer(Modifier.width(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = compatibilityReport.executionModeLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = TextPrimary
+                    )
+                    Text(
+                        text = "cwd: $workingDir · page=${compatibilityReport.pageSizeBytes}B · ANSI VT100",
+                        fontFamily = JetBrainsMonoFamily,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextMuted
+                    )
+                }
+
+                IconButton(
+                    onClick = onStartShell,
+                    modifier = Modifier.testTag("terminal_start_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PlayArrow,
+                        contentDescription = "Iniciar shell Debian",
+                        tint = StatusSuccess,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+
+                IconButton(
+                    onClick = { onSendControl("C") },
+                    modifier = Modifier.testTag("terminal_ctrl_c_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Stop,
+                        contentDescription = "Enviar Ctrl+C",
+                        tint = StatusError,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+
+                IconButton(
+                    onClick = onClearTerminal,
+                    modifier = Modifier.testTag("terminal_clear_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.CleaningServices,
+                        contentDescription = "Limpiar terminal",
+                        tint = TextSecondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
+
+        BoxWithConstraints(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+        ) {
+            val cols = (maxWidth.value / 7.5f).toInt().coerceIn(44, 160)
+            val rows = (maxHeight.value / 18.0f).toInt().coerceIn(16, 80)
+
+            LaunchedEffect(rows, cols) {
+                onResizeTerminal(rows, cols)
+            }
+
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 12.dp),
+                contentPadding = PaddingValues(vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                if (lines.isEmpty()) {
+                    item {
+                        Text(
+                            text = "Terminal VT100 lista. Pulsa ▶ o escribe un comando para iniciar la sesión Debian PRoot.",
+                            fontFamily = JetBrainsMonoFamily,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = TextMuted
+                        )
+                    }
+                } else {
+                    items(lines, key = { it.id }) { line ->
+                        val baseColor = when {
+                            line.isError -> StatusError
+                            line.isSystem -> OpenCodePlanBlue
+                            else -> DiffAddedText.copy(alpha = 0.92f)
+                        }
+                        val annotated = remember(line, baseColor) {
+                            AnsiTerminalBuffer.toAnnotatedString(line, baseColor)
+                        }
+                        SelectionContainer {
+                            Text(
+                                text = annotated,
+                                fontFamily = JetBrainsMonoFamily,
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Tactile developer & VT100 quick-key bar
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(ObsidianSurface)
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            val quickTokens = listOf(
+                "ESC" to { onSendControl("ESC") },
+                "TAB" to { onSendControl("TAB") },
+                "CTRL+C" to { onSendControl("C") },
+                "CTRL+D" to { onSendControl("D") },
+                "CTRL+Z" to { onSendControl("Z") },
+                "↑" to { onSendControl("UP") },
+                "↓" to { onSendControl("DOWN") },
+                "ls -la" to { onSendCommand("ls -la") },
+                "uname -a" to { onSendCommand("uname -a") },
+                "cat /etc/os-release" to { onSendCommand("cat /etc/os-release") },
+                "|" to { commandInput += "|" },
+                "/" to { commandInput += "/" },
+                "-" to { commandInput += "-" }
+            )
+            quickTokens.forEach { (label, action) ->
+                Surface(
+                    color = ObsidianSurfaceElevated,
+                    border = BorderStroke(1.dp, ObsidianBorder),
+                    shape = RoundedCornerShape(6.dp),
+                    modifier = Modifier.clickable { action() }
+                ) {
+                    Text(
+                        text = label,
+                        fontFamily = JetBrainsMonoFamily,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextPrimary,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp)
+                    )
+                }
+            }
+        }
+
+        Surface(
+            color = ObsidianSurface,
+            border = BorderStroke(1.dp, ObsidianBorder),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "$",
+                    fontFamily = JetBrainsMonoFamily,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = OpenCodeAmber,
+                    modifier = Modifier.padding(end = 6.dp)
+                )
+                OutlinedTextField(
+                    value = commandInput,
+                    onValueChange = { commandInput = it },
+                    placeholder = {
+                        Text(
+                            text = "Escribe un comando bash (ej: apt update, ls -la, python3 --version)...",
+                            fontFamily = JetBrainsMonoFamily,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = TextMuted
+                        )
+                    },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(
+                        onSend = {
+                            if (commandInput.isNotBlank()) {
+                                val cmd = commandInput
+                                commandInput = ""
+                                onSendCommand(cmd)
+                            }
+                        }
+                    ),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = androidx.compose.ui.graphics.Color.Transparent,
+                        unfocusedBorderColor = androidx.compose.ui.graphics.Color.Transparent,
+                        focusedTextColor = TextPrimary,
+                        unfocusedTextColor = TextPrimary
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("terminal_command_input")
+                )
+                IconButton(
+                    onClick = {
+                        if (commandInput.isNotBlank()) {
+                            val cmd = commandInput
+                            commandInput = ""
+                            onSendCommand(cmd)
+                        }
+                    },
+                    modifier = Modifier.testTag("terminal_run_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardReturn,
+                        contentDescription = "Ejecutar comando",
+                        tint = OpenCodeAmber,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+        }
+    }
+}

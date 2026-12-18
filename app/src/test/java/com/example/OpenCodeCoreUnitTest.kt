@@ -1,0 +1,664 @@
+package com.example
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import com.example.agent.AgentTodoItem
+import com.example.agent.CustomAgentSpec
+import com.example.agent.DebianToolExecutor
+import com.example.agent.DiffLineType
+import com.example.agent.OpencodeProjectConfigLoader
+import com.example.agent.PluginHostManager
+import com.example.agent.SessionShareExporter
+import com.example.agent.ToolCallSerialization
+import com.example.agent.ToolPermissionAction
+import com.example.agent.UnifiedDiffGenerator
+import com.example.agent.WorkspaceSnapshotManager
+import com.example.ai.McpClientManager
+import com.example.ai.McpDiscoveredTool
+import com.example.ai.McpServerConfig
+import com.example.ai.McpTransport
+import com.example.ai.OpenCodeToolSchemas
+import com.example.ai.ProviderCatalog
+import com.example.ai.ProviderProtocol
+import com.example.ai.ToolCallRequest
+import com.example.data.AgentMode
+import com.example.data.DiffRecordEntity
+import com.example.data.MessageEntity
+import com.example.data.MessageRole
+import com.example.data.OpenCodeDatabase
+import com.example.data.SessionEntity
+import com.example.egress.EgressMode
+import com.example.egress.ErrorCategory
+import com.example.egress.LimitPatternMatcher
+import com.example.egress.ProxyRouterHolder
+import com.example.egress.RotationRateLimiter
+import com.example.egress.WarpEgressManager
+import com.example.proot.AnsiTerminalBuffer
+import com.example.proot.DebianInstallState
+import com.example.proot.DebianRootfsInstaller
+import com.example.proot.DeviceCompatibilityInspector
+import com.example.proot.ProotProcessManager
+import com.example.ui.theme.OpenCodeThemePreset
+import com.example.ui.theme.paletteForPreset
+import kotlinx.coroutines.test.runTest
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.io.File
+import java.net.Proxy
+import java.net.URI
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class OpenCodeCoreUnitTest {
+
+    @Test
+    fun unifiedDiffComputesAdditionsAndDeletions() {
+        val before = "line1\nline2\nline3"
+        val after = "line1\nline2_modified\nline3\nline4"
+
+        val diff = UnifiedDiffGenerator.compute("/root/workspace/app.py", before, after)
+
+        assertEquals(2, diff.additions)
+        assertEquals(1, diff.deletions)
+        assertTrue(diff.unifiedDiff.contains("+line2_modified"))
+        assertTrue(diff.unifiedDiff.contains("-line2"))
+        assertTrue(diff.unifiedDiff.contains("+line4"))
+
+        val parsed = UnifiedDiffGenerator.parseUnifiedDiff(diff.unifiedDiff)
+        assertTrue(parsed.any { it.type == DiffLineType.HUNK_HEADER })
+        assertTrue(parsed.any { it.type == DiffLineType.ADDED && it.content == "line4" })
+    }
+
+    @Test
+    fun abiMapsToCorrectDebianArchitecture() {
+        assertEquals("arm64", DeviceCompatibilityInspector.mapAbiToDebianArch("arm64-v8a"))
+        assertEquals("amd64", DeviceCompatibilityInspector.mapAbiToDebianArch("x86_64"))
+        assertEquals("armhf", DeviceCompatibilityInspector.mapAbiToDebianArch("armeabi-v7a"))
+        assertEquals("i386", DeviceCompatibilityInspector.mapAbiToDebianArch("x86"))
+    }
+
+    @Test
+    fun toolSchemasEnforceBuildVsPlanSubagentsDisabledToolsAndMcp() {
+        val mcpSample = listOf(
+            McpDiscoveredTool(
+                serverName = "github",
+                originalName = "search_issues",
+                qualifiedName = "mcp_github_search_issues",
+                description = "Search GitHub issues",
+                inputSchema = JSONObject().put("type", "object").put("properties", JSONObject())
+            )
+        )
+        val buildTools = OpenCodeToolSchemas.openAiToolsJson(
+            mode = AgentMode.BUILD,
+            mcpTools = mcpSample,
+            allowSubagents = true,
+            disabledTools = setOf("websearch")
+        )
+        val buildNames = (0 until buildTools.length()).map {
+            buildTools.getJSONObject(it).getJSONObject("function").getString("name")
+        }
+        assertTrue("bash" in buildNames)
+        assertTrue("write_file" in buildNames)
+        assertTrue("edit_file" in buildNames)
+        assertTrue("patch_file" in buildNames)
+        assertTrue("glob" in buildNames)
+        assertTrue("webfetch" in buildNames)
+        assertFalse("websearch" in buildNames)
+        assertTrue("skill" in buildNames)
+        assertTrue("question" in buildNames)
+        assertTrue("todoread" in buildNames)
+        assertTrue("todowrite" in buildNames)
+        assertTrue("lsp_diagnostics" in buildNames)
+        assertTrue("task" in buildNames)
+        assertTrue("mcp_github_search_issues" in buildNames)
+
+        val planTools = OpenCodeToolSchemas.openAiToolsJson(AgentMode.PLAN, allowSubagents = false)
+        val planNames = (0 until planTools.length()).map {
+            planTools.getJSONObject(it).getJSONObject("function").getString("name")
+        }
+        assertFalse("bash" in planNames)
+        assertFalse("write_file" in planNames)
+        assertFalse("patch_file" in planNames)
+        assertFalse("task" in planNames)
+        assertTrue("read_file" in planNames)
+        assertTrue("glob" in planNames)
+        assertTrue("websearch" in planNames)
+    }
+
+    @Test
+    fun mcpStdioHttpAndAttachmentsSerializationRoundTrip() {
+        val servers = listOf(
+            McpServerConfig(
+                name = "docs",
+                transport = McpTransport.REMOTE_HTTP,
+                url = "https://mcp.example.com/sse",
+                bearerToken = "tok_123",
+                enabled = true
+            ),
+            McpServerConfig(
+                name = "fs",
+                transport = McpTransport.LOCAL_STDIO,
+                commandArgs = listOf("npx", "-y", "@modelcontextprotocol/server-filesystem", "/root/workspace"),
+                enabled = true
+            )
+        )
+        val decodedServers = McpClientManager.decodeList(McpClientManager.encodeList(servers))
+        assertEquals(servers, decodedServers)
+
+        val todos = listOf(
+            AgentTodoItem("t1", "Instalar dependencias", "completed"),
+            AgentTodoItem("t2", "Ejecutar pruebas", "in_progress")
+        )
+        val decodedTodos = ToolCallSerialization.decodeTodos(ToolCallSerialization.encodeTodos(todos))
+        assertEquals(todos, decodedTodos)
+
+        val imgs = listOf("ZmFrZV9iYXNlNjQ=")
+        assertEquals(imgs, ToolCallSerialization.decodeAttachments(ToolCallSerialization.encodeAttachments(imgs)))
+    }
+
+    @Test
+    fun ansiTerminalBufferHandlesColorsTrueColorCarriageReturnAndAltScreen() {
+        val buf = AnsiTerminalBuffer()
+        buf.feedOutput("\u001B[32mOK\u001B[0m paso 1\r\u001B[38;2;255;128;64mRGB\u001B[0m paso 2\n")
+        val snap = buf.snapshotLines()
+        assertEquals(1, snap.size)
+        assertTrue(snap.first().plainText.contains("paso 2"))
+        assertTrue(snap.first().segments.any { it.fgColorHex == 0xFFFF8040 })
+
+        // Alternate screen switch + restore
+        buf.feedOutput("\u001B[?1049hScreenAlt\u001B[?1049l")
+        val restored = buf.snapshotLines()
+        assertEquals(1, restored.size)
+        assertTrue(restored.first().plainText.contains("paso 2"))
+    }
+
+    @Test
+    fun providerCatalogAndThemesIncludeCopilotAndAllPresets() {
+        val zen = ProviderCatalog.findProvider("opencode_zen")
+        assertTrue(zen.hasFreeModels)
+        assertTrue(zen.models.any { it.isFree })
+
+        val bigPickle = ProviderCatalog.findModel("opencode_zen", "big-pickle")
+        assertEquals(200_000, bigPickle.contextTokens)
+        assertEquals("200K", bigPickle.contextWindow)
+
+        val nemotron = ProviderCatalog.findModel("opencode_zen", "nemotron-3-ultra-free")
+        assertEquals(1_048_576, nemotron.contextTokens)
+        assertEquals("1M", nemotron.contextWindow)
+
+        val deepseek = ProviderCatalog.findModel("deepseek", "deepseek-chat")
+        assertEquals(131_072, deepseek.contextTokens)
+        assertEquals("128K", deepseek.contextWindow)
+
+        val sonnet = ProviderCatalog.findModel("anthropic", "claude-sonnet-4-20250514")
+        assertEquals(200_000, sonnet.contextTokens)
+        assertEquals(64_000, sonnet.maxOutputTokens)
+
+        val gpt5 = ProviderCatalog.findModel("openai", "gpt-5")
+        assertEquals(400_000, gpt5.contextTokens)
+        assertEquals("400K", gpt5.contextWindow)
+
+        val gh = ProviderCatalog.findProvider("github_models")
+        assertTrue(gh.hasFreeModels)
+        assertEquals("https://models.inference.ai.azure.com", gh.defaultBaseUrl)
+
+        val copilot = ProviderCatalog.findProvider("github_copilot")
+        assertEquals(ProviderProtocol.GITHUB_COPILOT, copilot.protocol)
+        assertTrue(copilot.models.isNotEmpty())
+
+        val openRouter = ProviderCatalog.findProvider("openrouter")
+        assertTrue(openRouter.models.any { it.id.endsWith(":free") })
+
+        val tokyo = paletteForPreset(OpenCodeThemePreset.TOKYO_NIGHT.name)
+        val nord = paletteForPreset(OpenCodeThemePreset.NORD.name)
+        assertTrue(tokyo.bg != nord.bg)
+    }
+
+    @Test
+    fun opencodeConfigLoadsPermissionsCommandsSkillsStdioMcpPluginsAndSnapshots() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val installer = DebianRootfsInstaller(context)
+        val state = installer.initializeQuickWorkspace()
+        assertTrue(state is DebianInstallState.Installed)
+
+        val db = OpenCodeDatabase.getInstance(context)
+        val dao = db.agentDao()
+        val sessionId = "test-session-parity"
+        val session = SessionEntity(
+            id = sessionId,
+            title = "Test",
+            projectPath = "/root/workspace",
+            mode = AgentMode.BUILD.name,
+            providerId = "opencode_zen",
+            modelId = "nemotron-3-ultra-free"
+        )
+        dao.upsertSession(session)
+
+        File(installer.workspaceDir, "AGENTS.md").writeText("# Reglas\nUsar pytest.")
+        File(installer.workspaceDir, "opencode.json").writeText(
+            """
+            {
+              "plugin": ["@example/audit-plugin"],
+              "permission": {
+                "bash": {
+                  "git status": "allow",
+                  "rm -rf *": "deny",
+                  "*": "ask"
+                },
+                "edit": "allow"
+              },
+              "tools": {
+                "websearch": true
+              },
+              "mcp": {
+                "local_fs": {
+                  "type": "local",
+                  "command": ["npx", "-y", "@modelcontextprotocol/server-filesystem", "/root/workspace"],
+                  "enabled": true
+                }
+              },
+              "provider": {
+                "opencode": {
+                  "models": {
+                    "big-pickle": {
+                      "limit": {
+                        "context": 262144,
+                        "output": 65536
+                      }
+                    }
+                  }
+                }
+              }
+            }
+            """.trimIndent()
+        )
+        File(installer.workspaceDir, ".opencode/commands").mkdirs()
+        File(installer.workspaceDir, ".opencode/commands/review.md").writeText(
+            """
+            ---
+            description: Revisar cambios en archivo
+            agent: plan
+            ---
+            Revisa el archivo ${'$'}1 con detalle: ${'$'}ARGUMENTS
+            """.trimIndent()
+        )
+        File(installer.workspaceDir, ".opencode/skills/android_audit").mkdirs()
+        File(installer.workspaceDir, ".opencode/skills/android_audit/SKILL.md").writeText(
+            """
+            ---
+            name: android_audit
+            description: Audita rendimiento Compose
+            ---
+            Verifica recomposiciones y target de 48dp.
+            """.trimIndent()
+        )
+        File(installer.workspaceDir, ".opencode/plugins").mkdirs()
+        File(installer.workspaceDir, ".opencode/plugins/safety.json").writeText(
+            """
+            {
+              "name": "safety-guard",
+              "beforeToolRules": [
+                {
+                  "tool": "bash",
+                  "argRegex": "dd\\s+if=",
+                  "action": "deny",
+                  "message": "Bloqueado por plugin safety-guard"
+                }
+              ],
+              "tools": [
+                {
+                  "name": "env_check",
+                  "description": "Verifica entorno Debian",
+                  "command": "uname -a"
+                }
+              ]
+            }
+            """.trimIndent()
+        )
+        File(installer.workspaceDir, "src").mkdirs()
+        val appFile = File(installer.workspaceDir, "src/app.py")
+        appFile.writeText("print('ok')\n")
+
+        val proot = ProotProcessManager(context, installer)
+        val pluginHost = PluginHostManager(installer, proot)
+        val executor = DebianToolExecutor(installer, proot, dao, pluginHost = pluginHost)
+        val cfg = executor.loadProjectConfig()
+        assertTrue(cfg.agentsInstructions?.contains("pytest") == true)
+        assertTrue("@example/audit-plugin" in cfg.pluginSpecs)
+        assertTrue(cfg.pluginFiles.any { it.name == "safety" && it.extension == "json" })
+        assertEquals(1, cfg.mcpServers.size)
+        assertEquals(McpTransport.LOCAL_STDIO, cfg.mcpServers.first().transport)
+        assertEquals(1, cfg.customCommands.size)
+        val overriddenBigPickle = ProviderCatalog.resolveModel(
+            providerId = "opencode_zen",
+            modelId = "big-pickle",
+            limitOverrides = cfg.modelLimitOverrides
+        )
+        assertEquals(262_144, overriddenBigPickle.contextTokens)
+        assertEquals(65_536, overriddenBigPickle.maxOutputTokens)
+        assertEquals("256K", overriddenBigPickle.contextWindow)
+        assertEquals(
+            "Revisa el archivo Main.kt con detalle: Main.kt strict",
+            OpencodeProjectConfigLoader.interpolateCommandTemplate(cfg.customCommands.first().template, "Main.kt strict")
+        )
+        assertEquals(
+            ToolPermissionAction.ALLOW,
+            executor.evaluateToolPermission(ToolCallRequest("1", "bash", """{"command":"git status"}"""), cfg, true, false)
+        )
+        assertEquals(
+            ToolPermissionAction.DENY,
+            executor.evaluateToolPermission(ToolCallRequest("2", "bash", """{"command":"rm -rf /"}"""), cfg, true, true)
+        )
+
+        val pluginState = pluginHost.reloadPlugins(cfg, "/root/workspace")
+        assertTrue(pluginState.tools.any { it.toolName == "env_check" })
+        val blockedByPlugin = pluginHost.runBeforeToolHooks(sessionId, "bash", """{"command":"dd if=/dev/zero"}""")
+        assertNotNull(blockedByPlugin.blockedReason)
+
+        // Snapshots: capture -> modify + delete -> /undo -> /redo
+        val snapshotMgr = WorkspaceSnapshotManager(installer, dao)
+        val beforeTree = snapshotMgr.captureTreeMap("/root/workspace")
+        appFile.writeText("print('v2')\n")
+        val newFile = File(installer.workspaceDir, "src/extra.py").apply { writeText("x = 42\n") }
+        val afterTree = snapshotMgr.captureTreeMap("/root/workspace")
+        val recorded = snapshotMgr.recordTurnDiffSnapshot(sessionId, "/root/workspace", "Cambio multi", beforeTree, afterTree)
+        assertNotNull(recorded)
+
+        val undoRes = snapshotMgr.undoLastSnapshot(sessionId)
+        assertNotNull(undoRes)
+        assertEquals("print('ok')\n", appFile.readText())
+        assertFalse(newFile.exists())
+
+        val redoRes = snapshotMgr.redoLastSnapshot(sessionId)
+        assertNotNull(redoRes)
+        assertEquals("print('v2')\n", appFile.readText())
+        assertTrue(newFile.exists())
+
+        // Share export
+        val shareBundle = SessionShareExporter.exportSession(
+            installer = installer,
+            session = session,
+            messages = listOf(MessageEntity("m1", sessionId, MessageRole.USER.name, "Hola OpenCode")),
+            diffs = listOf(
+                DiffRecordEntity(
+                    id = "d1",
+                    sessionId = sessionId,
+                    filePath = "/root/workspace/src/app.py",
+                    beforeContent = "print('ok')\n",
+                    afterContent = "print('v2')\n",
+                    unifiedDiff = "@@ -1 +1 @@\n-print('ok')\n+print('v2')",
+                    additions = 1,
+                    deletions = 1
+                )
+            )
+        )
+        assertTrue(shareBundle.htmlFile.exists())
+        assertTrue(shareBundle.jsonFile.exists())
+        assertTrue(shareBundle.markdownSummary.contains("Hola OpenCode"))
+
+        val skillRes = executor.executeTool(sessionId, ToolCallRequest("s1", "skill", """{"name":"android_audit"}"""))
+        assertFalse(skillRes.isError)
+        assertTrue(skillRes.output.contains("48dp"))
+
+        val globRes = executor.executeTool(sessionId, ToolCallRequest("c1", "glob", """{"pattern":"**/*.py"}"""))
+        assertFalse(globRes.isError)
+        assertTrue(globRes.output.contains("src/app.py"))
+
+        val todoWriteRes = executor.executeTool(
+            sessionId,
+            ToolCallRequest("c2", "todowrite", """{"todos":[{"id":"1","content":"Crear app.py","status":"completed"}]}""")
+        )
+        assertFalse(todoWriteRes.isError)
+        val todoReadRes = executor.executeTool(sessionId, ToolCallRequest("c3", "todoread", "{}"))
+        assertTrue(todoReadRes.output.contains("Crear app.py"))
+
+        val report = DeviceCompatibilityInspector.inspect(context)
+        assertEquals(36, report.apiLevel)
+    }
+
+    @Test
+    fun parityCustomAgentsToolSchemasEditDeleteGrepIncludeAndLspQuery() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val installer = DebianRootfsInstaller(context)
+        installer.initializeQuickWorkspace()
+        val db = OpenCodeDatabase.getInstance(context)
+        val dao = db.agentDao()
+        val sessionId = "test-session-full-parity"
+        dao.upsertSession(
+            SessionEntity(
+                id = sessionId,
+                title = "Parity",
+                projectPath = "/root/workspace",
+                mode = AgentMode.BUILD.name,
+                providerId = "opencode_zen",
+                modelId = "big-pickle"
+            )
+        )
+
+        File(installer.workspaceDir, ".opencode/agents").mkdirs()
+        File(installer.workspaceDir, ".opencode/agents/reviewer.md").writeText(
+            """
+            ---
+            description: Revisa seguridad y estilo
+            mode: subagent
+            steps: 6
+            ---
+            Revisa vulnerabilidades en el proyecto.
+            """.trimIndent()
+        )
+        File(installer.workspaceDir, ".opencode/command").mkdirs()
+        File(installer.workspaceDir, ".opencode/command/lintcheck.md").writeText("Ejecuta lint sobre ${'$'}1")
+        File(installer.workspaceDir, "opencode.json").writeText(
+            """
+            {
+              "agent": {
+                "architect": {
+                  "description": "Diseña arquitectura",
+                  "mode": "primary",
+                  "tools": { "bash": false }
+                }
+              }
+            }
+            """.trimIndent()
+        )
+
+        val proot = ProotProcessManager(context, installer)
+        val executor = DebianToolExecutor(installer, proot, dao)
+        val cfg = executor.loadProjectConfig()
+
+        assertTrue(cfg.customAgents.any { it.name == "reviewer" && it.mode == "subagent" && it.maxSteps == 6 })
+        assertTrue(cfg.customAgents.any { it.name == "architect" && it.mode == "primary" && "bash" in it.disabledTools })
+        assertTrue(cfg.customCommands.any { it.name == "lintcheck" })
+
+        val toolsArr = OpenCodeToolSchemas.openAiToolsJson(
+            mode = AgentMode.BUILD,
+            allowSubagents = true,
+            customSubagents = cfg.customAgents
+        )
+        val toolMap = (0 until toolsArr.length()).associate { idx ->
+            val fn = toolsArr.getJSONObject(idx).getJSONObject("function")
+            fn.getString("name") to fn
+        }
+        assertTrue("lsp_query" in toolMap)
+        assertTrue("delete_file" in toolMap)
+        assertTrue(toolMap["task"]!!.getString("description").contains("reviewer"))
+        assertTrue(toolMap["edit_file"]!!.getJSONObject("parameters").getJSONObject("properties").has("replace_all"))
+        assertTrue(toolMap["grep_search"]!!.getJSONObject("parameters").getJSONObject("properties").has("include"))
+        assertTrue(toolMap["webfetch"]!!.getJSONObject("parameters").getJSONObject("properties").has("format"))
+        assertTrue(toolMap["bash"]!!.getJSONObject("parameters").getJSONObject("properties").has("workdir"))
+
+        // edit_file replace_all + line-trimmed matching
+        val targetPy = File(installer.workspaceDir, "sample_parity.py")
+        targetPy.writeText("def greet():\n    val = 'old'\n    other = 'old'\n")
+        val editAllRes = executor.executeTool(
+            sessionId,
+            ToolCallRequest(
+                "e1",
+                "edit_file",
+                """{"path":"sample_parity.py","old_text":"old","new_text":"new","replace_all":true}"""
+            )
+        )
+        assertFalse(editAllRes.isError)
+        assertEquals("def greet():\n    val = 'new'\n    other = 'new'\n", targetPy.readText())
+
+        val editTrimmedRes = executor.executeTool(
+            sessionId,
+            ToolCallRequest(
+                "e2",
+                "edit_file",
+                """{"path":"sample_parity.py","old_text":"val = 'new'\nother = 'new'","new_text":"    val = 'trimmed'\n    other = 'trimmed'"}"""
+            )
+        )
+        assertFalse(editTrimmedRes.isError)
+        assertTrue(targetPy.readText().contains("trimmed"))
+
+        // grep_search with include filter
+        File(installer.workspaceDir, "notes.txt").writeText("trimmed\n")
+        val grepFiltered = executor.executeTool(
+            sessionId,
+            ToolCallRequest("g1", "grep_search", """{"pattern":"trimmed","include":"*.py"}""")
+        )
+        assertFalse(grepFiltered.isError)
+        assertTrue(grepFiltered.output.contains("sample_parity.py"))
+        assertFalse(grepFiltered.output.contains("notes.txt"))
+
+        // lsp_query documentSymbol fallback
+        val lspQueryRes = executor.executeTool(
+            sessionId,
+            ToolCallRequest("l1", "lsp_query", """{"path":"sample_parity.py","operation":"documentSymbol"}""")
+        )
+        assertFalse(lspQueryRes.isError)
+        assertTrue(lspQueryRes.output.contains("greet"))
+
+        // delete_file + revertDiff restore
+        val delRes = executor.executeTool(
+            sessionId,
+            ToolCallRequest("d1", "delete_file", """{"path":"sample_parity.py"}""")
+        )
+        assertFalse(delRes.isError)
+        assertFalse(targetPy.exists())
+        assertNotNull(delRes.diffRecord)
+        assertTrue(executor.revertDiff(delRes.diffRecord!!))
+        assertTrue(targetPy.exists())
+        assertTrue(targetPy.readText().contains("trimmed"))
+    }
+
+    @Test
+    fun egressLimitClassifierIpKeyRateLimiterAndProxyRouterMatchScriptParity() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+
+        // 1. Precedence: TLS -> NOOP -> ROTATE -> ASK
+        assertEquals(
+            ErrorCategory.TLS,
+            LimitPatternMatcher.classifyError("SSLHandshakeException: certificate verify failed")
+        )
+        assertEquals(
+            ErrorCategory.NOOP,
+            LimitPatternMatcher.classifyError("compaction failed due to usage limit")
+        )
+        assertEquals(
+            ErrorCategory.NOOP,
+            LimitPatternMatcher.classifyError("context_length_exceeded: maximum context")
+        )
+        assertEquals(
+            ErrorCategory.ROTATE,
+            LimitPatternMatcher.classifyError("Free usage limit reached", httpCode = 403)
+        )
+        assertEquals(
+            ErrorCategory.ROTATE,
+            LimitPatternMatcher.classifyError("payment required", httpCode = 402)
+        )
+        assertEquals(
+            ErrorCategory.ROTATE,
+            LimitPatternMatcher.classifyError("Your IP is blocked by firewall")
+        )
+        assertEquals(
+            ErrorCategory.ASK,
+            LimitPatternMatcher.classifyError("Too many requests", httpCode = 429)
+        )
+        assertEquals(
+            ErrorCategory.NONE,
+            LimitPatternMatcher.classifyError("unexpected syntax error in user code", httpCode = 500)
+        )
+
+        // Custom patterns.conf override
+        val tmpDir = File(context.cacheDir, "egress_test_${System.currentTimeMillis()}").apply { mkdirs() }
+        try {
+            val conf = File(tmpDir, "patterns.conf").apply {
+                writeText("rotate=custom_quota_hit|free usage\nnoop=do_not_rotate_me\n")
+            }
+            val custom = LimitPatternMatcher.loadPatterns(conf)
+            assertEquals(ErrorCategory.ROTATE, LimitPatternMatcher.classifyError("CUSTOM_QUOTA_HIT", patterns = custom))
+            assertEquals(ErrorCategory.NOOP, LimitPatternMatcher.classifyError("do_not_rotate_me", patterns = custom))
+
+            // 2. IPv4 + IPv6 /64 prefix key matching (`ip_key` / `same_ip`)
+            assertTrue(LimitPatternMatcher.sameIp("104.28.10.5", "104.28.10.5"))
+            assertFalse(LimitPatternMatcher.sameIp("104.28.10.5", "104.28.10.6"))
+            assertTrue(LimitPatternMatcher.sameIp("2606:4700:1::1", "2606:4700:1:0:abcd::ffff"))
+            assertFalse(LimitPatternMatcher.sameIp("2606:4700:1::1", "2606:4700:2::1"))
+            assertTrue(LimitPatternMatcher.targetMatches("104.28.10.5", "US", "us", "104.28."))
+            assertFalse(LimitPatternMatcher.targetMatches("104.28.10.5", "DE", "US", "104.28."))
+
+            // 3. Anti-loop gate (max 5 rotations / 30 min) and 600s ASK cooldown
+            val limiter = RotationRateLimiter(tmpDir)
+            limiter.resetForTest()
+            val t0 = 1_700_000_000L
+            repeat(5) { idx ->
+                assertTrue("Rotation $idx should be allowed", limiter.tryAcquireRotation(t0 + idx * 10L))
+            }
+            assertFalse("6th rotation in 30m must be blocked", limiter.tryAcquireRotation(t0 + 100L))
+            assertTrue("Rotation allowed after 30m window", limiter.tryAcquireRotation(t0 + 1805L))
+
+            assertTrue(limiter.canAskRateLimit(t0))
+            limiter.markAsked(t0)
+            assertFalse(limiter.canAskRateLimit(t0 + 300L))
+            assertTrue(limiter.canAskRateLimit(t0 + 600L))
+
+            // 4. Cloudflare trace parsing
+            val trace = WarpEgressManager.parseCloudflareTrace(
+                "fl=12f34\nip=104.28.55.12\nloc=US\nwarp=plus\n"
+            )
+            assertEquals("104.28.55.12", trace.ip)
+            assertEquals("US", trace.country)
+            assertEquals("plus", trace.warpStatus)
+            assertTrue(trace.isWarpActive)
+            assertTrue(WarpEgressManager(context, DebianRootfsInstaller(context), ProotProcessManager(context, DebianRootfsInstaller(context))).routeOk(EgressMode.WARP, trace))
+
+            // 5. ProxyRouterHolder NO_PROXY bypass for loopback hosts
+            try {
+                ProxyRouterHolder.updateProxy("http://127.0.0.1:40000")
+                assertEquals(Proxy.NO_PROXY, ProxyRouterHolder.selector.select(URI("http://localhost:4096/session")).first())
+                assertEquals(Proxy.NO_PROXY, ProxyRouterHolder.selector.select(URI("http://127.0.0.1:11434/api/tags")).first())
+                assertEquals(Proxy.NO_PROXY, ProxyRouterHolder.selector.select(URI("http://[::1]:4096/")).first())
+                val remoteProxy = ProxyRouterHolder.selector.select(URI("https://opencode.ai/zen/v1/chat/completions")).first()
+                assertEquals(Proxy.Type.HTTP, remoteProxy.type())
+            } finally {
+                ProxyRouterHolder.updateProxy(null)
+            }
+            // 6. Dangling symlink at etc/resolv.conf must be replaced without ENOENT
+            val installer = DebianRootfsInstaller(context)
+            val etcDir = File(installer.rootfsBaseDir, "etc").apply { mkdirs() }
+            val brokenResolv = File(etcDir, "resolv.conf")
+            brokenResolv.delete()
+            java.nio.file.Files.createSymbolicLink(
+                brokenResolv.toPath(),
+                java.nio.file.Paths.get("/run/systemd/resolve/stub-resolv.conf")
+            )
+            assertTrue(java.nio.file.Files.isSymbolicLink(brokenResolv.toPath()))
+            val egressMgr = WarpEgressManager(context, installer, ProotProcessManager(context, installer))
+            egressMgr.ensureRootfsNetworkAndCerts()
+            assertFalse(java.nio.file.Files.isSymbolicLink(brokenResolv.toPath()))
+            assertTrue(brokenResolv.exists())
+            assertTrue(brokenResolv.readText().contains("1.1.1.1"))
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+}

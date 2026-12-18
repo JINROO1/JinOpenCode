@@ -1,0 +1,493 @@
+package com.example.ai
+
+import com.example.agent.CustomAgentSpec
+import com.example.agent.PluginDiscoveredTool
+import com.example.data.AgentMode
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import org.json.JSONArray
+import org.json.JSONObject
+
+data class ChatTurnMessage(
+    val role: String, // "system", "user", "assistant", "tool"
+    val content: String,
+    val toolCallId: String? = null,
+    val toolName: String? = null,
+    val toolCalls: List<ToolCallRequest> = emptyList(),
+    val imageBase64List: List<String> = emptyList()
+)
+
+data class ToolCallRequest(
+    val id: String,
+    val name: String,
+    val argumentsJson: String
+)
+
+sealed interface AiStreamEvent {
+    data class TextDelta(val delta: String) : AiStreamEvent
+    data class Completed(
+        val fullText: String,
+        val toolCalls: List<ToolCallRequest>,
+        val estimatedTokens: Int = 0,
+        val isPlaceholderNotice: Boolean = false
+    ) : AiStreamEvent
+
+    data class Error(val message: String) : AiStreamEvent
+}
+
+interface AiRepository {
+    fun streamTurn(
+        provider: OpenCodeProvider,
+        modelId: String,
+        apiKey: String?,
+        customBaseUrl: String?,
+        mode: AgentMode,
+        messages: List<ChatTurnMessage>,
+        mcpTools: List<McpDiscoveredTool> = emptyList(),
+        pluginTools: List<PluginDiscoveredTool> = emptyList(),
+        allowSubagents: Boolean = true,
+        disabledTools: Set<String> = emptySet(),
+        contextTokens: Int = 128_000,
+        maxOutputTokens: Int = 16_384,
+        customSubagents: List<CustomAgentSpec> = emptyList()
+    ): Flow<AiStreamEvent>
+}
+
+object OpenCodeToolSchemas {
+    fun openAiToolsJson(
+        mode: AgentMode,
+        mcpTools: List<McpDiscoveredTool> = emptyList(),
+        pluginTools: List<PluginDiscoveredTool> = emptyList(),
+        allowSubagents: Boolean = true,
+        disabledTools: Set<String> = emptySet(),
+        customSubagents: List<CustomAgentSpec> = emptyList()
+    ): JSONArray {
+        val rawTools = mutableListOf<Pair<String, JSONObject>>()
+        fun addTool(name: String, def: JSONObject) {
+            if (name !in disabledTools) {
+                rawTools.add(name to def)
+            }
+        }
+        addTool(
+            "read_file",
+            toolDef(
+                name = "read_file",
+                description = "Lee el contenido de un archivo dentro del entorno Debian con números de línea (o lista un directorio).",
+                props = JSONObject().apply {
+                    put("path", prop("string", "Ruta relativa al workspace (/root/workspace) o absoluta en Debian"))
+                    put("offset", prop("integer", "Línea inicial (1-indexed, opcional)"))
+                    put("limit", prop("integer", "Máximo de líneas a leer (opcional, defecto 200)"))
+                },
+                required = listOf("path")
+            )
+        )
+        addTool(
+            "list_files",
+            toolDef(
+                name = "list_files",
+                description = "Lista archivos y subdirectorios en una ruta del entorno Debian.",
+                props = JSONObject().apply {
+                    put("path", prop("string", "Directorio a explorar (opcional, defecto /root/workspace)"))
+                },
+                required = emptyList()
+            )
+        )
+        addTool(
+            "glob",
+            toolDef(
+                name = "glob",
+                description = "Encuentra rutas de archivos que coincidan con un patrón glob (ej: **/*.py, src/*.kt).",
+                props = JSONObject().apply {
+                    put("pattern", prop("string", "Patrón glob (ej: **/*.py)"))
+                    put("path", prop("string", "Directorio base opcional"))
+                },
+                required = listOf("pattern")
+            )
+        )
+        addTool(
+            "grep_search",
+            toolDef(
+                name = "grep_search",
+                description = "Busca texto o expresiones regulares en archivos dentro del proyecto Debian.",
+                props = JSONObject().apply {
+                    put("pattern", prop("string", "Texto o regex a buscar"))
+                    put("path", prop("string", "Ruta base opcional"))
+                    put("include", prop("string", "Filtro glob opcional de archivos (ej: *.kt, src/**/*.ts)"))
+                },
+                required = listOf("pattern")
+            )
+        )
+        addTool(
+            "webfetch",
+            toolDef(
+                name = "webfetch",
+                description = "Descarga contenido de una URL o documentación en línea y devuelve markdown, texto o html.",
+                props = JSONObject().apply {
+                    put("url", prop("string", "URL http/https a consultar"))
+                    put("format", prop("string", "Formato deseado: markdown (defecto) | text | html"))
+                },
+                required = listOf("url")
+            )
+        )
+        addTool(
+            "websearch",
+            toolDef(
+                name = "websearch",
+                description = "Realiza una búsqueda web de documentación, paquetes o soluciones técnicas y devuelve títulos, URLs y extractos.",
+                props = JSONObject().apply {
+                    put("query", prop("string", "Consulta de búsqueda web"))
+                },
+                required = listOf("query")
+            )
+        )
+        addTool(
+            "skill",
+            toolDef(
+                name = "skill",
+                description = "Carga las instrucciones completas de un skill configurado en .opencode/skills/<nombre>/SKILL.md.",
+                props = JSONObject().apply {
+                    put("name", prop("string", "Nombre del skill a cargar"))
+                },
+                required = listOf("name")
+            )
+        )
+        addTool(
+            "question",
+            toolDef(
+                name = "question",
+                description = "Muestra una pregunta estructurada interactiva al usuario con opciones seleccionables cuando falte definir un requisito.",
+                props = JSONObject().apply {
+                    put("question", prop("string", "Pregunta clara para el usuario"))
+                    put(
+                        "options",
+                        JSONObject().apply {
+                            put("type", "array")
+                            put("items", JSONObject().put("type", "string"))
+                            put("description", "Lista de opciones breves (2-5)")
+                        }
+                    )
+                },
+                required = listOf("question", "options")
+            )
+        )
+        addTool(
+            "todoread",
+            toolDef(
+                name = "todoread",
+                description = "Lee la lista actual de tareas (todos) de la sesión.",
+                props = JSONObject(),
+                required = emptyList()
+            )
+        )
+        addTool(
+            "todowrite",
+            toolDef(
+                name = "todowrite",
+                description = "Actualiza la lista estructurada de tareas (todos) para tareas complejas de múltiples pasos.",
+                props = JSONObject().apply {
+                    put(
+                        "todos",
+                        JSONObject().apply {
+                            put("type", "array")
+                            put("description", "Lista completa actualizada de tareas")
+                            put(
+                                "items",
+                                JSONObject().apply {
+                                    put("type", "object")
+                                    put(
+                                        "properties",
+                                        JSONObject().apply {
+                                            put("id", prop("string", "Identificador único de tarea"))
+                                            put("content", prop("string", "Descripción breve"))
+                                            put("status", prop("string", "pending | in_progress | completed | cancelled"))
+                                        }
+                                    )
+                                }
+                            )
+                        }
+                    )
+                },
+                required = listOf("todos")
+            )
+        )
+        addTool(
+            "lsp_diagnostics",
+            toolDef(
+                name = "lsp_diagnostics",
+                description = "Consulta el servidor LSP del proyecto en Debian (pyright, typescript-language-server, clangd, gopls, rust-analyzer) o validación sintáctica.",
+                props = JSONObject().apply {
+                    put("path", prop("string", "Ruta del archivo a analizar"))
+                },
+                required = listOf("path")
+            )
+        )
+        addTool(
+            "lsp_query",
+            toolDef(
+                name = "lsp_query",
+                description = "Consulta símbolos del documento, hover o definición usando LSP (o análisis estructural integrado).",
+                props = JSONObject().apply {
+                    put("path", prop("string", "Ruta del archivo a inspeccionar"))
+                    put("operation", prop("string", "Operación: documentSymbol (defecto) | hover | definition"))
+                    put("line", prop("integer", "Número de línea (1-indexed, para hover/definition)"))
+                    put("character", prop("integer", "Columna en la línea (1-indexed, opcional)"))
+                },
+                required = listOf("path")
+            )
+        )
+        if (allowSubagents) {
+            val subagentSpecs = customSubagents.filter { it.mode != "primary" }
+            val extraAgentHints = if (subagentSpecs.isNotEmpty()) {
+                " Agentes personalizados disponibles: " + subagentSpecs.joinToString(", ") { "${it.name} (${it.description})" }
+            } else ""
+            val subTypes = (listOf("explore", "general") + subagentSpecs.map { it.name }).distinct().joinToString(" | ")
+            addTool(
+                "task",
+                toolDef(
+                    name = "task",
+                    description = "Lanza un subagente OpenCode aislado ('explore' para búsqueda solo lectura, 'general' para subtarea autónoma, o un subagente configurado) y devuelve su reporte.$extraAgentHints",
+                    props = JSONObject().apply {
+                        put("subagent_type", prop("string", subTypes))
+                        put("description", prop("string", "Título breve de la subtarea"))
+                        put("prompt", prop("string", "Instrucciones detalladas para el subagente"))
+                    },
+                    required = listOf("subagent_type", "prompt")
+                )
+            )
+        }
+        if (mode == AgentMode.BUILD) {
+            addTool(
+                "write_file",
+                toolDef(
+                    name = "write_file",
+                    description = "Crea o sobrescribe un archivo en el workspace Debian y registra el diff para revisión.",
+                    props = JSONObject().apply {
+                        put("path", prop("string", "Ruta del archivo"))
+                        put("content", prop("string", "Contenido completo del archivo"))
+                    },
+                    required = listOf("path", "content")
+                )
+            )
+            addTool(
+                "edit_file",
+                toolDef(
+                    name = "edit_file",
+                    description = "Reemplaza un bloque de texto en un archivo existente y genera un diff unificado.",
+                    props = JSONObject().apply {
+                        put("path", prop("string", "Ruta del archivo"))
+                        put("old_text", prop("string", "Texto actual a reemplazar"))
+                        put("new_text", prop("string", "Nuevo texto de reemplazo"))
+                        put("replace_all", prop("boolean", "Si es true, reemplaza todas las ocurrencias (defecto false)"))
+                    },
+                    required = listOf("path", "old_text", "new_text")
+                )
+            )
+            addTool(
+                "patch_file",
+                toolDef(
+                    name = "patch_file",
+                    description = "Aplica múltiples reemplazos secuenciales sobre un archivo y genera un único diff.",
+                    props = JSONObject().apply {
+                        put("path", prop("string", "Ruta del archivo"))
+                        put(
+                            "edits",
+                            JSONObject().apply {
+                                put("type", "array")
+                                put(
+                                    "items",
+                                    JSONObject().apply {
+                                        put("type", "object")
+                                        put(
+                                            "properties",
+                                            JSONObject().apply {
+                                                put("old_text", prop("string", "Texto a buscar"))
+                                                put("new_text", prop("string", "Texto de reemplazo"))
+                                            }
+                                        )
+                                    }
+                                )
+                            }
+                        )
+                    },
+                    required = listOf("path", "edits")
+                )
+            )
+            addTool(
+                "delete_file",
+                toolDef(
+                    name = "delete_file",
+                    description = "Elimina un archivo del workspace registrando un diff reversible con /undo.",
+                    props = JSONObject().apply {
+                        put("path", prop("string", "Ruta del archivo a eliminar"))
+                    },
+                    required = listOf("path")
+                )
+            )
+            addTool(
+                "bash",
+                toolDef(
+                    name = "bash",
+                    description = "Ejecuta un comando shell dentro del entorno Debian PRoot en /root/workspace.",
+                    props = JSONObject().apply {
+                        put("command", prop("string", "Comando bash a ejecutar"))
+                        put("workdir", prop("string", "Directorio de trabajo opcional en Debian"))
+                        put("timeout", prop("integer", "Timeout en milisegundos (2000-180000, defecto 45000)"))
+                        put("description", prop("string", "Resumen breve de lo que hace el comando"))
+                    },
+                    required = listOf("command")
+                )
+            )
+        }
+
+        mcpTools.forEach { mcp ->
+            addTool(
+                mcp.qualifiedName,
+                JSONObject().apply {
+                    put("type", "function")
+                    put(
+                        "function",
+                        JSONObject().apply {
+                            put("name", mcp.qualifiedName)
+                            put("description", mcp.description)
+                            put("parameters", mcp.inputSchema)
+                        }
+                    )
+                }
+            )
+        }
+
+        pluginTools.forEach { pt ->
+            addTool(
+                pt.toolName,
+                JSONObject().apply {
+                    put("type", "function")
+                    put(
+                        "function",
+                        JSONObject().apply {
+                            put("name", pt.toolName)
+                            put("description", pt.description)
+                            put("parameters", pt.inputSchema)
+                        }
+                    )
+                }
+            )
+        }
+
+        val tools = JSONArray()
+        rawTools.forEach { (_, def) -> tools.put(def) }
+        return tools
+    }
+
+    private fun toolDef(
+        name: String,
+        description: String,
+        props: JSONObject,
+        required: List<String>
+    ): JSONObject = JSONObject().apply {
+        put("type", "function")
+        put(
+            "function",
+            JSONObject().apply {
+                put("name", name)
+                put("description", description)
+                put(
+                    "parameters",
+                    JSONObject().apply {
+                        put("type", "object")
+                        put("properties", props)
+                        put("required", JSONArray(required))
+                    }
+                )
+            }
+        )
+    }
+
+    private fun prop(type: String, description: String): JSONObject = JSONObject().apply {
+        put("type", type)
+        put("description", description)
+    }
+}
+
+class CompositeAiRepository(
+    private val openAiClient: OpenAiCompatibleClient = OpenAiCompatibleClient(),
+    private val anthropicClient: AnthropicClient = AnthropicClient(),
+    private val firebasePlaceholderClient: FirebaseRequiredPlaceholderClient = FirebaseRequiredPlaceholderClient()
+) : AiRepository {
+    override fun streamTurn(
+        provider: OpenCodeProvider,
+        modelId: String,
+        apiKey: String?,
+        customBaseUrl: String?,
+        mode: AgentMode,
+        messages: List<ChatTurnMessage>,
+        mcpTools: List<McpDiscoveredTool>,
+        pluginTools: List<PluginDiscoveredTool>,
+        allowSubagents: Boolean,
+        disabledTools: Set<String>,
+        contextTokens: Int,
+        maxOutputTokens: Int,
+        customSubagents: List<CustomAgentSpec>
+    ): Flow<AiStreamEvent> {
+        return when (provider.protocol) {
+            ProviderProtocol.OPENAI_COMPATIBLE,
+            ProviderProtocol.GITHUB_COPILOT -> openAiClient.streamChat(
+                provider = provider,
+                modelId = modelId,
+                apiKey = apiKey,
+                customBaseUrl = customBaseUrl,
+                mode = mode,
+                messages = messages,
+                mcpTools = mcpTools,
+                pluginTools = pluginTools,
+                allowSubagents = allowSubagents,
+                disabledTools = disabledTools,
+                contextTokens = contextTokens,
+                customSubagents = customSubagents
+            )
+            ProviderProtocol.ANTHROPIC -> anthropicClient.streamChat(
+                provider = provider,
+                modelId = modelId,
+                apiKey = apiKey,
+                customBaseUrl = customBaseUrl,
+                mode = mode,
+                messages = messages,
+                mcpTools = mcpTools,
+                pluginTools = pluginTools,
+                allowSubagents = allowSubagents,
+                disabledTools = disabledTools,
+                maxOutputTokens = maxOutputTokens,
+                customSubagents = customSubagents
+            )
+            ProviderProtocol.FIREBASE_PLACEHOLDER -> firebasePlaceholderClient.streamPlaceholder(
+                modelId = modelId,
+                messages = messages
+            )
+        }
+    }
+}
+
+class FirebaseRequiredPlaceholderClient {
+    fun streamPlaceholder(
+        modelId: String,
+        messages: List<ChatTurnMessage>
+    ): Flow<AiStreamEvent> = flow {
+        val lastUserPrompt = messages.lastOrNull { it.role == "user" }?.content.orEmpty()
+        val sampleResponse = buildString {
+            appendLine("[Aviso: Gemini integrado ($modelId) requiere Firebase AI Logic]")
+            appendLine()
+            appendLine("La configuración de Firebase no fue aceptada durante el asistente inicial, por lo que el proveedor Gemini integrado muestra esta respuesta de ejemplo.")
+            appendLine()
+            appendLine("• Para usar modelos gratuitos reales ahora mismo sin Firebase, selecciona **OpenCode Zen** (por ejemplo `nemotron-3-ultra-free` o `deepseek-v4.1-flash-free`), **OpenRouter (:free)**, **Groq** u **Ollama local** en la pestaña **Modelos**.")
+            appendLine("• Tu última consulta fue: \"${lastUserPrompt.take(120)}\"")
+        }
+        emit(AiStreamEvent.TextDelta(sampleResponse))
+        emit(
+            AiStreamEvent.Completed(
+                fullText = sampleResponse,
+                toolCalls = emptyList(),
+                estimatedTokens = sampleResponse.length / 4,
+                isPlaceholderNotice = true
+            )
+        )
+    }
+}

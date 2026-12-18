@@ -1,0 +1,19 @@
+<resources>
+    <string name="app_name">OpenCode</string>
+    <string name="terminal_service_channel_name">Entorno Linux Debian</string>
+    <string name="terminal_service_channel_desc">Mantiene activos los procesos PRoot de Debian y las descargas del agente en Android 14-16.</string>
+    <string name="terminal_service_title">OpenCode Debian PRoot activo</string>
+    <string name="terminal_service_body">Entorno Linux y sesiones del agente ejecutándose en segundo plano.</string>
+    <string name="action_new_session">Nueva sesión</string>
+    <string name="action_send_prompt">Enviar instrucción</string>
+    <string name="action_stop_generation">Detener agente</string>
+    <string name="action_open_drawer">Abrir panel de sesiones</string>
+    <string name="mode_build">BUILD</string>
+    <string name="mode_plan">PLAN</string>
+    <string name="tab_agent">Agente</string>
+    <string name="tab_diffs">Diffs</string>
+    <string name="tab_terminal">Terminal</string>
+    <string name="tab_debian">Debian</string>
+    <string name="tab_providers">Modelos</string>
+    <string name="firebase_required_notice">Gemini integrado requiere habilitar Firebase AI Logic en AI Studio. Selecciona otro proveedor gratuito (OpenCode Zen, OpenRouter Free) o configura tu API key.</string>
+</resources>

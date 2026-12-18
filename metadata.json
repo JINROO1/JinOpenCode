@@ -1,0 +1,6 @@
+{
+  "name": "OpenCode",
+  "description": "Agente de código OpenCode para Android con terminal Debian en PRoot, modelos gratuitos y visor de diffs.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

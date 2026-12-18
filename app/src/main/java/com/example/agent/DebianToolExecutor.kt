@@ -1,0 +1,805 @@
+package com.example.agent
+
+import com.example.ai.McpClientManager
+import com.example.ai.McpDiscoveredTool
+import com.example.ai.McpServerConfig
+import com.example.ai.ToolCallRequest
+import com.example.data.AgentDao
+import com.example.data.DiffRecordEntity
+import com.example.proot.DebianRootfsInstaller
+import com.example.proot.ProotProcessManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+
+data class WorkspaceFileEntry(
+    val relativePath: String,
+    val debianPath: String,
+    val isDirectory: Boolean,
+    val sizeBytes: Long
+)
+
+data class ToolExecutionOutcome(
+    val output: String,
+    val isError: Boolean = false,
+    val diffRecord: DiffRecordEntity? = null,
+    val summaryLabel: String
+)
+
+class DebianToolExecutor(
+    private val installer: DebianRootfsInstaller,
+    private val prootManager: ProotProcessManager,
+    private val dao: AgentDao,
+    private val mcpClient: McpClientManager = McpClientManager(prootManager),
+    private val lspClient: LspClientManager = LspClientManager(prootManager),
+    private val pluginHost: PluginHostManager? = null,
+    private val webClient: OkHttpClient = com.example.egress.ProxyRouterHolder.buildDynamicClient(
+        connectTimeoutSec = 15L,
+        readTimeoutSec = 20L
+    )
+) {
+    fun evaluateToolPermission(
+        toolCall: ToolCallRequest,
+        projectConfig: OpencodeProjectConfigData,
+        autoApproveSafeTools: Boolean,
+        autoApproveBash: Boolean
+    ): ToolPermissionAction {
+        val args = runCatching { JSONObject(toolCall.argumentsJson) }.getOrDefault(JSONObject())
+        val target = when (toolCall.name) {
+            "bash" -> args.optString("command")
+            "webfetch" -> args.optString("url")
+            "websearch" -> args.optString("query")
+            else -> args.optString("path")
+        }
+        val permToolKey = when (toolCall.name) {
+            "write_file", "edit_file", "patch_file", "delete_file" -> "edit"
+            else -> toolCall.name
+        }
+        OpencodeProjectConfigLoader.evaluatePermission(projectConfig, permToolKey, target)?.let {
+            return it
+        }
+        return when (toolCall.name) {
+            "read_file", "list_files", "glob", "grep_search", "todoread", "todowrite",
+            "lsp_diagnostics", "lsp_query", "webfetch", "websearch", "skill", "question", "task" ->
+                if (autoApproveSafeTools) ToolPermissionAction.ALLOW else ToolPermissionAction.ASK
+            "write_file", "edit_file", "patch_file", "delete_file" -> ToolPermissionAction.ALLOW
+            "bash" -> if (autoApproveBash) ToolPermissionAction.ALLOW else ToolPermissionAction.ASK
+            else -> if (autoApproveBash) ToolPermissionAction.ALLOW else ToolPermissionAction.ASK
+        }
+    }
+
+    fun requiresPermissionApproval(
+        toolCall: ToolCallRequest,
+        autoApproveSafeTools: Boolean,
+        autoApproveBash: Boolean
+    ): Boolean = evaluateToolPermission(
+        toolCall = toolCall,
+        projectConfig = OpencodeProjectConfigData(),
+        autoApproveSafeTools = autoApproveSafeTools,
+        autoApproveBash = autoApproveBash
+    ) != ToolPermissionAction.ALLOW
+
+    suspend fun executeTool(
+        sessionId: String,
+        toolCall: ToolCallRequest,
+        mcpServers: List<McpServerConfig> = emptyList(),
+        mcpTools: List<McpDiscoveredTool> = emptyList(),
+        pluginTools: List<PluginDiscoveredTool> = emptyList(),
+        projectConfig: OpencodeProjectConfigData = loadProjectConfig(),
+        projectPathDebian: String = "/root/workspace"
+    ): ToolExecutionOutcome = withContext(Dispatchers.IO) {
+        val args = runCatching { JSONObject(toolCall.argumentsJson) }.getOrDefault(JSONObject())
+        when (toolCall.name) {
+            "read_file" -> executeReadFile(args, projectPathDebian)
+            "list_files" -> executeListFiles(args, projectPathDebian)
+            "glob" -> executeGlob(args, projectPathDebian)
+            "grep_search" -> executeGrepSearch(args, projectPathDebian)
+            "webfetch" -> executeWebFetch(args)
+            "websearch" -> executeWebSearch(args)
+            "skill" -> executeSkill(args, projectConfig)
+            "todoread" -> executeTodoRead(sessionId)
+            "todowrite" -> executeTodoWrite(sessionId, args)
+            "lsp_diagnostics" -> executeLspDiagnostics(args, projectPathDebian)
+            "lsp_query" -> executeLspQuery(args, projectPathDebian)
+            "write_file" -> executeWriteFile(sessionId, args, projectPathDebian)
+            "edit_file" -> executeEditFile(sessionId, args, projectPathDebian)
+            "patch_file" -> executePatchFile(sessionId, args, projectPathDebian)
+            "delete_file" -> executeDeleteFile(sessionId, args, projectPathDebian)
+            "bash" -> executeBash(args, projectPathDebian)
+            else -> {
+                val matchedPlugin = pluginTools.firstOrNull { it.toolName == toolCall.name }
+                if (matchedPlugin != null && pluginHost != null) {
+                    pluginHost.executePluginTool(sessionId, matchedPlugin.toolName, args)
+                } else {
+                    val matchedMcp = mcpTools.firstOrNull { it.qualifiedName == toolCall.name }
+                    if (matchedMcp != null) {
+                        executeMcpTool(matchedMcp, args, mcpServers)
+                    } else {
+                        ToolExecutionOutcome(
+                            output = "Herramienta desconocida: ${toolCall.name}",
+                            isError = true,
+                            summaryLabel = "Error ${toolCall.name}"
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun revertDiff(diff: DiffRecordEntity): Boolean = withContext(Dispatchers.IO) {
+        val targetFile = resolveWorkspaceOrDebianFile(diff.filePath)
+        runCatching {
+            targetFile.parentFile?.mkdirs()
+            targetFile.writeText(diff.beforeContent)
+            dao.updateDiff(diff.copy(reverted = true))
+            true
+        }.getOrDefault(false)
+    }
+
+    fun listWorkspaceTree(projectPathDebian: String = "/root/workspace"): List<WorkspaceFileEntry> {
+        val workspace = resolveWorkspaceDirHost(projectPathDebian)
+        if (!workspace.exists()) return emptyList()
+        val cleanBase = projectPathDebian.trimEnd('/')
+        val entries = mutableListOf<WorkspaceFileEntry>()
+        workspace.walkTopDown()
+            .onEnter { dir -> dir.name != ".git" && dir.name != "node_modules" }
+            .maxDepth(4)
+            .filter { it != workspace }
+            .take(150)
+            .forEach { file ->
+                val rel = file.relativeTo(workspace).path
+                entries.add(
+                    WorkspaceFileEntry(
+                        relativePath = rel,
+                        debianPath = "$cleanBase/$rel",
+                        isDirectory = file.isDirectory,
+                        sizeBytes = if (file.isFile) file.length() else 0L
+                    )
+                )
+            }
+        return entries.sortedWith(compareBy<WorkspaceFileEntry> { !it.isDirectory }.thenBy { it.relativePath })
+    }
+
+    fun loadProjectConfig(projectPathDebian: String = "/root/workspace"): OpencodeProjectConfigData {
+        return OpencodeProjectConfigLoader.load(installer.rootfsBaseDir, resolveWorkspaceDirHost(projectPathDebian))
+    }
+
+    fun loadProjectAgentsMd(): String? = loadProjectConfig().agentsInstructions
+
+    fun loadOpencodeJsonMcpServers(): List<McpServerConfig> = loadProjectConfig().mcpServers
+
+    private fun executeReadFile(args: JSONObject, projectPathDebian: String): ToolExecutionOutcome {
+        val path = args.optString("path").ifBlank { return ToolExecutionOutcome("Falta parámetro path", true, null, "read_file error") }
+        val file = resolveWorkspaceOrDebianFile(path, projectPathDebian)
+        if (!file.exists()) {
+            return ToolExecutionOutcome("Archivo no encontrado: $path", true, null, "read $path (404)")
+        }
+        if (file.isDirectory) {
+            return executeListFiles(JSONObject().put("path", path), projectPathDebian)
+        }
+        val offset = args.optInt("offset", 1).coerceAtLeast(1)
+        val limit = args.optInt("limit", 200).coerceIn(1, 500)
+        val allLines = file.readLines()
+        val slice = allLines.drop(offset - 1).take(limit)
+        val formatted = slice.mapIndexed { idx, line -> "${offset + idx}| $line" }.joinToString("\n")
+        return ToolExecutionOutcome(
+            output = formatted.ifEmpty { "(archivo vacío)" },
+            isError = false,
+            summaryLabel = "read $path (${slice.size} líneas)"
+        )
+    }
+
+    private fun executeListFiles(args: JSONObject, projectPathDebian: String): ToolExecutionOutcome {
+        val path = args.optString("path", projectPathDebian).ifBlank { projectPathDebian }
+        val dir = resolveWorkspaceOrDebianFile(path, projectPathDebian)
+        if (!dir.exists() || !dir.isDirectory) {
+            return ToolExecutionOutcome("Directorio no encontrado: $path", true, null, "list $path (404)")
+        }
+        val items = dir.listFiles()
+            ?.sortedWith(compareBy<File> { !it.isDirectory }.thenBy { it.name })
+            ?.take(120)
+            ?.joinToString("\n") { f ->
+                if (f.isDirectory) "[DIR]  ${f.name}/" else "[FILE] ${f.name} (${f.length()} B)"
+            }
+            .orEmpty()
+        return ToolExecutionOutcome(
+            output = items.ifEmpty { "(directorio vacío)" },
+            isError = false,
+            summaryLabel = "list $path"
+        )
+    }
+
+    private fun executeGlob(args: JSONObject, projectPathDebian: String): ToolExecutionOutcome {
+        val pattern = args.optString("pattern")
+        if (pattern.isBlank()) {
+            return ToolExecutionOutcome("Falta parámetro pattern", true, null, "glob error")
+        }
+        val basePath = args.optString("path", projectPathDebian).ifBlank { projectPathDebian }
+        val baseDir = resolveWorkspaceOrDebianFile(basePath, projectPathDebian)
+        if (!baseDir.exists()) {
+            return ToolExecutionOutcome("Ruta no encontrada: $basePath", true, null, "glob 404")
+        }
+        val regex = globToRegex(pattern)
+        val matches = baseDir.walkTopDown()
+            .onEnter { it.name != ".git" && it.name != "node_modules" }
+            .maxDepth(7)
+            .filter { it.isFile }
+            .mapNotNull { file ->
+                val rel = file.relativeTo(baseDir).path.replace("\\", "/")
+                if (regex.matches(rel) || regex.matches(file.name)) "/${file.relativeTo(installer.rootfsBaseDir).path}" else null
+            }
+            .take(100)
+            .toList()
+        return ToolExecutionOutcome(
+            output = if (matches.isEmpty()) "Sin archivos para '$pattern'" else matches.joinToString("\n"),
+            isError = false,
+            summaryLabel = "glob '$pattern' (${matches.size})"
+        )
+    }
+
+    private fun globToRegex(glob: String): Regex {
+        val sb = StringBuilder("^")
+        var i = 0
+        while (i < glob.length) {
+            when {
+                glob.startsWith("**/", i) -> {
+                    sb.append("(?:.*/)?")
+                    i += 3
+                }
+                glob.startsWith("**", i) -> {
+                    sb.append(".*")
+                    i += 2
+                }
+                glob[i] == '*' -> {
+                    sb.append("[^/]*")
+                    i++
+                }
+                glob[i] == '?' -> {
+                    sb.append("[^/]")
+                    i++
+                }
+                glob[i] in ".^$+{}[]()|\\" -> {
+                    sb.append("\\").append(glob[i])
+                    i++
+                }
+                else -> {
+                    sb.append(glob[i])
+                    i++
+                }
+            }
+        }
+        sb.append("$")
+        return Regex(sb.toString())
+    }
+
+    private fun executeGrepSearch(args: JSONObject, projectPathDebian: String): ToolExecutionOutcome {
+        val patternStr = args.optString("pattern")
+        if (patternStr.isBlank()) {
+            return ToolExecutionOutcome("Falta parámetro pattern", true, null, "grep error")
+        }
+        val basePath = args.optString("path", projectPathDebian).ifBlank { projectPathDebian }
+        val includePattern = args.optString("include").trim()
+        val includeRegex = includePattern.takeIf { it.isNotBlank() }?.let { globToRegex(it) }
+        val baseDir = resolveWorkspaceOrDebianFile(basePath, projectPathDebian)
+        if (!baseDir.exists()) {
+            return ToolExecutionOutcome("Ruta no encontrada: $basePath", true, null, "grep 404")
+        }
+        val regex = runCatching { Regex(patternStr, RegexOption.IGNORE_CASE) }.getOrNull()
+        val matches = mutableListOf<String>()
+        baseDir.walkTopDown()
+            .onEnter { it.name != ".git" && it.name != "node_modules" }
+            .maxDepth(6)
+            .filter { it.isFile && it.length() < 512_000 }
+            .filter { file ->
+                if (includeRegex == null) true
+                else {
+                    val rel = file.relativeTo(baseDir).path.replace("\\", "/")
+                    includeRegex.matches(rel) || includeRegex.matches(file.name)
+                }
+            }
+            .forEach { file ->
+                if (matches.size >= 60) return@forEach
+                runCatching {
+                    file.readLines().forEachIndexed { idx, line ->
+                        if (matches.size >= 60) return@forEachIndexed
+                        val hit = if (regex != null) regex.containsMatchIn(line) else line.contains(patternStr, ignoreCase = true)
+                        if (hit) {
+                            val rel = file.relativeTo(installer.rootfsBaseDir).path
+                            matches.add("/$rel:${idx + 1}: ${line.trim().take(140)}")
+                        }
+                    }
+                }
+            }
+        return ToolExecutionOutcome(
+            output = if (matches.isEmpty()) "Sin coincidencias para '$patternStr'" else matches.joinToString("\n"),
+            isError = false,
+            summaryLabel = "grep '$patternStr' (${matches.size})"
+        )
+    }
+
+    private fun executeWebFetch(args: JSONObject): ToolExecutionOutcome {
+        val url = args.optString("url").trim()
+        val format = args.optString("format", "markdown").lowercase()
+        if (!url.startsWith("http://") && !url.startsWith("https://")) {
+            return ToolExecutionOutcome("URL inválida (debe iniciar con http:// o https://)", true, null, "webfetch error")
+        }
+        return runCatching {
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", "OpenCode-Android/1.0")
+                .build()
+            webClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    return ToolExecutionOutcome("HTTP ${resp.code} al consultar $url", true, null, "webfetch HTTP ${resp.code}")
+                }
+                val raw = resp.body?.string().orEmpty()
+                val cleaned = when (format) {
+                    "html" -> raw.take(16_000)
+                    "markdown" -> htmlToLightMarkdown(raw).take(14_000)
+                    else -> raw
+                        .replace(Regex("(?is)<script[^>]*>.*?</script>"), " ")
+                        .replace(Regex("(?is)<style[^>]*>.*?</style>"), " ")
+                        .replace(Regex("<[^>]+>"), " ")
+                        .replace(Regex("[ \\t]+"), " ")
+                        .replace(Regex("\\n{3,}"), "\n\n")
+                        .trim()
+                        .take(12_000)
+                }
+                ToolExecutionOutcome(
+                    output = cleaned.ifBlank { "(contenido vacío)" },
+                    isError = false,
+                    summaryLabel = "webfetch ${url.take(32)}"
+                )
+            }
+        }.getOrElse { err ->
+            ToolExecutionOutcome("Error webfetch: ${err.localizedMessage}", true, null, "webfetch error")
+        }
+    }
+
+    private fun htmlToLightMarkdown(raw: String): String {
+        return raw
+            .replace(Regex("(?is)<script[^>]*>.*?</script>"), " ")
+            .replace(Regex("(?is)<style[^>]*>.*?</style>"), " ")
+            .replace(Regex("(?is)<pre[^>]*><code[^>]*>(.*?)</code></pre>")) { "\n```\n${it.groupValues[1].trim()}\n```\n" }
+            .replace(Regex("(?is)<code[^>]*>(.*?)</code>")) { "`${it.groupValues[1].trim()}`" }
+            .replace(Regex("(?is)<h1[^>]*>(.*?)</h1>")) { "\n# ${it.groupValues[1].trim()}\n" }
+            .replace(Regex("(?is)<h2[^>]*>(.*?)</h2>")) { "\n## ${it.groupValues[1].trim()}\n" }
+            .replace(Regex("(?is)<h3[^>]*>(.*?)</h3>")) { "\n### ${it.groupValues[1].trim()}\n" }
+            .replace(Regex("(?is)<li[^>]*>(.*?)</li>")) { "\n- ${it.groupValues[1].trim()}" }
+            .replace(Regex("(?is)<a[^>]+href=['\"]([^'\"]+)['\"][^>]*>(.*?)</a>")) { "[${it.groupValues[2].trim()}](${it.groupValues[1]})" }
+            .replace(Regex("(?i)<br\\s*/?>|</p>|</div>"), "\n")
+            .replace(Regex("<[^>]+>"), " ")
+            .replace("&amp;", "&")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace(Regex("[ \\t]+"), " ")
+            .replace(Regex("\\n{3,}"), "\n\n")
+            .trim()
+    }
+
+    private fun executeWebSearch(args: JSONObject): ToolExecutionOutcome {
+        val query = args.optString("query").trim()
+        if (query.isBlank()) {
+            return ToolExecutionOutcome("Falta parámetro query", true, null, "websearch error")
+        }
+        return runCatching {
+            val encoded = URLEncoder.encode(query, StandardCharsets.UTF_8.name())
+            val req = Request.Builder()
+                .url("https://lite.duckduckgo.com/lite/?q=$encoded")
+                .header("User-Agent", "Mozilla/5.0 (Linux; Android 15) OpenCode-Android/1.0")
+                .build()
+            webClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    return ToolExecutionOutcome("HTTP ${resp.code} en websearch", true, null, "websearch HTTP ${resp.code}")
+                }
+                val html = resp.body?.string().orEmpty()
+                val linkMatches = Regex("""<a[^>]+class=['"]result-link['"][^>]*href=['"]([^'"]+)['"][^>]*>(.*?)</a>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+                    .findAll(html)
+                    .take(8)
+                    .toList()
+                val snippetMatches = Regex("""<td[^>]+class=['"]result-snippet['"][^>]*>(.*?)</td>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+                    .findAll(html)
+                    .take(8)
+                    .toList()
+
+                if (linkMatches.isEmpty()) {
+                    val plainFallback = html
+                        .replace(Regex("<[^>]+>"), " ")
+                        .replace(Regex("\\s+"), " ")
+                        .trim()
+                        .take(4_000)
+                    return ToolExecutionOutcome(
+                        output = plainFallback.ifBlank { "Sin resultados para '$query'." },
+                        isError = false,
+                        summaryLabel = "websearch '${query.take(28)}'"
+                    )
+                }
+
+                val formatted = buildString {
+                    linkMatches.forEachIndexed { idx, match ->
+                        val href = match.groupValues[1]
+                        val title = match.groupValues[2].replace(Regex("<[^>]+>"), "").trim()
+                        val snippet = snippetMatches.getOrNull(idx)?.groupValues?.get(1)
+                            ?.replace(Regex("<[^>]+>"), "")
+                            ?.replace(Regex("\\s+"), " ")
+                            ?.trim()
+                            .orEmpty()
+                        appendLine("${idx + 1}. $title")
+                        appendLine("   URL: $href")
+                        if (snippet.isNotBlank()) appendLine("   $snippet")
+                        appendLine()
+                    }
+                }.trim()
+                ToolExecutionOutcome(
+                    output = formatted,
+                    isError = false,
+                    summaryLabel = "websearch '${query.take(28)}' (${linkMatches.size})"
+                )
+            }
+        }.getOrElse { err ->
+            ToolExecutionOutcome("Error websearch: ${err.localizedMessage}", true, null, "websearch error")
+        }
+    }
+
+    private fun executeSkill(args: JSONObject, projectConfig: OpencodeProjectConfigData): ToolExecutionOutcome {
+        val name = args.optString("name").trim()
+        if (name.isBlank()) {
+            return ToolExecutionOutcome("Falta parámetro name", true, null, "skill error")
+        }
+        val matched = projectConfig.skills.firstOrNull { it.name.equals(name, ignoreCase = true) }
+            ?: return ToolExecutionOutcome(
+                output = "Skill '$name' no encontrado. Disponibles: ${projectConfig.skills.joinToString { it.name }.ifBlank { "ninguno" }}",
+                isError = true,
+                summaryLabel = "skill $name (404)"
+            )
+        return ToolExecutionOutcome(
+            output = "# Skill: ${matched.name}\n${matched.description}\n\n${matched.content}",
+            isError = false,
+            summaryLabel = "skill ${matched.name}"
+        )
+    }
+
+    private suspend fun executeTodoRead(sessionId: String): ToolExecutionOutcome {
+        val session = dao.getSessionById(sessionId)
+        val todos = ToolCallSerialization.decodeTodos(session?.todosJson.orEmpty())
+        val text = if (todos.isEmpty()) {
+            "Sin tareas registradas en la sesión."
+        } else {
+            todos.joinToString("\n") { "[${it.status}] (${it.id}) ${it.content}" }
+        }
+        return ToolExecutionOutcome(text, false, null, "todoread (${todos.size})")
+    }
+
+    private suspend fun executeTodoWrite(sessionId: String, args: JSONObject): ToolExecutionOutcome {
+        val todosArr = args.optJSONArray("todos") ?: JSONArray()
+        val parsed = (0 until todosArr.length()).mapNotNull { i ->
+            val o = todosArr.optJSONObject(i) ?: return@mapNotNull null
+            val content = o.optString("content")
+            if (content.isBlank()) return@mapNotNull null
+            AgentTodoItem(
+                id = o.optString("id").ifBlank { "task_${i + 1}" },
+                content = content,
+                status = o.optString("status", "pending")
+            )
+        }
+        dao.getSessionById(sessionId)?.let { session ->
+            dao.upsertSession(
+                session.copy(
+                    todosJson = ToolCallSerialization.encodeTodos(parsed),
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+        }
+        return ToolExecutionOutcome(
+            output = "Lista de tareas actualizada (${parsed.size} elementos):\n" +
+                parsed.joinToString("\n") { "- [${it.status}] ${it.content}" },
+            isError = false,
+            summaryLabel = "todowrite (${parsed.size} tareas)"
+        )
+    }
+
+    private suspend fun executeLspDiagnostics(args: JSONObject, projectPathDebian: String): ToolExecutionOutcome {
+        val path = args.optString("path").ifBlank {
+            return ToolExecutionOutcome("Falta parámetro path", true, null, "lsp error")
+        }
+        val file = resolveWorkspaceOrDebianFile(path, projectPathDebian)
+        if (!file.exists()) {
+            return ToolExecutionOutcome("Archivo no encontrado: $path", true, null, "lsp 404")
+        }
+        val debPath = toDebianDisplayPath(file)
+        val (hasErrors, report) = lspClient.diagnoseFile(file, debPath)
+        return ToolExecutionOutcome(
+            output = report,
+            isError = hasErrors,
+            summaryLabel = "lsp $debPath (${if (!hasErrors) "OK" else "issues"})"
+        )
+    }
+
+    private suspend fun executeLspQuery(args: JSONObject, projectPathDebian: String): ToolExecutionOutcome {
+        val path = args.optString("path").ifBlank {
+            return ToolExecutionOutcome("Falta parámetro path", true, null, "lsp_query error")
+        }
+        val operation = args.optString("operation", "documentSymbol").ifBlank { "documentSymbol" }
+        val line = args.optInt("line", 1).coerceAtLeast(1)
+        val character = args.optInt("character", 1).coerceAtLeast(1)
+        val file = resolveWorkspaceOrDebianFile(path, projectPathDebian)
+        if (!file.exists()) {
+            return ToolExecutionOutcome("Archivo no encontrado: $path", true, null, "lsp_query 404")
+        }
+        val debPath = toDebianDisplayPath(file)
+        val (hasErrors, report) = lspClient.querySymbolOrNavigation(file, debPath, operation, line, character)
+        return ToolExecutionOutcome(
+            output = report,
+            isError = hasErrors,
+            summaryLabel = "lsp:$operation $debPath"
+        )
+    }
+
+    private suspend fun executeWriteFile(sessionId: String, args: JSONObject, projectPathDebian: String): ToolExecutionOutcome {
+        val path = args.optString("path")
+        if (path.isBlank()) {
+            return ToolExecutionOutcome("Falta parámetro path", true, null, "write error")
+        }
+        val content = args.optString("content", "")
+        val file = resolveWorkspaceOrDebianFile(path, projectPathDebian)
+        val before = if (file.exists() && file.isFile) file.readText() else ""
+        file.parentFile?.mkdirs()
+        file.writeText(content)
+
+        val displayPath = toDebianDisplayPath(file)
+        val diffComp = UnifiedDiffGenerator.compute(displayPath, before, content)
+        val diffEntity = DiffRecordEntity(
+            id = UUID.randomUUID().toString(),
+            sessionId = sessionId,
+            filePath = displayPath,
+            beforeContent = before,
+            afterContent = content,
+            unifiedDiff = diffComp.unifiedDiff,
+            additions = diffComp.additions,
+            deletions = diffComp.deletions
+        )
+        dao.insertDiff(diffEntity)
+        return ToolExecutionOutcome(
+            output = "Archivo guardado en $displayPath (+${diffComp.additions} / -${diffComp.deletions} líneas)",
+            isError = false,
+            diffRecord = diffEntity,
+            summaryLabel = "write $displayPath (+${diffComp.additions}/-${diffComp.deletions})"
+        )
+    }
+
+    private suspend fun executeEditFile(sessionId: String, args: JSONObject, projectPathDebian: String): ToolExecutionOutcome {
+        val path = args.optString("path")
+        val oldText = args.optString("old_text")
+        val newText = args.optString("new_text")
+        val replaceAll = args.optBoolean("replace_all", false)
+        if (path.isBlank() || oldText.isEmpty()) {
+            return ToolExecutionOutcome("Se requieren path y old_text", true, null, "edit error")
+        }
+        val file = resolveWorkspaceOrDebianFile(path, projectPathDebian)
+        if (!file.exists() || !file.isFile) {
+            return ToolExecutionOutcome("Archivo no encontrado: $path", true, null, "edit 404")
+        }
+        val before = file.readText()
+        val after = replaceSmartBlock(before, oldText, newText, replaceAll)
+        if (after == null) {
+            return ToolExecutionOutcome(
+                output = "No se encontró el bloque old_text en $path. Lee el archivo primero para verificar el contenido.",
+                isError = true,
+                summaryLabel = "edit $path (no match)"
+            )
+        }
+        file.writeText(after)
+
+        val displayPath = toDebianDisplayPath(file)
+        val diffComp = UnifiedDiffGenerator.compute(displayPath, before, after)
+        val diffEntity = DiffRecordEntity(
+            id = UUID.randomUUID().toString(),
+            sessionId = sessionId,
+            filePath = displayPath,
+            beforeContent = before,
+            afterContent = after,
+            unifiedDiff = diffComp.unifiedDiff,
+            additions = diffComp.additions,
+            deletions = diffComp.deletions
+        )
+        dao.insertDiff(diffEntity)
+        return ToolExecutionOutcome(
+            output = "Archivo editado en $displayPath (+${diffComp.additions} / -${diffComp.deletions} líneas)",
+            isError = false,
+            diffRecord = diffEntity,
+            summaryLabel = "edit $displayPath (+${diffComp.additions}/-${diffComp.deletions})"
+        )
+    }
+
+    private fun replaceSmartBlock(content: String, oldText: String, newText: String, replaceAll: Boolean): String? {
+        if (content.contains(oldText)) {
+            return if (replaceAll) content.replace(oldText, newText) else content.replaceFirst(oldText, newText)
+        }
+        // Line-trimmed fallback matcher (OpenCode multi-pass edit strategy)
+        val contentLines = content.split("\n")
+        val searchLines = oldText.trimEnd('\n').split("\n")
+        if (searchLines.isEmpty()) return null
+        val matchStartIndices = mutableListOf<Int>()
+        for (i in 0..(contentLines.size - searchLines.size)) {
+            var allMatch = true
+            for (j in searchLines.indices) {
+                if (contentLines[i + j].trim() != searchLines[j].trim()) {
+                    allMatch = false
+                    break
+                }
+            }
+            if (allMatch) {
+                matchStartIndices.add(i)
+                if (!replaceAll) break
+            }
+        }
+        if (matchStartIndices.isEmpty()) return null
+        val updated = contentLines.toMutableList()
+        val replacementLines = newText.trimEnd('\n').split("\n")
+        for (idx in matchStartIndices.reversed()) {
+            repeat(searchLines.size) { updated.removeAt(idx) }
+            updated.addAll(idx, replacementLines)
+        }
+        return updated.joinToString("\n")
+    }
+
+    private suspend fun executePatchFile(sessionId: String, args: JSONObject, projectPathDebian: String): ToolExecutionOutcome {
+        val path = args.optString("path")
+        val edits = args.optJSONArray("edits")
+        if (path.isBlank() || edits == null || edits.length() == 0) {
+            return ToolExecutionOutcome("Se requieren path y edits[]", true, null, "patch error")
+        }
+        val file = resolveWorkspaceOrDebianFile(path, projectPathDebian)
+        if (!file.exists() || !file.isFile) {
+            return ToolExecutionOutcome("Archivo no encontrado: $path", true, null, "patch 404")
+        }
+        val before = file.readText()
+        var current = before
+        for (i in 0 until edits.length()) {
+            val edit = edits.optJSONObject(i) ?: continue
+            val oldText = edit.optString("old_text")
+            val newText = edit.optString("new_text")
+            val replaced = if (oldText.isNotEmpty()) replaceSmartBlock(current, oldText, newText, false) else null
+            if (replaced != null) {
+                current = replaced
+            } else {
+                return ToolExecutionOutcome(
+                    output = "El bloque #${i + 1} no coincide en $path.",
+                    isError = true,
+                    summaryLabel = "patch $path (no match)"
+                )
+            }
+        }
+        file.writeText(current)
+        val displayPath = toDebianDisplayPath(file)
+        val diffComp = UnifiedDiffGenerator.compute(displayPath, before, current)
+        val diffEntity = DiffRecordEntity(
+            id = UUID.randomUUID().toString(),
+            sessionId = sessionId,
+            filePath = displayPath,
+            beforeContent = before,
+            afterContent = current,
+            unifiedDiff = diffComp.unifiedDiff,
+            additions = diffComp.additions,
+            deletions = diffComp.deletions
+        )
+        dao.insertDiff(diffEntity)
+        return ToolExecutionOutcome(
+            output = "Parche aplicado en $displayPath (+${diffComp.additions}/-${diffComp.deletions})",
+            isError = false,
+            diffRecord = diffEntity,
+            summaryLabel = "patch $displayPath (${edits.length()} cambios)"
+        )
+    }
+
+    private suspend fun executeDeleteFile(sessionId: String, args: JSONObject, projectPathDebian: String): ToolExecutionOutcome {
+        val path = args.optString("path").ifBlank {
+            return ToolExecutionOutcome("Falta parámetro path", true, null, "delete_file error")
+        }
+        val file = resolveWorkspaceOrDebianFile(path, projectPathDebian)
+        if (!file.exists() || !file.isFile) {
+            return ToolExecutionOutcome("Archivo no encontrado: $path", true, null, "delete 404")
+        }
+        val before = runCatching { file.readText() }.getOrDefault("")
+        val displayPath = toDebianDisplayPath(file)
+        if (!file.delete()) {
+            return ToolExecutionOutcome("No se pudo eliminar $displayPath", true, null, "delete error")
+        }
+        val diffComp = UnifiedDiffGenerator.compute(displayPath, before, "")
+        val diffEntity = DiffRecordEntity(
+            id = UUID.randomUUID().toString(),
+            sessionId = sessionId,
+            filePath = displayPath,
+            beforeContent = before,
+            afterContent = "",
+            unifiedDiff = diffComp.unifiedDiff,
+            additions = diffComp.additions,
+            deletions = diffComp.deletions
+        )
+        dao.insertDiff(diffEntity)
+        return ToolExecutionOutcome(
+            output = "Archivo eliminado: $displayPath (-${diffComp.deletions} líneas)",
+            isError = false,
+            diffRecord = diffEntity,
+            summaryLabel = "delete $displayPath"
+        )
+    }
+
+    private suspend fun executeBash(args: JSONObject, projectPathDebian: String): ToolExecutionOutcome {
+        val command = args.optString("command")
+        if (command.isBlank()) {
+            return ToolExecutionOutcome("Falta parámetro command", true, null, "bash error")
+        }
+        val workdirArg = args.optString("workdir").trim()
+        val effectiveWorkdir = if (workdirArg.isNotBlank()) {
+            toDebianDisplayPath(resolveWorkspaceOrDebianFile(workdirArg, projectPathDebian))
+        } else {
+            projectPathDebian
+        }
+        val timeoutMs = args.optLong("timeout", 45_000L).coerceIn(2_000L, 180_000L)
+        val result = prootManager.executeCommand(command, workingDirDebian = effectiveWorkdir, timeoutMs = timeoutMs)
+        val combined = buildString {
+            if (result.stdout.isNotBlank()) appendLine(result.stdout)
+            if (result.stderr.isNotBlank()) appendLine("[stderr]\n${result.stderr}")
+            if (isEmpty()) appendLine("(sin salida, exit code ${result.exitCode})")
+            append("[exit=${result.exitCode} · ${if (result.executedWithProot) "PRoot Debian" else "Host Shell"} · ${result.durationMs}ms]")
+        }
+        return ToolExecutionOutcome(
+            output = combined,
+            isError = result.exitCode != 0,
+            summaryLabel = args.optString("description").takeIf { it.isNotBlank() } ?: "bash: ${command.take(36)}"
+        )
+    }
+
+    private suspend fun executeMcpTool(
+        tool: McpDiscoveredTool,
+        args: JSONObject,
+        mcpServers: List<McpServerConfig>
+    ): ToolExecutionOutcome {
+        val server = mcpServers.firstOrNull { it.name == tool.serverName }
+            ?: return ToolExecutionOutcome("Servidor MCP no encontrado: ${tool.serverName}", true, null, "mcp error")
+        val res = mcpClient.callTool(server, tool.originalName, args)
+        return res.fold(
+            onSuccess = { out ->
+                ToolExecutionOutcome(out, false, null, "mcp:${tool.serverName}/${tool.originalName}")
+            },
+            onFailure = { err ->
+                ToolExecutionOutcome("Error MCP: ${err.localizedMessage}", true, null, "mcp error")
+            }
+        )
+    }
+
+    fun resolveWorkspaceDirHost(projectPathDebian: String = "/root/workspace"): File {
+        val clean = projectPathDebian.trim().ifBlank { "/root/workspace" }
+        val rel = if (clean.startsWith("/")) clean.drop(1) else "root/workspace/$clean"
+        val dir = File(installer.rootfsBaseDir, rel).canonicalFile
+        val rootCanonical = installer.rootfsBaseDir.canonicalFile
+        return if (dir.path.startsWith(rootCanonical.path)) dir.apply { mkdirs() } else installer.workspaceDir.apply { mkdirs() }
+    }
+
+    fun resolveWorkspaceOrDebianFile(path: String, projectPathDebian: String = "/root/workspace"): File {
+        installer.workspaceDir.mkdirs()
+        val trimmed = path.trim()
+        val candidate = if (trimmed.startsWith("/")) {
+            File(installer.rootfsBaseDir, trimmed.drop(1))
+        } else {
+            File(resolveWorkspaceDirHost(projectPathDebian), trimmed)
+        }.canonicalFile
+        val rootCanonical = installer.rootfsBaseDir.canonicalFile
+        return if (candidate.path.startsWith(rootCanonical.path)) candidate else resolveWorkspaceDirHost(projectPathDebian)
+    }
+
+    private fun toDebianDisplayPath(file: File): String {
+        val rel = runCatching { file.canonicalFile.relativeTo(installer.rootfsBaseDir.canonicalFile).path }.getOrNull()
+        return if (!rel.isNullOrBlank()) "/$rel" else file.name
+    }
+}

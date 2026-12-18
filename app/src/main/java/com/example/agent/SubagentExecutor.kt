@@ -1,0 +1,227 @@
+package com.example.agent
+
+import com.example.ai.AiRepository
+import com.example.ai.AiStreamEvent
+import com.example.ai.ChatTurnMessage
+import com.example.ai.McpDiscoveredTool
+import com.example.ai.McpServerConfig
+import com.example.ai.OpenCodeProvider
+import com.example.ai.ProviderCatalog
+import com.example.ai.ToolCallRequest
+import com.example.data.AgentMode
+import org.json.JSONObject
+
+private data class ResolvedModelTarget(
+    val provider: OpenCodeProvider,
+    val modelId: String,
+    val apiKey: String?,
+    val baseUrl: String?
+)
+
+class SubagentExecutor(
+    private val aiRepository: AiRepository,
+    private val toolExecutor: DebianToolExecutor
+) {
+    suspend fun runSubagent(
+        sessionId: String,
+        toolCall: ToolCallRequest,
+        provider: OpenCodeProvider,
+        modelId: String,
+        apiKey: String?,
+        customBaseUrl: String?,
+        mcpServers: List<McpServerConfig>,
+        mcpTools: List<McpDiscoveredTool>,
+        pluginTools: List<PluginDiscoveredTool> = emptyList(),
+        projectConfig: OpencodeProjectConfigData = OpencodeProjectConfigData(),
+        projectPathDebian: String = "/root/workspace",
+        allApiKeys: Map<String, String> = emptyMap(),
+        allCustomBaseUrls: Map<String, String> = emptyMap(),
+        onProgressBanner: (String) -> Unit
+    ): ToolExecutionOutcome {
+        val args = runCatching { JSONObject(toolCall.argumentsJson) }.getOrDefault(JSONObject())
+        val subagentType = args.optString("subagent_type", "explore").lowercase()
+        val description = args.optString("description").ifBlank { "Subtarea $subagentType" }
+        val prompt = args.optString("prompt").trim()
+        if (prompt.isEmpty()) {
+            return ToolExecutionOutcome(
+                output = "Falta parámetro prompt para lanzar el subagente.",
+                isError = true,
+                summaryLabel = "task error"
+            )
+        }
+
+        val customSpec = projectConfig.customAgents.firstOrNull {
+            it.name.equals(subagentType, ignoreCase = true) && it.mode != "primary"
+        }
+        val subMode = when {
+            subagentType == "explore" -> AgentMode.PLAN
+            customSpec?.mode == "plan" || customSpec?.mode == "readonly" -> AgentMode.PLAN
+            else -> AgentMode.BUILD
+        }
+        val effectiveDisabledTools = projectConfig.disabledTools + (customSpec?.disabledTools ?: emptySet())
+        val (effectiveProvider, effectiveModelId, effectiveApiKey, effectiveBaseUrl) = resolveModelSpec(
+            spec = customSpec?.model,
+            defaultProvider = provider,
+            defaultModelId = modelId,
+            defaultApiKey = apiKey,
+            defaultBaseUrl = customBaseUrl,
+            allApiKeys = allApiKeys,
+            allCustomBaseUrls = allCustomBaseUrls
+        )
+        val maxSteps = customSpec?.maxSteps ?: 5
+
+        val subHistory = mutableListOf(
+            ChatTurnMessage(
+                role = "system",
+                content = buildString {
+                    appendLine("Eres un subagente aislado de OpenCode ($subagentType) trabajando en $projectPathDebian.")
+                    appendLine("Tarea asignada: $description")
+                    if (!customSpec?.prompt.isNullOrBlank()) {
+                        appendLine("\n--- Instrucciones del subagente ($subagentType) ---")
+                        appendLine(customSpec!!.prompt)
+                    }
+                    appendLine(
+                        if (subMode == AgentMode.PLAN) {
+                            "Modo solo lectura: inspecciona archivos y responde con hallazgos precisos."
+                        } else {
+                            "Ejecuta los pasos necesarios y devuelve un resumen conciso de resultados."
+                        }
+                    )
+                }
+            ),
+            ChatTurnMessage(role = "user", content = prompt)
+        )
+
+        val traceSummaries = mutableListOf<String>()
+        var finalReport = ""
+        var step = 0
+
+        while (step < maxSteps) {
+            step++
+            onProgressBanner("Subagente ($subagentType) · paso $step/$maxSteps...")
+
+            var completed: AiStreamEvent.Completed? = null
+            var errorMsg: String? = null
+
+            aiRepository.streamTurn(
+                provider = effectiveProvider,
+                modelId = effectiveModelId,
+                apiKey = effectiveApiKey,
+                customBaseUrl = effectiveBaseUrl,
+                mode = subMode,
+                messages = subHistory,
+                mcpTools = mcpTools,
+                pluginTools = pluginTools,
+                allowSubagents = false,
+                disabledTools = effectiveDisabledTools
+            ).collect { event ->
+                when (event) {
+                    is AiStreamEvent.TextDelta -> Unit
+                    is AiStreamEvent.Completed -> completed = event
+                    is AiStreamEvent.Error -> errorMsg = event.message
+                }
+            }
+
+            if (errorMsg != null) {
+                return ToolExecutionOutcome(
+                    output = "Error en subagente ($subagentType): $errorMsg",
+                    isError = true,
+                    summaryLabel = "task:$subagentType error"
+                )
+            }
+
+            val done = completed ?: break
+            if (done.toolCalls.isEmpty()) {
+                finalReport = done.fullText
+                break
+            }
+
+            subHistory.add(
+                ChatTurnMessage(
+                    role = "assistant",
+                    content = done.fullText,
+                    toolCalls = done.toolCalls
+                )
+            )
+
+            for (subTc in done.toolCalls) {
+                val subOutcome = if (subTc.name == "task") {
+                    ToolExecutionOutcome(
+                        output = "No se permite recursión de subagentes desde otro subagente.",
+                        isError = true,
+                        summaryLabel = "task bloqueado"
+                    )
+                } else {
+                    onProgressBanner("Subagente ($subagentType): ${subTc.name}...")
+                    toolExecutor.executeTool(
+                        sessionId = sessionId,
+                        toolCall = subTc,
+                        mcpServers = mcpServers,
+                        mcpTools = mcpTools,
+                        pluginTools = pluginTools,
+                        projectConfig = projectConfig,
+                        projectPathDebian = projectPathDebian
+                    )
+                }
+                traceSummaries.add("${subTc.name} -> ${subOutcome.summaryLabel}")
+                subHistory.add(
+                    ChatTurnMessage(
+                        role = "tool",
+                        content = subOutcome.output,
+                        toolCallId = subTc.id,
+                        toolName = subTc.name
+                    )
+                )
+            }
+        }
+
+        val combinedOutput = buildString {
+            appendLine("[Subagente $subagentType: $description]")
+            if (traceSummaries.isNotEmpty()) {
+                appendLine("Acciones: ${traceSummaries.joinToString(" | ")}")
+            }
+            appendLine()
+            append(finalReport.ifBlank { "Subagente finalizó los pasos solicitados." })
+        }.trim()
+
+        return ToolExecutionOutcome(
+            output = combinedOutput,
+            isError = false,
+            summaryLabel = "task:$subagentType ($description)"
+        )
+    }
+
+    private fun resolveModelSpec(
+        spec: String?,
+        defaultProvider: OpenCodeProvider,
+        defaultModelId: String,
+        defaultApiKey: String?,
+        defaultBaseUrl: String?,
+        allApiKeys: Map<String, String>,
+        allCustomBaseUrls: Map<String, String>
+    ): ResolvedModelTarget {
+        val clean = spec?.trim()?.takeIf { it.isNotBlank() }
+            ?: return ResolvedModelTarget(defaultProvider, defaultModelId, defaultApiKey, defaultBaseUrl)
+        if ("/" in clean) {
+            val rawProv = clean.substringBefore("/").lowercase()
+            val rawModel = clean.substringAfter("/")
+            val mappedProvId = when (rawProv) {
+                "opencode" -> "opencode_zen"
+                "github-copilot" -> "github_copilot"
+                "github-models" -> "github_models"
+                "custom" -> "custom_openai"
+                else -> rawProv
+            }
+            val matchedProv = ProviderCatalog.defaultProviders.firstOrNull { it.id == mappedProvId }
+            if (matchedProv != null && rawModel.isNotBlank()) {
+                return ResolvedModelTarget(
+                    provider = matchedProv,
+                    modelId = rawModel,
+                    apiKey = allApiKeys[matchedProv.id] ?: if (matchedProv.id == defaultProvider.id) defaultApiKey else null,
+                    baseUrl = allCustomBaseUrls[matchedProv.id] ?: if (matchedProv.id == defaultProvider.id) defaultBaseUrl else null
+                )
+            }
+        }
+        return ResolvedModelTarget(defaultProvider, clean, defaultApiKey, defaultBaseUrl)
+    }
+}
