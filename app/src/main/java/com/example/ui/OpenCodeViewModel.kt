@@ -1302,6 +1302,17 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                         }
 
                         if (!shouldRotateAndContinue) {
+                            val partial = _streamingText.value.trim()
+                            if (partial.isNotBlank()) {
+                                dao.insertMessage(
+                                    MessageEntity(
+                                        id = UUID.randomUUID().toString(),
+                                        sessionId = sessionId,
+                                        role = MessageRole.ASSISTANT.name,
+                                        content = partial
+                                    )
+                                )
+                            }
                             _agentError.value = streamError
                             break
                         }
@@ -1402,7 +1413,15 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                     }
 
                     toolIteration++
-                    val done = completedEvent ?: break
+                    val effectiveDone = completedEvent ?: if (_streamingText.value.isNotBlank()) {
+                        AiStreamEvent.Completed(
+                            fullText = _streamingText.value.trim(),
+                            toolCalls = emptyList(),
+                            estimatedTokens = (_streamingText.value.length / 4).coerceAtLeast(1)
+                        )
+                    } else null
+
+                    val done = effectiveDone ?: break
                     totalTokensAdded += done.estimatedTokens
 
                     if (done.toolCalls.isEmpty()) {
