@@ -412,7 +412,7 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             val sessionId = _activeSessionId.value ?: return@launch
             val session = dao.getSessionById(sessionId) ?: return@launch
-            dao.upsertSession(session.copy(title = clean, updatedAt = System.currentTimeMillis()))
+            dao.updateSession(session.copy(title = clean, updatedAt = System.currentTimeMillis()))
             _statusToast.value = "Sesión renombrada: $clean"
         }
     }
@@ -436,7 +436,7 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             val sessionId = _activeSessionId.value ?: return@launch
             val session = dao.getSessionById(sessionId) ?: return@launch
-            dao.upsertSession(session.copy(mode = targetMode.name, updatedAt = System.currentTimeMillis()))
+            dao.updateSession(session.copy(mode = targetMode.name, updatedAt = System.currentTimeMillis()))
         }
     }
 
@@ -606,7 +606,7 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
             val sessionId = _activeSessionId.value ?: return@launch
             val session = dao.getSessionById(sessionId) ?: return@launch
             val nextMode = if (session.mode == AgentMode.BUILD.name) AgentMode.PLAN else AgentMode.BUILD
-            dao.upsertSession(session.copy(mode = nextMode.name, updatedAt = System.currentTimeMillis()))
+            dao.updateSession(session.copy(mode = nextMode.name, updatedAt = System.currentTimeMillis()))
         }
     }
 
@@ -615,7 +615,7 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
             preferences.setActiveModel(providerId, modelId)
             val sessionId = _activeSessionId.value ?: return@launch
             val session = dao.getSessionById(sessionId) ?: return@launch
-            dao.upsertSession(
+            dao.updateSession(
                 session.copy(
                     providerId = providerId,
                     modelId = modelId,
@@ -1188,7 +1188,7 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                 } else {
                     session.title
                 }
-                dao.upsertSession(session.copy(title = updatedTitle, updatedAt = System.currentTimeMillis()))
+                dao.updateSession(session.copy(title = updatedTitle, updatedAt = System.currentTimeMillis()))
 
                 dao.insertMessage(
                     MessageEntity(
@@ -1554,7 +1554,7 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                 localServer.broadcastEvent("session.idle", JSONObject().put("sessionID", sessionId))
 
                 dao.getSessionById(sessionId)?.let { latest ->
-                    dao.upsertSession(
+                    dao.updateSession(
                         latest.copy(
                             tokenEstimate = latest.tokenEstimate + totalTokensAdded,
                             updatedAt = System.currentTimeMillis()
