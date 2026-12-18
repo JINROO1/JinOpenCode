@@ -972,6 +972,51 @@ class OpenCodeCoreUnitTest {
         assertTrue(multiOutcome.output.contains("Main.kt"))
         assertTrue(multiOutcome.output.contains("class Calculator"))
         assertTrue(multiOutcome.output.contains("fun main()"))
+
+        // 3. Probar batch_replace
+        val batchCall = ToolCallRequest(
+            id = "batch_1",
+            name = "batch_replace",
+            argumentsJson = JSONObject()
+                .put("find", "Calculator")
+                .put("replace", "TaxCalculator")
+                .put("include", "*.kt")
+                .toString()
+        )
+        val batchOutcome = executor.executeTool("test_sess", batchCall)
+        assertFalse(batchOutcome.isError)
+        assertTrue(batchOutcome.output.contains("2 archivos modificados"))
+        assertTrue(testFile1.readText().contains("TaxCalculator"))
+        assertTrue(testFile2.readText().contains("TaxCalculator"))
+
+        // 4. Probar job_manager list
+        val jobCall = ToolCallRequest(
+            id = "job_1",
+            name = "job_manager",
+            argumentsJson = JSONObject().put("action", "list").toString()
+        )
+        val jobOutcome = executor.executeTool("test_sess", jobCall)
+        assertFalse(jobOutcome.isError)
+        assertNotNull(jobOutcome.output)
+
+        // 5. Probar list_ports
+        val portsCall = ToolCallRequest(
+            id = "ports_1",
+            name = "list_ports",
+            argumentsJson = "{}"
+        )
+        val portsOutcome = executor.executeTool("test_sess", portsCall)
+        assertFalse(portsOutcome.isError)
+        assertNotNull(portsOutcome.output)
+
+        // 6. Probar git_status
+        val gitCall = ToolCallRequest(
+            id = "git_1",
+            name = "git_status",
+            argumentsJson = "{}"
+        )
+        val gitOutcome = executor.executeTool("test_sess", gitCall)
+        assertNotNull(gitOutcome.output)
     }
 }
 
