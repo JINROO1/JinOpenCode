@@ -16,7 +16,7 @@ import kotlinx.coroutines.flow.map
 private val Context.openCodeDataStore by preferencesDataStore(name = "opencode_prefs")
 
 data class ProviderSettingsState(
-    val activeProviderId: String = "opencode-free",
+    val activeProviderId: String = "bansos",
     val activeModelId: String = "deepseek-v4.1-flash-free",
     val apiKeys: Map<String, String> = emptyMap(),
     val customBaseUrls: Map<String, String> = emptyMap(),
@@ -74,7 +74,7 @@ class ProviderPreferences(private val context: Context) {
             resumeMsg = prefs[resumeMsgKey]?.takeIf { it.isNotBlank() } ?: defaults.resumeMsg
         )
         ProviderSettingsState(
-            activeProviderId = prefs[activeProviderKey] ?: "opencode-free",
+            activeProviderId = prefs[activeProviderKey] ?: "bansos",
             activeModelId = prefs[activeModelKey] ?: "deepseek-v4.1-flash-free",
             apiKeys = keys,
             customBaseUrls = urls,

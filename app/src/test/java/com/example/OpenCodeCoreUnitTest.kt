@@ -692,60 +692,54 @@ class OpenCodeCoreUnitTest {
     }
 
     @Test
-    fun testOpencodeFreeClientContract() {
-        // 1. Acuñado de Session ID v2
-        val sid = com.example.ai.OpencodeFreeClient.generateSessionId()
+    fun testBansosClientContract() {
+        // 1. Acuñado de Session ID y Request ID v3
+        val sid = com.example.ai.BansosClient.generateSessionId()
         assertEquals(30, sid.length)
         assertTrue(sid.startsWith("ses_"))
-        assertTrue(com.example.ai.OpencodeFreeClient.isValidSessionId(sid))
-        assertFalse(com.example.ai.OpencodeFreeClient.isValidSessionId("ses_android_default"))
-        assertFalse(com.example.ai.OpencodeFreeClient.isValidSessionId("invalid_session"))
+        assertTrue(com.example.ai.BansosClient.SESSION_REGEX.matches(sid))
 
-        // 2. Project ID sha1 40 hex chars
-        val pidDir = com.example.ai.OpencodeFreeClient.computeProjectId("/root/workspace", null)
-        assertEquals(40, pidDir.length)
-        assertTrue(pidDir.matches(Regex("^[0-9a-f]{40}$")))
+        val reqId = com.example.ai.BansosClient.generateRequestId()
+        assertTrue(reqId.startsWith("msg_"))
 
-        val pidGit = com.example.ai.OpencodeFreeClient.computeProjectId("/root/workspace", "https://github.com/JINROO1/JinOpenCode.git")
-        assertEquals(40, pidGit.length)
-        assertTrue(pidGit.matches(Regex("^[0-9a-f]{40}$")))
-
-        // 3. Validación local de modelos gratuitos
-        assertTrue(com.example.ai.OpencodeFreeClient.isValidFreeModel("deepseek-v4.1-flash-free"))
-        assertTrue(com.example.ai.OpencodeFreeClient.isValidFreeModel("big-pickle"))
-        assertTrue(com.example.ai.OpencodeFreeClient.isValidFreeModel("muse-ember-1.1-free"))
-        assertFalse(com.example.ai.OpencodeFreeClient.isValidFreeModel("gpt-5"))
-        assertFalse(com.example.ai.OpencodeFreeClient.isValidFreeModel("claude-sonnet-4"))
-
-        // 4. Catálogo de proveedores registra opencode-free
-        val provider = ProviderCatalog.findProvider("opencode-free")
+        // 2. Catálogo de modelos registra bansos con OpenCode y KiloCode
+        val provider = ProviderCatalog.findProvider("bansos")
         assertNotNull(provider)
-        assertEquals("opencode-free", provider.id)
-        assertEquals(ProviderProtocol.OPENCODE_FREE, provider.protocol)
+        assertEquals("bansos", provider.id)
+        assertEquals(ProviderProtocol.BANSOS, provider.protocol)
         assertTrue(provider.models.any { it.id == "deepseek-v4.1-flash-free" })
         assertTrue(provider.models.any { it.id == "big-pickle" })
+        assertTrue(provider.models.any { it.id == "kilo-auto/free" })
+        assertTrue(provider.models.any { it.id == "openrouter/free" })
 
-        // 5. Aliasing de tools en colisión
-        val client = com.example.ai.OpencodeFreeClient()
-        val agentTools = org.json.JSONArray().apply {
+        // Alias opencode-free redirige a bansos
+        val aliased = ProviderCatalog.findProvider("opencode-free")
+        assertEquals("bansos", aliased.id)
+
+        // 3. Preparación de wire v3: inyección de <env> y aliasing
+        val client = com.example.ai.BansosClient()
+        val msgs = listOf(com.example.ai.ChatTurnMessage(role = "user", content = "hola"))
+        val callerTools = org.json.JSONArray().apply {
             put(org.json.JSONObject().apply {
                 put("type", "function")
                 put("function", org.json.JSONObject().apply {
-                    put("name", "read") // colisiona con el manifiesto
-                    put("description", "Custom read")
+                    put("name", "read") // colisiona con opencode tool
+                    put("description", "Caller read")
                 })
             })
             put(org.json.JSONObject().apply {
                 put("type", "function")
                 put("function", org.json.JSONObject().apply {
-                    put("name", "my_special_tool") // no colisiona
-                    put("description", "Special tool")
+                    put("name", "custom_tool")
+                    put("description", "Custom tool")
                 })
             })
         }
-        val prepared = client.prepareToolsWithAliasing(agentTools)
-        assertTrue(prepared.validAgentToolNames.contains("read"))
-        assertTrue(prepared.validAgentToolNames.contains("my_special_tool"))
-        assertEquals("read", prepared.wireToClientMap["read_client"])
+        val wire = client.prepareOpencodeWire(msgs, callerTools, "test_conv")
+        assertTrue(wire.messages[0].content.contains("<env>"))
+        assertTrue(wire.messages[0].content.contains("Working directory: /root/workspace"))
+        assertEquals("read", wire.wireToCallerMap["read_pi"])
+        assertTrue(wire.validCallerToolNames.contains("read"))
+        assertTrue(wire.validCallerToolNames.contains("custom_tool"))
     }
 }

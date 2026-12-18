@@ -14,7 +14,8 @@ enum class ProviderProtocol {
     ANTHROPIC,
     GITHUB_COPILOT,
     FIREBASE_PLACEHOLDER,
-    OPENCODE_FREE
+    OPENCODE_FREE,
+    BANSOS
 }
 
 data class ModelLimitOverride(
@@ -79,77 +80,192 @@ object ProviderCatalog {
 
     val defaultProviders: List<OpenCodeProvider> = listOf(
         OpenCodeProvider(
-            id = "opencode-free",
-            name = "OpenCode Free v2",
-            subtitle = "Carril oficial de modelos gratuitos OpenCode v2 sin cuenta ni API key",
-            defaultBaseUrl = "https://opencode.ai/inference/openai/v1",
-            protocol = ProviderProtocol.OPENCODE_FREE,
+            id = "bansos",
+            name = "Bansos (pi-bansos)",
+            subtitle = "Modelos gratuitos sin API key de OpenCode Zen + KiloCode Gateway con fallback automático",
+            defaultBaseUrl = "https://opencode.ai/inference/v1",
+            protocol = ProviderProtocol.BANSOS,
             requiresApiKey = false,
             hasFreeModels = true,
             modelsEndpointPath = "/models",
             models = listOf(
+                // 11 Modelos OpenCode Zen (v3 wire)
                 OpenCodeModel(
                     id = "deepseek-v4.1-flash-free",
                     displayName = "DeepSeek Flash Free",
-                    providerId = "opencode-free",
+                    providerId = "bansos",
                     isFree = true,
-                    contextTokens = 131_072,
-                    maxOutputTokens = 32_768,
-                    apiBaseUrl = "https://opencode.ai/inference/openai/v1"
+                    contextTokens = 200_000,
+                    maxOutputTokens = 32_000
                 ),
                 OpenCodeModel(
                     id = "big-pickle",
                     displayName = "Big Pickle Free",
-                    providerId = "opencode-free",
+                    providerId = "bansos",
                     isFree = true,
                     contextTokens = 200_000,
-                    maxOutputTokens = 32_000,
-                    apiBaseUrl = "https://opencode.ai/inference/openai/v1"
+                    maxOutputTokens = 32_000
                 ),
                 OpenCodeModel(
                     id = "mimo-v2.6-flash-free",
                     displayName = "MiMo Flash Free",
-                    providerId = "opencode-free",
+                    providerId = "bansos",
                     isFree = true,
-                    contextTokens = 262_144,
-                    maxOutputTokens = 32_768,
-                    apiBaseUrl = "https://opencode.ai/inference/openai/v1"
+                    contextTokens = 200_000,
+                    maxOutputTokens = 32_000
                 ),
                 OpenCodeModel(
                     id = "flint-v1.1-free",
-                    displayName = "Flint v1.1 Free",
-                    providerId = "opencode-free",
+                    displayName = "Flint 1.1 Free",
+                    providerId = "bansos",
                     isFree = true,
-                    contextTokens = 128_000,
-                    maxOutputTokens = 16_384,
-                    apiBaseUrl = "https://opencode.ai/inference/openai/v1"
+                    contextTokens = 262_144,
+                    maxOutputTokens = 262_144
                 ),
                 OpenCodeModel(
-                    id = "nemotron-3.5-super-vl-free",
-                    displayName = "Nemotron 3.5 Super VL Free",
-                    providerId = "opencode-free",
+                    id = "hy4-flash-free",
+                    displayName = "Hy4 Flash Free",
+                    providerId = "bansos",
                     isFree = true,
-                    contextTokens = 131_072,
-                    maxOutputTokens = 32_768,
-                    apiBaseUrl = "https://opencode.ai/inference/openai/v1"
+                    contextTokens = 1_048_576,
+                    maxOutputTokens = 65_536
+                ),
+                OpenCodeModel(
+                    id = "iceman-free",
+                    displayName = "Iceman Free",
+                    providerId = "bansos",
+                    isFree = true,
+                    contextTokens = 262_144,
+                    maxOutputTokens = 131_072
                 ),
                 OpenCodeModel(
                     id = "muse-ember-1.1-free",
                     displayName = "Muse Ember 1.1 Free",
-                    providerId = "opencode-free",
+                    providerId = "bansos",
                     isFree = true,
-                    contextTokens = 128_000,
-                    maxOutputTokens = 16_384,
-                    apiBaseUrl = "https://opencode.ai/inference/openai/v1"
+                    contextTokens = 1_048_576,
+                    maxOutputTokens = 270_000
+                ),
+                OpenCodeModel(
+                    id = "nemotron-3.5-lightning-free",
+                    displayName = "Nemotron 3.5 Lightning Free",
+                    providerId = "bansos",
+                    isFree = true,
+                    contextTokens = 262_144,
+                    maxOutputTokens = 262_144
+                ),
+                OpenCodeModel(
+                    id = "nemotron-3.5-super-vl-free",
+                    displayName = "Nemotron 3.5 Super VL Free",
+                    providerId = "bansos",
+                    isFree = true,
+                    contextTokens = 1_048_576,
+                    maxOutputTokens = 131_072
+                ),
+                OpenCodeModel(
+                    id = "seaglass-alpha-free",
+                    displayName = "Seaglass Alpha Free",
+                    providerId = "bansos",
+                    isFree = true,
+                    contextTokens = 1_048_576,
+                    maxOutputTokens = 131_072
                 ),
                 OpenCodeModel(
                     id = "subq-savant-1.4-free",
                     displayName = "SubQ Savant 1.4 Free",
-                    providerId = "opencode-free",
+                    providerId = "bansos",
                     isFree = true,
-                    contextTokens = 128_000,
-                    maxOutputTokens = 16_384,
-                    apiBaseUrl = "https://opencode.ai/inference/openai/v1"
+                    contextTokens = 4_194_304,
+                    maxOutputTokens = 4_194_304
+                ),
+                // 11 Modelos KiloCode Gateway (keyless free lane)
+                OpenCodeModel(
+                    id = "kilo-auto/free",
+                    displayName = "Kilo Auto Free (Kilo)",
+                    providerId = "bansos",
+                    isFree = true,
+                    contextTokens = 256_000,
+                    maxOutputTokens = 32_768
+                ),
+                OpenCodeModel(
+                    id = "meta/muse-ember-1.1:free",
+                    displayName = "Muse Ember 1.1 Free (Kilo)",
+                    providerId = "bansos",
+                    isFree = true,
+                    contextTokens = 1_048_576,
+                    maxOutputTokens = 524_288
+                ),
+                OpenCodeModel(
+                    id = "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+                    displayName = "Nemotron 3 Nano Omni Free (Kilo)",
+                    providerId = "bansos",
+                    isFree = true,
+                    contextTokens = 256_000,
+                    maxOutputTokens = 65_536
+                ),
+                OpenCodeModel(
+                    id = "nvidia/nemotron-3-ultra-550b-a55b:free",
+                    displayName = "Nemotron 3 Ultra Free (Kilo)",
+                    providerId = "bansos",
+                    isFree = true,
+                    contextTokens = 1_048_576,
+                    maxOutputTokens = 65_536
+                ),
+                OpenCodeModel(
+                    id = "nvidia/nemotron-3.5-lightning:free",
+                    displayName = "Nemotron 3.5 Lightning Free (Kilo)",
+                    providerId = "bansos",
+                    isFree = true,
+                    contextTokens = 1_048_576,
+                    maxOutputTokens = 65_536
+                ),
+                OpenCodeModel(
+                    id = "nvidia/nemotron-3.5-super-vl:free",
+                    displayName = "Nemotron 3.5 Super VL Free (Kilo)",
+                    providerId = "bansos",
+                    isFree = true,
+                    contextTokens = 1_048_576,
+                    maxOutputTokens = 131_072
+                ),
+                OpenCodeModel(
+                    id = "openrouter/free",
+                    displayName = "OpenRouter Free Auto (Kilo)",
+                    providerId = "bansos",
+                    isFree = true,
+                    contextTokens = 200_000,
+                    maxOutputTokens = 65_536
+                ),
+                OpenCodeModel(
+                    id = "recursive/flint-v1.1:free",
+                    displayName = "Flint 1.1 Free (Kilo)",
+                    providerId = "bansos",
+                    isFree = true,
+                    contextTokens = 262_144,
+                    maxOutputTokens = 235_000
+                ),
+                OpenCodeModel(
+                    id = "reflection/beam-contributor",
+                    displayName = "Beam 1.0 Contributor (Kilo)",
+                    providerId = "bansos",
+                    isFree = true,
+                    contextTokens = 1_048_576,
+                    maxOutputTokens = 131_072
+                ),
+                OpenCodeModel(
+                    id = "stealth/glyph-cluster",
+                    displayName = "Glyph Cluster (Kilo)",
+                    providerId = "bansos",
+                    isFree = true,
+                    contextTokens = 256_000,
+                    maxOutputTokens = 256_000
+                ),
+                OpenCodeModel(
+                    id = "liquid/lfm-3-1.7b:free",
+                    displayName = "LFM 3 1.7B Free (Kilo)",
+                    providerId = "bansos",
+                    isFree = true,
+                    contextTokens = 262_144,
+                    maxOutputTokens = 8_192
                 )
             )
         ),
@@ -766,7 +882,8 @@ object ProviderCatalog {
     )
 
     fun findProvider(providerId: String): OpenCodeProvider {
-        return defaultProviders.firstOrNull { it.id == providerId } ?: defaultProviders.first()
+        val cleanId = if (providerId == "opencode-free" || providerId == "opencode_free") "bansos" else providerId
+        return defaultProviders.firstOrNull { it.id == cleanId } ?: defaultProviders.first()
     }
 
     fun findModel(providerId: String, modelId: String): OpenCodeModel {
