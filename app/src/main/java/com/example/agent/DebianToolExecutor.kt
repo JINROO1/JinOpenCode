@@ -67,7 +67,7 @@ class DebianToolExecutor(
             return it
         }
         return when (toolCall.name) {
-            "read_file", "list_files", "glob", "grep_search", "todoread", "todowrite",
+            "read_file", "list_files", "glob", "grep_search", "find_symbol", "todoread", "todowrite",
             "lsp_diagnostics", "lsp_query", "webfetch", "websearch", "skill", "question", "task" ->
                 if (autoApproveSafeTools) ToolPermissionAction.ALLOW else ToolPermissionAction.ASK
             "write_file", "edit_file", "patch_file", "delete_file" -> ToolPermissionAction.ALLOW
@@ -102,6 +102,7 @@ class DebianToolExecutor(
             "list_files" -> executeListFiles(args, projectPathDebian)
             "glob" -> executeGlob(args, projectPathDebian)
             "grep_search" -> executeGrepSearch(args, projectPathDebian)
+            "find_symbol" -> executeFindSymbol(args, projectPathDebian)
             "webfetch" -> executeWebFetch(args)
             "websearch" -> executeWebSearch(args)
             "skill" -> executeSkill(args, projectConfig)
@@ -177,7 +178,27 @@ class DebianToolExecutor(
     fun loadOpencodeJsonMcpServers(): List<McpServerConfig> = loadProjectConfig().mcpServers
 
     private fun executeReadFile(args: JSONObject, projectPathDebian: String): ToolExecutionOutcome {
-        val path = args.optString("path").ifBlank { return ToolExecutionOutcome("Falta parámetro path", true, null, "read_file error") }
+        val pathsArr = args.optJSONArray("paths")
+        if (pathsArr != null && pathsArr.length() > 1) {
+            val list = (0 until pathsArr.length()).mapNotNull { i ->
+                pathsArr.optString(i).trim().takeIf { it.isNotBlank() }
+            }
+            if (list.isNotEmpty()) {
+                return executeReadMultipleFiles(list, projectPathDebian)
+            }
+        }
+        val pathRaw = args.optString("path").trim()
+        if (pathRaw.contains(",") && !pathRaw.contains("\n")) {
+            val split = pathRaw.split(",").map { it.trim() }.filter { it.isNotBlank() }
+            if (split.size > 1) {
+                return executeReadMultipleFiles(split, projectPathDebian)
+            }
+        }
+
+        val path = pathRaw.ifBlank {
+            pathsArr?.optString(0)?.trim()?.takeIf { it.isNotBlank() }
+                ?: return ToolExecutionOutcome("Falta parámetro path o paths", true, null, "read_file error")
+        }
         val file = resolveWorkspaceOrDebianFile(path, projectPathDebian)
         if (!file.exists()) {
             return ToolExecutionOutcome("Archivo no encontrado: $path", true, null, "read $path (404)")
@@ -215,6 +236,44 @@ class DebianToolExecutor(
             output = header + formatted,
             isError = false,
             summaryLabel = "read $path ($offset..$endLine de ${allLines.size})"
+        )
+    }
+
+    private fun executeReadMultipleFiles(paths: List<String>, projectPathDebian: String): ToolExecutionOutcome {
+        val maxFiles = paths.take(10)
+        val sb = StringBuilder()
+        var filesFound = 0
+        maxFiles.forEachIndexed { idx, p ->
+            val file = resolveWorkspaceOrDebianFile(p, projectPathDebian)
+            val debPath = toDebianDisplayPath(file)
+            sb.appendLine("=== Archivo ${idx + 1}/${maxFiles.size}: $debPath ===")
+            if (!file.exists()) {
+                sb.appendLine("(no encontrado: $p)\n")
+            } else if (file.isDirectory) {
+                val items = file.listFiles()?.take(40)?.joinToString("\n") { if (it.isDirectory) "[DIR] ${it.name}/" else "[FILE] ${it.name}" }.orEmpty()
+                sb.appendLine(items.ifEmpty { "(directorio vacío)" }).appendLine()
+                filesFound++
+            } else {
+                val allLines = file.readLines()
+                val limit = 200
+                val slice = allLines.take(limit)
+                val remaining = (allLines.size - slice.size).coerceAtLeast(0)
+                if (remaining > 0) {
+                    sb.appendLine("[Primeras ${slice.size} de ${allLines.size} líneas · Quedan $remaining líneas pendientes]")
+                } else {
+                    sb.appendLine("[Archivo completo: ${allLines.size} líneas]")
+                }
+                slice.forEachIndexed { lineIdx, lineText ->
+                    sb.appendLine("${lineIdx + 1}| $lineText")
+                }
+                sb.appendLine()
+                filesFound++
+            }
+        }
+        return ToolExecutionOutcome(
+            output = sb.toString().trimEnd(),
+            isError = filesFound == 0,
+            summaryLabel = "read_files (${maxFiles.size} archivos)"
         )
     }
 
@@ -343,6 +402,73 @@ class DebianToolExecutor(
             output = if (matches.isEmpty()) "Sin coincidencias para '$patternStr'" else matches.joinToString("\n"),
             isError = false,
             summaryLabel = "grep '$patternStr' (${matches.size})"
+        )
+    }
+
+    private fun executeFindSymbol(args: JSONObject, projectPathDebian: String): ToolExecutionOutcome {
+        val name = args.optString("name").trim()
+        if (name.isBlank()) {
+            return ToolExecutionOutcome("Falta parámetro name", true, null, "find_symbol error")
+        }
+        val basePath = args.optString("path", projectPathDebian).ifBlank { projectPathDebian }
+        val includePattern = args.optString("include").trim()
+        val includeRegex = includePattern.takeIf { it.isNotBlank() }?.let { globToRegex(it) }
+        val baseDir = resolveWorkspaceOrDebianFile(basePath, projectPathDebian)
+        if (!baseDir.exists()) {
+            return ToolExecutionOutcome("Ruta no encontrada: $basePath", true, null, "find_symbol 404")
+        }
+
+        val escaped = Regex.escape(name)
+        val symbolPatterns = listOf(
+            // Kotlin / Java / Scala
+            Regex("""^\s*(?:override\s+|open\s+|private\s+|protected\s+|internal\s+|public\s+|suspend\s+|inline\s+)*(?:fun|class|interface|object|enum\s+class|typealias|val|var)\s+($escaped)\b"""),
+            // Python
+            Regex("""^\s*(?:async\s+)?(?:def|class)\s+($escaped)\b"""),
+            // JS / TS
+            Regex("""^\s*(?:export\s+)?(?:async\s+)?(?:function|class|interface|type|enum|const|let|var)\s+($escaped)\b"""),
+            // Rust
+            Regex("""^\s*(?:pub\s+)?(?:async\s+)?(?:fn|struct|enum|trait|type|const)\s+($escaped)\b"""),
+            // Go
+            Regex("""^\s*(?:func(?:\s*\([^)]*\))?\s+($escaped)\b|type\s+($escaped)\b)"""),
+            // C / C++ / Java methods
+            Regex("""^\s*(?:[A-Za-z0-9_<>,~:*&]+\s+)+($escaped)\s*\(""")
+        )
+
+        val matches = mutableListOf<String>()
+        baseDir.walkTopDown()
+            .onEnter { it.name != ".git" && it.name != "node_modules" && it.name != "build" && it.name != ".gradle" }
+            .maxDepth(6)
+            .filter { it.isFile && it.length() < 512_000 }
+            .filter { file ->
+                if (includeRegex == null) true
+                else {
+                    val rel = file.relativeTo(baseDir).path.replace("\\", "/")
+                    includeRegex.matches(rel) || includeRegex.matches(file.name)
+                }
+            }
+            .forEach { file ->
+                if (matches.size >= 40) return@forEach
+                runCatching {
+                    file.readLines().forEachIndexed { idx, line ->
+                        if (matches.size >= 40) return@forEachIndexed
+                        val isDef = symbolPatterns.any { it.containsMatchIn(line) }
+                        if (isDef) {
+                            val debPath = toDebianDisplayPath(file)
+                            matches.add("$debPath:${idx + 1}: ${line.trim().take(130)}")
+                        }
+                    }
+                }
+            }
+
+        val output = if (matches.isEmpty()) {
+            "No se encontraron definiciones exactas para '$name'. Prueba con grep_search(pattern=\"$name\")."
+        } else {
+            "[Definiciones de '$name' (${matches.size})]\n" + matches.joinToString("\n")
+        }
+        return ToolExecutionOutcome(
+            output = output,
+            isError = false,
+            summaryLabel = "find_symbol '$name' (${matches.size})"
         )
     }
 
@@ -565,6 +691,18 @@ class DebianToolExecutor(
         )
     }
 
+    private suspend fun checkSyntaxAfterEdit(file: File, displayPath: String): String? {
+        val ext = file.extension.lowercase()
+        val codeExtensions = setOf("py", "js", "mjs", "ts", "tsx", "sh", "bash", "json", "c", "cpp", "cc", "java")
+        if (ext !in codeExtensions) return null
+        return runCatching {
+            val (hasErrors, report) = lspClient.diagnoseFile(file, displayPath)
+            if (hasErrors) {
+                "\n\n[ADVERTENCIA DE SINTAXIS TRAS EDITAR]\n${report.take(1000)}"
+            } else null
+        }.getOrNull()
+    }
+
     private suspend fun executeWriteFile(sessionId: String, args: JSONObject, projectPathDebian: String): ToolExecutionOutcome {
         val path = args.optString("path")
         if (path.isBlank()) {
@@ -589,8 +727,9 @@ class DebianToolExecutor(
             deletions = diffComp.deletions
         )
         dao.insertDiff(diffEntity)
+        val syntaxWarn = checkSyntaxAfterEdit(file, displayPath).orEmpty()
         return ToolExecutionOutcome(
-            output = "Archivo guardado en $displayPath (+${diffComp.additions} / -${diffComp.deletions} líneas)",
+            output = "Archivo guardado en $displayPath (+${diffComp.additions} / -${diffComp.deletions} líneas)$syntaxWarn",
             isError = false,
             diffRecord = diffEntity,
             summaryLabel = "write $displayPath (+${diffComp.additions}/-${diffComp.deletions})"
@@ -642,8 +781,9 @@ class DebianToolExecutor(
             deletions = diffComp.deletions
         )
         dao.insertDiff(diffEntity)
+        val syntaxWarn = checkSyntaxAfterEdit(file, displayPath).orEmpty()
         return ToolExecutionOutcome(
-            output = "Archivo editado en $displayPath (+${diffComp.additions} / -${diffComp.deletions} líneas)",
+            output = "Archivo editado en $displayPath (+${diffComp.additions} / -${diffComp.deletions} líneas)$syntaxWarn",
             isError = false,
             diffRecord = diffEntity,
             summaryLabel = "edit $displayPath (+${diffComp.additions}/-${diffComp.deletions})"
@@ -771,8 +911,9 @@ class DebianToolExecutor(
             deletions = diffComp.deletions
         )
         dao.insertDiff(diffEntity)
+        val syntaxWarn = checkSyntaxAfterEdit(file, displayPath).orEmpty()
         return ToolExecutionOutcome(
-            output = "Parche aplicado en $displayPath (+${diffComp.additions}/-${diffComp.deletions})",
+            output = "Parche aplicado en $displayPath (+${diffComp.additions}/-${diffComp.deletions})$syntaxWarn",
             isError = false,
             diffRecord = diffEntity,
             summaryLabel = "patch $displayPath (${edits.length()} cambios)"

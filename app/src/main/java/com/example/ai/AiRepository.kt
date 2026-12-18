@@ -75,13 +75,21 @@ object OpenCodeToolSchemas {
             "read_file",
             toolDef(
                 name = "read_file",
-                description = "Lee el contenido de un archivo dentro del entorno Debian con números de línea (o lista un directorio).",
+                description = "Lee el contenido de uno o varios archivos dentro del entorno Debian con números de línea (o lista un directorio).",
                 props = JSONObject().apply {
-                    put("path", prop("string", "Ruta relativa al workspace (/root/workspace) o absoluta en Debian"))
-                    put("offset", prop("integer", "Línea inicial (1-indexed, opcional)"))
+                    put("path", prop("string", "Ruta relativa al workspace (/root/workspace), absoluta en Debian, o lista separada por comas"))
+                    put(
+                        "paths",
+                        JSONObject().apply {
+                            put("type", "array")
+                            put("items", JSONObject().put("type", "string"))
+                            put("description", "Lista opcional de múltiples rutas para inspeccionar varios archivos en una sola llamada")
+                        }
+                    )
+                    put("offset", prop("integer", "Línea inicial (1-indexed, opcional, para archivo único)"))
                     put("limit", prop("integer", "Máximo de líneas a leer (opcional, defecto 200)"))
                 },
-                required = listOf("path")
+                required = emptyList()
             )
         )
         addTool(
@@ -118,6 +126,19 @@ object OpenCodeToolSchemas {
                     put("include", prop("string", "Filtro glob opcional de archivos (ej: *.kt, src/**/*.ts)"))
                 },
                 required = listOf("pattern")
+            )
+        )
+        addTool(
+            "find_symbol",
+            toolDef(
+                name = "find_symbol",
+                description = "Encuentra la definición o declaración de una función, clase, método, interfaz o tipo en todo el proyecto.",
+                props = JSONObject().apply {
+                    put("name", prop("string", "Nombre del símbolo o identificador a buscar (ej: calculateTotal, UserSession, executeBash)"))
+                    put("path", prop("string", "Directorio base opcional (defecto /root/workspace)"))
+                    put("include", prop("string", "Filtro glob opcional de extensiones (ej: *.kt, *.py, *.ts)"))
+                },
+                required = listOf("name")
             )
         )
         addTool(
