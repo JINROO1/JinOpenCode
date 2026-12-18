@@ -49,14 +49,15 @@ data class BeforeToolHookResult(
  * Executes real OpenCode JS/TS plugins inside Debian PRoot using Node.js or Bun
  * over a persistent JSON-RPC stdio bridge, plus zero-dependency declarative `.plugin.json` plugins.
  *
- * Supports OpenCode plugin factory signatures and hooks:
- * - tool.execute.before
- * - tool.execute.after
+ * Supports OpenCode-style plugin factories and the hooks currently wired by this app:
+ * - tool.execute.before / tool.execute.after
  * - chat.message
  * - experimental.chat.system.transform
- * - permission.ask
  * - event
  * - tool (custom tool definitions)
+ *
+ * This is a compatibility layer, not a complete upstream OpenCode runtime: hooks such as
+ * permission.ask and APIs beyond the context documented here are not currently connected.
  */
 class PluginHostManager(
     private val installer: DebianRootfsInstaller,
@@ -588,7 +589,8 @@ class PluginHostManager(
             import path from 'node:path';
             import readline from 'node:readline';
             import { execSync } from 'node:child_process';
-            import { pathToFileURL } from 'node:url';
+            import { fileURLToPath, pathToFileURL } from 'node:url';
+            import { createRequire } from 'node:module';
 
             const loadedHooks = [];
             const registeredTools = new Map();
@@ -613,6 +615,20 @@ class PluginHostManager(
                 return await import(pathToFileURL(cachedPath).href + '?t=' + Date.now());
               }
               return await import(pathToFileURL(filePath).href + '?t=' + Date.now());
+            }
+
+            async function importPluginSpec(spec, directory) {
+              let resolved;
+              if (spec.startsWith('file:')) {
+                resolved = fileURLToPath(spec);
+              } else if (path.isAbsolute(spec) || spec.startsWith('./') || spec.startsWith('../')) {
+                resolved = path.resolve(directory, spec);
+              } else {
+                // Resolve npm package specs from the active project, matching normal Node project installs.
+                const requireFromProject = createRequire(path.join(directory, 'package.json'));
+                resolved = requireFromProject.resolve(spec);
+              }
+              return await import(pathToFileURL(resolved).href + '?t=' + Date.now());
             }
 
             function buildShellHelper(cwd) {
@@ -676,7 +692,7 @@ class PluginHostManager(
                 try {
                   const mod = target.isFile
                     ? await importPluginModule(target.source)
-                    : await import(target.source);
+                    : await importPluginSpec(target.source, directory);
                   const fn = typeof mod.default === 'function'
                     ? mod.default
                     : Object.values(mod).find(v => typeof v === 'function');
