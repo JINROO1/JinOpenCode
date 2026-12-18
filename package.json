@@ -1,7 +1,7 @@
 {
-  "name": "jinopencode-opencode-free",
-  "version": "1.0.0",
-  "description": "Carril oficial de modelos gratuitos de OpenCode v2 para JinOpenCode",
+  "name": "jinopencode-bansos",
+  "version": "0.9.5",
+  "description": "Port de pi-bansos: carril unificado de modelos gratuitos OpenCode Zen y KiloCode Gateway con fallback automático",
   "type": "module",
   "scripts": {
     "test": "node --test test/*.test.js",

@@ -415,7 +415,7 @@ class CompositeAiRepository(
     private val openAiClient: OpenAiCompatibleClient = OpenAiCompatibleClient(),
     private val anthropicClient: AnthropicClient = AnthropicClient(),
     private val firebasePlaceholderClient: FirebaseRequiredPlaceholderClient = FirebaseRequiredPlaceholderClient(),
-    private val opencodeFreeClient: OpencodeFreeClient = OpencodeFreeClient()
+    private val bansosClient: BansosClient = BansosClient()
 ) : AiRepository {
     override fun streamTurn(
         provider: OpenCodeProvider,
@@ -435,8 +435,8 @@ class CompositeAiRepository(
         usesResponsesApi: Boolean,
         modelApiBaseUrl: String?
     ): Flow<AiStreamEvent> {
-        if (provider.id == "opencode-free" || provider.protocol == ProviderProtocol.OPENCODE_FREE) {
-            return opencodeFreeClient.streamChat(
+        if (provider.id == "bansos" || provider.id == "opencode-free" || provider.protocol == ProviderProtocol.BANSOS || provider.protocol == ProviderProtocol.OPENCODE_FREE) {
+            return bansosClient.streamChat(
                 provider = provider,
                 modelId = modelId,
                 mode = mode,
