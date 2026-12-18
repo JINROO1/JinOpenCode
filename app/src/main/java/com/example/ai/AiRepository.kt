@@ -335,6 +335,7 @@ object OpenCodeToolSchemas {
                         put("command", prop("string", "Comando bash a ejecutar"))
                         put("workdir", prop("string", "Directorio de trabajo opcional en Debian"))
                         put("timeout", prop("integer", "Timeout en milisegundos (2000-180000, defecto 45000)"))
+                        put("background", prop("boolean", "Si es true, ejecuta el comando en segundo plano y retorna inmediatamente con job_id y log"))
                         put("description", prop("string", "Resumen breve de lo que hace el comando"))
                     },
                     required = listOf("command")

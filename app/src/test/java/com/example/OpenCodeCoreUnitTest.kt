@@ -780,4 +780,110 @@ class OpenCodeCoreUnitTest {
         assertEquals(1, afterMsgs.size)
         assertEquals("Respuesta del modelo", afterMsgs[0].content)
     }
+
+    @Test
+    fun testSmartBlockReplacementAndFuzzyMatching() {
+        val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>()
+        val installer = DebianRootfsInstaller(app)
+        val proot = ProotProcessManager(app, installer)
+        val db = com.example.data.OpenCodeDatabase.getInstance(app)
+        val executor = DebianToolExecutor(installer, proot, db.agentDao())
+
+        // 1. Coincidencia exacta con CRLF
+        val crlfContent = "fun main() {\r\n    println(\"hello\")\r\n}"
+        val resExact = executor.replaceSmartBlock(crlfContent, "println(\"hello\")", "println(\"world\")", false)
+        assertNotNull(resExact)
+        assertTrue(resExact!!.contains("println(\"world\")"))
+
+        // 2. Coincidencia con sangría desalineada (trimmed line matcher)
+        val indentedContent = "class Test {\n        val x = 1\n        val y = 2\n}"
+        val unindentedSearch = "val x = 1\nval y = 2"
+        val unindentedReplace = "val x = 10\nval y = 20"
+        val resTrimmed = executor.replaceSmartBlock(indentedContent, unindentedSearch, unindentedReplace, false)
+        assertNotNull(resTrimmed)
+        assertTrue(resTrimmed!!.contains("val x = 10"))
+        assertTrue(resTrimmed.contains("val y = 20"))
+
+        // 3. Coincidencia difusa (fuzzy matcher con pequeña variación)
+        val codeBlock = """
+            fun calculateTotal(items: List<Item>): Double {
+                var sum = 0.0
+                for (item in items) {
+                    sum += item.price
+                }
+                return sum
+            }
+        """.trimIndent()
+        // searchBlock tiene un comentario adicional no presente en el original
+        val searchWithSlightDiff = """
+            var sum = 0.0
+            for (item in items) {
+                // summing item price
+                sum += item.price
+            }
+            return sum
+        """.trimIndent()
+        val replaceBlock = """
+            return items.sumOf { it.price }
+        """.trimIndent()
+        val resFuzzy = executor.replaceSmartBlock(codeBlock, searchWithSlightDiff, replaceBlock, false)
+        assertNotNull(resFuzzy)
+        assertTrue(resFuzzy!!.contains("items.sumOf { it.price }"))
+    }
+
+    @Test
+    fun testTruncateTextHeadTailPreservesContext() {
+        val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>()
+        val installer = DebianRootfsInstaller(app)
+        val proot = ProotProcessManager(app, installer)
+        val db = com.example.data.OpenCodeDatabase.getInstance(app)
+        val executor = DebianToolExecutor(installer, proot, db.agentDao())
+
+        // Texto corto no se trunca
+        val shortText = "Línea 1\nLínea 2\nLínea 3"
+        assertEquals(shortText, executor.truncateTextHeadTail(shortText))
+
+        // Texto largo con 300 líneas
+        val longLines = (1..300).map { "Línea de log $it con detalles del compilador y proceso" }.joinToString("\n")
+        val truncated = executor.truncateTextHeadTail(longLines, maxHeadLines = 10, maxTailLines = 20, maxChars = 2000)
+
+        assertTrue(truncated.contains("Línea de log 1"))
+        assertTrue(truncated.contains("Línea de log 10"))
+        assertTrue(truncated.contains("Salida truncada: omitidas"))
+        assertTrue(truncated.contains("Línea de log 300"))
+        assertTrue(truncated.contains("Línea de log 290"))
+    }
+
+    @Test
+    fun testMultiTurnToolCallsSerializationAndDecoding() {
+        val toolRecs = listOf(
+            com.example.agent.ToolCallUiRecord(
+                id = "call_read_1",
+                name = "read_file",
+                summary = "read /root/workspace/index.js",
+                arguments = "{\"path\": \"index.js\"}",
+                output = "[Archivo completo: 2 líneas]\n1| console.log('ok');\n2| process.exit(0);",
+                isError = false
+            ),
+            com.example.agent.ToolCallUiRecord(
+                id = "call_bash_2",
+                name = "bash",
+                summary = "bash: node index.js",
+                arguments = "{\"command\": \"node index.js\"}",
+                output = "ok\n[exit=0 · PRoot Debian · 120ms]",
+                isError = false
+            )
+        )
+
+        val encoded = ToolCallSerialization.encode(toolRecs)
+        assertTrue(encoded.contains("call_read_1"))
+        assertTrue(encoded.contains("call_bash_2"))
+
+        val decoded = ToolCallSerialization.decode(encoded)
+        assertEquals(2, decoded.size)
+        assertEquals("read_file", decoded[0].name)
+        assertEquals("bash", decoded[1].name)
+        assertEquals("ok\n[exit=0 · PRoot Debian · 120ms]", decoded[1].output)
+    }
 }
+
