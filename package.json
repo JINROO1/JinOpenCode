@@ -1,0 +1,17 @@
+{
+  "name": "jinopencode-opencode-free",
+  "version": "1.0.0",
+  "description": "Carril oficial de modelos gratuitos de OpenCode v2 para JinOpenCode",
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "smoke": "node test/smoke-test.mjs"
+  },
+  "keywords": [
+    "opencode",
+    "opencode-free",
+    "agent"
+  ],
+  "author": "JinOpenCode",
+  "license": "MIT"
+}

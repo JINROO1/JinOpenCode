@@ -13,7 +13,8 @@ enum class ProviderProtocol {
     OPENAI_COMPATIBLE,
     ANTHROPIC,
     GITHUB_COPILOT,
-    FIREBASE_PLACEHOLDER
+    FIREBASE_PLACEHOLDER,
+    OPENCODE_FREE
 }
 
 data class ModelLimitOverride(
@@ -77,6 +78,81 @@ object ProviderCatalog {
     }
 
     val defaultProviders: List<OpenCodeProvider> = listOf(
+        OpenCodeProvider(
+            id = "opencode-free",
+            name = "OpenCode Free v2",
+            subtitle = "Carril oficial de modelos gratuitos OpenCode v2 sin cuenta ni API key",
+            defaultBaseUrl = "https://opencode.ai/inference/openai/v1",
+            protocol = ProviderProtocol.OPENCODE_FREE,
+            requiresApiKey = false,
+            hasFreeModels = true,
+            modelsEndpointPath = "/models",
+            models = listOf(
+                OpenCodeModel(
+                    id = "deepseek-v4.1-flash-free",
+                    displayName = "DeepSeek Flash Free",
+                    providerId = "opencode-free",
+                    isFree = true,
+                    contextTokens = 131_072,
+                    maxOutputTokens = 32_768,
+                    apiBaseUrl = "https://opencode.ai/inference/openai/v1"
+                ),
+                OpenCodeModel(
+                    id = "big-pickle",
+                    displayName = "Big Pickle Free",
+                    providerId = "opencode-free",
+                    isFree = true,
+                    contextTokens = 200_000,
+                    maxOutputTokens = 32_000,
+                    apiBaseUrl = "https://opencode.ai/inference/openai/v1"
+                ),
+                OpenCodeModel(
+                    id = "mimo-v2.6-flash-free",
+                    displayName = "MiMo Flash Free",
+                    providerId = "opencode-free",
+                    isFree = true,
+                    contextTokens = 262_144,
+                    maxOutputTokens = 32_768,
+                    apiBaseUrl = "https://opencode.ai/inference/openai/v1"
+                ),
+                OpenCodeModel(
+                    id = "flint-v1.1-free",
+                    displayName = "Flint v1.1 Free",
+                    providerId = "opencode-free",
+                    isFree = true,
+                    contextTokens = 128_000,
+                    maxOutputTokens = 16_384,
+                    apiBaseUrl = "https://opencode.ai/inference/openai/v1"
+                ),
+                OpenCodeModel(
+                    id = "nemotron-3.5-super-vl-free",
+                    displayName = "Nemotron 3.5 Super VL Free",
+                    providerId = "opencode-free",
+                    isFree = true,
+                    contextTokens = 131_072,
+                    maxOutputTokens = 32_768,
+                    apiBaseUrl = "https://opencode.ai/inference/openai/v1"
+                ),
+                OpenCodeModel(
+                    id = "muse-ember-1.1-free",
+                    displayName = "Muse Ember 1.1 Free",
+                    providerId = "opencode-free",
+                    isFree = true,
+                    contextTokens = 128_000,
+                    maxOutputTokens = 16_384,
+                    apiBaseUrl = "https://opencode.ai/inference/openai/v1"
+                ),
+                OpenCodeModel(
+                    id = "subq-savant-1.4-free",
+                    displayName = "SubQ Savant 1.4 Free",
+                    providerId = "opencode-free",
+                    isFree = true,
+                    contextTokens = 128_000,
+                    maxOutputTokens = 16_384,
+                    apiBaseUrl = "https://opencode.ai/inference/openai/v1"
+                )
+            )
+        ),
         OpenCodeProvider(
             id = "opencode_zen",
             name = "OpenCode Zen",
