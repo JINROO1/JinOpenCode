@@ -1017,6 +1017,69 @@ class OpenCodeCoreUnitTest {
         )
         val gitOutcome = executor.executeTool("test_sess", gitCall)
         assertNotNull(gitOutcome.output)
+
+        // 7. Probar create_checkpoint y restore_checkpoint
+        val ckptCreateCall = ToolCallRequest(
+            id = "ckpt_1",
+            name = "create_checkpoint",
+            argumentsJson = JSONObject().put("label", "snap_inicial").toString()
+        )
+        val ckptOutcome = executor.executeTool("test_sess", ckptCreateCall)
+        assertFalse(ckptOutcome.isError)
+        assertTrue(ckptOutcome.output.contains("Punto de restauración creado"))
+
+        // Modificar archivo y restaurar checkpoint
+        testFile1.writeText("contenido_corrupto")
+        assertEquals("contenido_corrupto", testFile1.readText())
+
+        val ckptRestoreCall = ToolCallRequest(
+            id = "ckpt_2",
+            name = "restore_checkpoint",
+            argumentsJson = JSONObject().put("label", "snap_inicial").toString()
+        )
+        val restoreOutcome = executor.executeTool("test_sess", ckptRestoreCall)
+        assertFalse(restoreOutcome.isError)
+        assertTrue(restoreOutcome.output.contains("restaurado correctamente"))
+        assertTrue(testFile1.readText().contains("TaxCalculator"))
+
+        // 8. Probar file_tree
+        val treeCall = ToolCallRequest(
+            id = "tree_1",
+            name = "file_tree",
+            argumentsJson = "{}"
+        )
+        val treeOutcome = executor.executeTool("test_sess", treeCall)
+        assertFalse(treeOutcome.isError)
+        assertTrue(treeOutcome.output.contains("Calculator.kt") || treeOutcome.output.contains("Main.kt"))
+
+        // 9. Probar archive_tool (crear zip de prueba y listarlo)
+        val testZip = File(installer.workspaceDir, "test.zip")
+        java.util.zip.ZipOutputStream(testZip.outputStream()).use { zos ->
+            zos.putNextEntry(java.util.zip.ZipEntry("hello.txt"))
+            zos.write("Hola Mundo".toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+        }
+
+        val zipListCall = ToolCallRequest(
+            id = "zip_1",
+            name = "archive_tool",
+            argumentsJson = JSONObject().put("path", "test.zip").put("action", "list").toString()
+        )
+        val zipListOutcome = executor.executeTool("test_sess", zipListCall)
+        assertFalse(zipListOutcome.isError)
+        assertTrue(zipListOutcome.output.contains("hello.txt"))
+
+        // Extraer zip de prueba
+        val zipExtractCall = ToolCallRequest(
+            id = "zip_2",
+            name = "archive_tool",
+            argumentsJson = JSONObject().put("path", "test.zip").put("action", "extract").put("target_dir", "extracted").toString()
+        )
+        val zipExtractOutcome = executor.executeTool("test_sess", zipExtractCall)
+        assertFalse(zipExtractOutcome.isError)
+        val extractedFile = File(installer.workspaceDir, "extracted/hello.txt")
+        assertTrue(extractedFile.exists())
+        assertEquals("Hola Mundo", extractedFile.readText())
     }
 }
 

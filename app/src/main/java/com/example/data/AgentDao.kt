@@ -58,6 +58,9 @@ interface AgentDao {
     @Query("SELECT * FROM workspace_snapshots WHERE sessionId = :sessionId ORDER BY createdAt DESC")
     fun observeSnapshots(sessionId: String): Flow<List<SnapshotEntity>>
 
+    @Query("SELECT * FROM workspace_snapshots WHERE sessionId = :sessionId ORDER BY createdAt DESC")
+    suspend fun getSnapshotsForSession(sessionId: String): List<SnapshotEntity>
+
     @Query("SELECT * FROM workspace_snapshots WHERE sessionId = :sessionId AND undone = 0 ORDER BY createdAt DESC LIMIT 1")
     suspend fun getLatestActiveSnapshot(sessionId: String): SnapshotEntity?
 
