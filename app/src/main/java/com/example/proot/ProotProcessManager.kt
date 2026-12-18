@@ -80,6 +80,10 @@ class ProotProcessManager(
         val hasFullDebianBash = File(rootfsDir, "bin/bash").exists() || File(rootfsDir, "usr/bin/bash").exists()
         val usingProot = report.hasProotBinary && hasFullDebianBash
 
+        if (usingProot) {
+            ensureAptTimeSkewTolerance(rootfsDir)
+        }
+
         TerminalForegroundService.startOrUpdate(
             context,
             if (usingProot) "Sesión Debian PRoot activa" else "Terminal Host Shell activa"
@@ -265,6 +269,10 @@ class ProotProcessManager(
         val hostWorkDir = resolveHostPath(workingDirDebian).apply { mkdirs() }
         val hasFullDebianBash = File(rootfsDir, "bin/bash").exists() || File(rootfsDir, "usr/bin/bash").exists()
         val usingProot = report.hasProotBinary && hasFullDebianBash
+
+        if (usingProot) {
+            ensureAptTimeSkewTolerance(rootfsDir)
+        }
 
         val pb = if (usingProot) {
             buildProotProcessBuilder(report, rootfsDir, prootTmp, workingDirDebian, command)
@@ -535,6 +543,17 @@ class ProotProcessManager(
             environment().apply {
                 remove("LD_PRELOAD")
                 putAll(spec.env)
+            }
+        }
+    }
+
+    private fun ensureAptTimeSkewTolerance(rootfsDir: File) {
+        runCatching {
+            val aptConfDir = File(rootfsDir, "etc/apt/apt.conf.d")
+            val noCheck = File(aptConfDir, "99no-check-valid-until")
+            if (!noCheck.exists() || noCheck.length() == 0L) {
+                aptConfDir.mkdirs()
+                noCheck.writeText("Acquire::Check-Valid-Until \"false\";\n")
             }
         }
     }

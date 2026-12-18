@@ -395,9 +395,15 @@ class PluginHostManager(
     }
 
     suspend fun installNodeRuntimeInDebian(): Pair<Boolean, String> {
+        val aptConfDir = File(installer.rootfsBaseDir, "etc/apt/apt.conf.d")
+        runCatching {
+            aptConfDir.mkdirs()
+            File(aptConfDir, "99no-check-valid-until").writeText("Acquire::Check-Valid-Until \"false\";\n")
+        }
+
         val res = prootManager.executeCommand(
-            "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y nodejs npm",
-            timeoutMs = 120_000L
+            "mkdir -p /etc/apt/apt.conf.d && echo 'Acquire::Check-Valid-Until \"false\";' > /etc/apt/apt.conf.d/99no-check-valid-until && apt-get -o Acquire::Check-Valid-Until=false update && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Check-Valid-Until=false install -y --no-install-recommends nodejs npm",
+            timeoutMs = 180_000L
         )
         return if (res.exitCode == 0) {
             true to "Node.js y npm instalados correctamente en Debian."
