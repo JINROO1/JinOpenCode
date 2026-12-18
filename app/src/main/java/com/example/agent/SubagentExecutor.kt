@@ -103,6 +103,11 @@ class SubagentExecutor(
             var completed: AiStreamEvent.Completed? = null
             var errorMsg: String? = null
 
+            val effectiveResolved = ProviderCatalog.resolveModel(
+                providerId = effectiveProvider.id,
+                modelId = effectiveModelId
+            )
+
             aiRepository.streamTurn(
                 provider = effectiveProvider,
                 modelId = effectiveModelId,
@@ -113,7 +118,12 @@ class SubagentExecutor(
                 mcpTools = mcpTools,
                 pluginTools = pluginTools,
                 allowSubagents = false,
-                disabledTools = effectiveDisabledTools
+                disabledTools = effectiveDisabledTools,
+                contextTokens = effectiveResolved.contextTokens,
+                maxOutputTokens = effectiveResolved.maxOutputTokens,
+                sessionId = sessionId,
+                usesResponsesApi = effectiveResolved.usesResponsesApi,
+                modelApiBaseUrl = effectiveResolved.apiBaseUrl
             ).collect { event ->
                 when (event) {
                     is AiStreamEvent.TextDelta -> Unit

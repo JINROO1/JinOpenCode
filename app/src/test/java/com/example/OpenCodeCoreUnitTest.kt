@@ -193,6 +193,14 @@ class OpenCodeCoreUnitTest {
         assertEquals(1_048_576, nemotron.contextTokens)
         assertEquals("1M", nemotron.contextWindow)
 
+        val muse = ProviderCatalog.findModel("opencode_zen", "muse-ember-1.1-free")
+        assertTrue(muse.usesResponsesApi)
+        assertEquals("https://opencode.ai/inference/openai/v1", muse.apiBaseUrl)
+
+        val deepseekZen = ProviderCatalog.findModel("opencode_zen", "deepseek-v4.1-flash-free")
+        assertFalse(deepseekZen.usesResponsesApi)
+        assertEquals("https://opencode.ai/inference/openai/v1", deepseekZen.apiBaseUrl)
+
         val deepseek = ProviderCatalog.findModel("deepseek", "deepseek-chat")
         assertEquals(131_072, deepseek.contextTokens)
         assertEquals("128K", deepseek.contextWindow)
@@ -621,6 +629,21 @@ class OpenCodeCoreUnitTest {
             assertFalse(limiter.canAskRateLimit(t0 + 300L))
             assertTrue(limiter.canAskRateLimit(t0 + 600L))
 
+            limiter.resetRotations()
+            assertEquals(0, limiter.countLast30m(t0 + 2000L))
+            assertTrue(limiter.tryAcquireRotation(t0 + 2000L))
+            assertEquals(1, limiter.countLast30m(t0 + 2005L))
+            limiter.rollbackLastRotation()
+            assertEquals(0, limiter.countLast30m(t0 + 2005L))
+            repeat(5) { idx -> limiter.tryAcquireRotation(t0 + 2100L + idx) }
+            assertEquals(5, limiter.countLast30m(t0 + 2110L))
+            limiter.clearStaleLockoutOnce("test_limiter_migration")
+            assertEquals(0, limiter.countLast30m(t0 + 2110L))
+            repeat(5) { idx -> limiter.tryAcquireRotation(t0 + 2200L + idx) }
+            // Second call with the same migration marker must be a no-op
+            limiter.clearStaleLockoutOnce("test_limiter_migration")
+            assertEquals(5, limiter.countLast30m(t0 + 2210L))
+
             // 4. Cloudflare trace parsing
             val trace = WarpEgressManager.parseCloudflareTrace(
                 "fl=12f34\nip=104.28.55.12\nloc=US\nwarp=plus\n"
@@ -657,6 +680,12 @@ class OpenCodeCoreUnitTest {
             assertFalse(java.nio.file.Files.isSymbolicLink(brokenResolv.toPath()))
             assertTrue(brokenResolv.exists())
             assertTrue(brokenResolv.readText().contains("1.1.1.1"))
+
+            // 7. Backend readiness checks before attempting/consuming rotations
+            assertFalse(egressMgr.isEgressBackendReady(EgressMode.NONE, com.example.egress.WarpBackend.NONE))
+            assertFalse(egressMgr.isEgressBackendReady(EgressMode.WARP, com.example.egress.WarpBackend.NONE))
+            assertTrue(egressMgr.isEgressBackendReady(EgressMode.WARP, com.example.egress.WarpBackend.USQUE))
+            assertTrue(egressMgr.isEgressBackendReady(EgressMode.PROXY, com.example.egress.WarpBackend.NONE))
         } finally {
             tmpDir.deleteRecursively()
         }

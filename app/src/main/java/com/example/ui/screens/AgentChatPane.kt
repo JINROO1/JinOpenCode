@@ -143,6 +143,8 @@ fun AgentChatPane(
     onForkUpToMessage: (String) -> Unit = {},
     onSelectPrimaryAgent: (String?) -> Unit = {},
     onDismissError: () -> Unit,
+    onResetAntiLoopAndRotate: () -> Unit = {},
+    onSwitchToProxyAndRotate: () -> Unit = {},
     onOpenDebianTab: () -> Unit,
     onOpenProvidersTab: () -> Unit,
     modifier: Modifier = Modifier
@@ -235,6 +237,11 @@ fun AgentChatPane(
         }
 
         if (!errorMessage.isNullOrBlank()) {
+            val isRateLimitOrLoopError = errorMessage.contains("anti-loop", ignoreCase = true) ||
+                errorMessage.contains("rotaciones", ignoreCase = true) ||
+                errorMessage.contains("429", ignoreCase = true) ||
+                errorMessage.contains("Free usage limit", ignoreCase = true) ||
+                errorMessage.contains("Rotación", ignoreCase = true)
             Surface(
                 color = StatusError.copy(alpha = 0.14f),
                 border = BorderStroke(1.dp, StatusError.copy(alpha = 0.5f)),
@@ -243,30 +250,60 @@ fun AgentChatPane(
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 4.dp)
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Warning,
-                        contentDescription = "Error del agente",
-                        tint = StatusError,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = errorMessage,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextPrimary,
-                        modifier = Modifier.weight(1f)
-                    )
-                    IconButton(onClick = onDismissError) {
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Cerrar error",
-                            tint = TextSecondary,
+                            imageVector = Icons.Default.Warning,
+                            contentDescription = "Error del agente",
+                            tint = StatusError,
                             modifier = Modifier.size(18.dp)
                         )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = errorMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(onClick = onDismissError) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Cerrar error",
+                                tint = TextSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                    if (isRateLimitOrLoopError) {
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = onResetAntiLoopAndRotate,
+                                modifier = Modifier.testTag("error_reset_rotate_button"),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                            ) {
+                                Text("Reiniciar y rotar IP", style = MaterialTheme.typography.labelMedium)
+                            }
+                            OutlinedButton(
+                                onClick = onSwitchToProxyAndRotate,
+                                modifier = Modifier.testTag("error_switch_proxy_button"),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                            ) {
+                                Text("Usar Proxy HTTP", style = MaterialTheme.typography.labelMedium)
+                            }
+                            OutlinedButton(
+                                onClick = onOpenProvidersTab,
+                                modifier = Modifier.testTag("error_change_model_button"),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                            ) {
+                                Text("Cambiar modelo", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
                     }
                 }
             }

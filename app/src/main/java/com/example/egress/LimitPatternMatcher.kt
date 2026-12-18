@@ -209,6 +209,35 @@ class RotationRateLimiter(
     }
 
     @Synchronized
+    fun rollbackLastRotation() {
+        if (!rotLogFile.exists()) return
+        runCatching {
+            val lines = rotLogFile.readLines().mapNotNull { it.trim().toLongOrNull() }
+            if (lines.size <= 1) {
+                rotLogFile.delete()
+            } else {
+                rotLogFile.writeText(lines.dropLast(1).joinToString("\n") + "\n")
+            }
+        }
+    }
+
+    @Synchronized
+    fun resetRotations() {
+        runCatching { rotLogFile.delete() }
+    }
+
+    @Synchronized
+    fun clearStaleLockoutOnce(markerName: String = "limiter_v2.migrated") {
+        val marker = File(stateDir, markerName)
+        if (!marker.exists()) {
+            stateDir.mkdirs()
+            runCatching { rotLogFile.delete() }
+            runCatching { askLastFile.delete() }
+            runCatching { marker.writeText("1\n") }
+        }
+    }
+
+    @Synchronized
     fun resetForTest() {
         runCatching { rotLogFile.delete() }
         runCatching { askLastFile.delete() }

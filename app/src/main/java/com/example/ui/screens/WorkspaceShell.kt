@@ -460,6 +460,8 @@ fun OpenCodeWorkspaceShell(
                             onForkUpToMessage = { viewModel.forkSession(it) },
                             onSelectPrimaryAgent = { viewModel.selectPrimaryAgent(it) },
                             onDismissError = { viewModel.clearError() },
+                            onResetAntiLoopAndRotate = { viewModel.resetAntiLoopAndRotate() },
+                            onSwitchToProxyAndRotate = { viewModel.switchToProxyAndRotate() },
                             onOpenDebianTab = { viewModel.selectTab(WorkspaceTab.DEBIAN) },
                             onOpenProvidersTab = { viewModel.selectTab(WorkspaceTab.PROVIDERS) }
                         )

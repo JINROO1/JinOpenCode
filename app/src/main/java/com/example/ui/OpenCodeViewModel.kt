@@ -798,12 +798,45 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
 
     fun saveEgressConfig(config: EgressConfig) {
         viewModelScope.launch {
+            val prevMode = providerSettings.value.egressConfig.mode
             preferences.saveEgressConfig(config)
+            if (config.mode != prevMode) {
+                egressManager.rateLimiter.resetRotations()
+            }
             if (config.mode == EgressMode.NONE && egressState.value.isConnected) {
                 egressManager.disconnect()
             }
             egressManager.refreshDetection(config.mode)
         }
+    }
+
+    fun resetAntiLoopAndRotate() {
+        viewModelScope.launch {
+            egressManager.rateLimiter.resetRotations()
+            _agentError.value = null
+            val cfg = providerSettings.value.egressConfig
+            egressManager.refreshDetection(cfg.mode)
+            if (cfg.mode == EgressMode.NONE) {
+                switchToProxyAndRotateInternal()
+            } else {
+                rotateEgressNow("manual")
+            }
+        }
+    }
+
+    fun switchToProxyAndRotate() {
+        viewModelScope.launch {
+            switchToProxyAndRotateInternal()
+        }
+    }
+
+    private suspend fun switchToProxyAndRotateInternal() {
+        egressManager.rateLimiter.resetRotations()
+        _agentError.value = null
+        val updated = providerSettings.value.egressConfig.copy(mode = EgressMode.PROXY)
+        preferences.saveEgressConfig(updated)
+        egressManager.refreshDetection(EgressMode.PROXY)
+        rotateEgressNowInternal(updated, "proxy_fallback")
     }
 
     fun installWarpClient() {
@@ -837,52 +870,76 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
     fun rotateEgressNow(forceReason: String = "manual") {
         viewModelScope.launch {
             val cfg = providerSettings.value.egressConfig
-            if (cfg.mode == EgressMode.NONE) {
-                _statusToast.value = "Activa el modo WARP, Tor o Proxy antes de rotar IP."
-                return@launch
+            rotateEgressNowInternal(cfg, forceReason)
+        }
+    }
+
+    private suspend fun rotateEgressNowInternal(cfg: EgressConfig, forceReason: String) {
+        if (cfg.mode == EgressMode.NONE) {
+            _statusToast.value = "Activa el modo WARP, Tor o Proxy antes de rotar IP."
+            return
+        }
+        val effectiveCfg = when {
+            egressManager.isEgressBackendReady(cfg.mode) -> cfg
+            forceReason == "manual" -> {
+                _statusToast.value = "${cfg.mode.displayName} no está instalado. Usa 'Instalar WARP' o cambia a Proxy."
+                egressManager.refreshDetection(cfg.mode)
+                return
             }
-            if (!egressManager.rateLimiter.tryAcquireRotation()) {
-                _statusToast.value = "Anti-loop: 5 rotaciones en los últimos 30 minutos."
-                return@launch
+            cfg.mode == EgressMode.WARP || cfg.mode == EgressMode.TOR -> cfg.copy(mode = EgressMode.PROXY)
+            else -> {
+                _statusToast.value = "${cfg.mode.displayName} no está listo para rotar."
+                return
             }
-            val prefs = providerSettings.value
-            val provider = ProviderCatalog.findProvider(prefs.activeProviderId)
-            val model = ProviderCatalog.resolveModel(
-                providerId = provider.id,
-                modelId = prefs.activeModelId,
-                liveModelsByProvider = _liveModelsByProvider.value,
-                limitOverrides = _projectConfig.value.modelLimitOverrides
-            )
-            val outcome = egressManager.huntNewRoute(
-                config = cfg,
-                reason = forceReason,
-                probeCallback = if (cfg.probeEnabled) {
-                    {
-                        runProbeTurn(
-                            egressCfg = cfg,
-                            fallbackProvider = provider,
-                            fallbackModelId = model.id,
-                            fallbackApiKey = prefs.apiKeys[provider.id],
-                            fallbackCustomUrl = prefs.customBaseUrls[provider.id]
-                        )
-                    }
-                } else null
-            )
-            _statusToast.value = outcome.message
-            _activeSessionId.value?.let { sessionId ->
-                dao.insertMessage(
-                    MessageEntity(
-                        id = UUID.randomUUID().toString(),
-                        sessionId = sessionId,
-                        role = MessageRole.SYSTEM.name,
-                        content = if (outcome.success) {
-                            "⟳ Rotación ${cfg.mode.displayName} ($forceReason): ${outcome.prevIp ?: "direct"} → ${outcome.newIp ?: "?"} (${outcome.countryCode ?: "?"})"
-                        } else {
-                            "⚠ Rotación ${cfg.mode.displayName} fallida: ${outcome.message}"
-                        }
+        }
+        if (forceReason == "manual") {
+            egressManager.rateLimiter.resetRotations()
+        } else if (!egressManager.rateLimiter.tryAcquireRotation()) {
+            _statusToast.value = "Anti-loop: 5 rotaciones en los últimos 30 minutos."
+            egressManager.refreshDetection(cfg.mode)
+            return
+        }
+        val prefs = providerSettings.value
+        val provider = ProviderCatalog.findProvider(prefs.activeProviderId)
+        val model = ProviderCatalog.resolveModel(
+            providerId = provider.id,
+            modelId = prefs.activeModelId,
+            liveModelsByProvider = _liveModelsByProvider.value,
+            limitOverrides = _projectConfig.value.modelLimitOverrides
+        )
+        val outcome = egressManager.huntNewRoute(
+            config = effectiveCfg,
+            reason = forceReason,
+            probeCallback = if (effectiveCfg.probeEnabled) {
+                {
+                    runProbeTurn(
+                        egressCfg = effectiveCfg,
+                        fallbackProvider = provider,
+                        fallbackModelId = model.id,
+                        fallbackApiKey = prefs.apiKeys[provider.id],
+                        fallbackCustomUrl = prefs.customBaseUrls[provider.id]
                     )
+                }
+            } else null
+        )
+        if (!outcome.success && outcome.newIp == null && outcome.attempts <= 1 && forceReason != "manual") {
+            egressManager.rateLimiter.rollbackLastRotation()
+        }
+        egressManager.refreshDetection(effectiveCfg.mode)
+        _statusToast.value = outcome.message
+        _activeSessionId.value?.let { sessionId ->
+            dao.insertMessage(
+                MessageEntity(
+                    id = UUID.randomUUID().toString(),
+                    sessionId = sessionId,
+                    role = MessageRole.SYSTEM.name,
+                    content = if (outcome.success) {
+                        "⟳ Rotación ${effectiveCfg.mode.displayName} ($forceReason): ${outcome.prevIp ?: "direct"} → ${outcome.newIp ?: "?"} (${outcome.countryCode ?: "?"})"
+                    } else {
+                        "⚠ Rotación ${effectiveCfg.mode.displayName} fallida: ${outcome.message}"
+                    }
                 )
-            }
+            )
         }
     }
 
@@ -1199,7 +1256,10 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                         disabledTools = effectiveDisabledTools,
                         contextTokens = resolvedModel.contextTokens,
                         maxOutputTokens = resolvedModel.maxOutputTokens,
-                        customSubagents = currentCfg.customAgents
+                        customSubagents = currentCfg.customAgents,
+                        sessionId = sessionId,
+                        usesResponsesApi = resolvedModel.usesResponsesApi,
+                        modelApiBaseUrl = resolvedModel.apiBaseUrl
                     ).collect { event ->
                         when (event) {
                             is AiStreamEvent.TextDelta -> {
@@ -1216,11 +1276,18 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                         val patterns = egressManager.loadCustomPatterns()
                         val category = LimitPatternMatcher.classifyError(streamError!!, patterns = patterns)
                         val canAutoHandle = latestEgressCfg.autoRotateOnLimit && latestEgressCfg.mode != EgressMode.NONE
+                        val rotationCfg = when {
+                            egressManager.isEgressBackendReady(latestEgressCfg.mode) -> latestEgressCfg
+                            latestEgressCfg.mode == EgressMode.WARP || latestEgressCfg.mode == EgressMode.TOR ->
+                                latestEgressCfg.copy(mode = EgressMode.PROXY)
+                            else -> latestEgressCfg
+                        }
+                        val isBackendReady = egressManager.isEgressBackendReady(rotationCfg.mode)
                         var shouldRotateAndContinue = false
 
-                        if (canAutoHandle && (category == ErrorCategory.ROTATE || category == ErrorCategory.TLS)) {
+                        if (canAutoHandle && isBackendReady && (category == ErrorCategory.ROTATE || category == ErrorCategory.TLS)) {
                             shouldRotateAndContinue = true
-                        } else if (canAutoHandle && category == ErrorCategory.ASK && egressManager.rateLimiter.canAskRateLimit()) {
+                        } else if (canAutoHandle && isBackendReady && category == ErrorCategory.ASK && egressManager.rateLimiter.canAskRateLimit()) {
                             val deferred = CompletableDeferred<Boolean>()
                             _pendingRateLimitRotation.value = PendingRateLimitRotation(
                                 errorSummary = streamError!!.take(220),
@@ -1240,6 +1307,7 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                         }
 
                         if (turnRotationCount >= maxTurnRotations || !egressManager.rateLimiter.tryAcquireRotation()) {
+                            egressManager.refreshDetection(latestEgressCfg.mode)
                             val stopMsg = "Watcher detenido: límite de rotaciones alcanzado ($turnRotationCount en turno / ${egressManager.rateLimiter.countLast30m()} en 30 min, anti-loop). Error: $streamError"
                             dao.insertMessage(
                                 MessageEntity(
@@ -1255,14 +1323,17 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
 
                         turnRotationCount++
                         val partialOutput = _streamingText.value.trim()
-                        _activeToolBanner.value = "FreeLimit/TLS (${category.name}) · Rotando IP vía ${latestEgressCfg.mode.displayName}..."
+                        val fallbackTag = if (rotationCfg.mode != latestEgressCfg.mode) {
+                            " (fallback desde ${latestEgressCfg.mode.displayName})"
+                        } else ""
+                        _activeToolBanner.value = "FreeLimit/TLS (${category.name}) · Rotando IP vía ${rotationCfg.mode.displayName}$fallbackTag..."
                         val outcome = egressManager.huntNewRoute(
-                            config = latestEgressCfg,
+                            config = rotationCfg,
                             reason = category.name,
-                            probeCallback = if (latestEgressCfg.probeEnabled) {
+                            probeCallback = if (rotationCfg.probeEnabled) {
                                 {
                                     runProbeTurn(
-                                        egressCfg = latestEgressCfg,
+                                        egressCfg = rotationCfg,
                                         fallbackProvider = provider,
                                         fallbackModelId = modelId,
                                         fallbackApiKey = apiKey,
@@ -1273,7 +1344,11 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                         )
 
                         if (!outcome.success) {
-                            val failMsg = "Rotación ${latestEgressCfg.mode.displayName} fallida (${category.name}): ${outcome.message}\nError: $streamError"
+                            if (outcome.newIp == null && outcome.attempts <= 1) {
+                                egressManager.rateLimiter.rollbackLastRotation()
+                            }
+                            egressManager.refreshDetection(latestEgressCfg.mode)
+                            val failMsg = "Rotación ${rotationCfg.mode.displayName} fallida (${category.name}): ${outcome.message}\nError: $streamError"
                             dao.insertMessage(
                                 MessageEntity(
                                     id = UUID.randomUUID().toString(),
@@ -1285,6 +1360,7 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                             _agentError.value = failMsg
                             break
                         }
+                        egressManager.refreshDetection(rotationCfg.mode)
 
                         if (partialOutput.isNotBlank()) {
                             dao.insertMessage(
@@ -1296,7 +1372,7 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                                 )
                             )
                             history.add(ChatTurnMessage(role = "assistant", content = partialOutput))
-                            val resumePrompt = latestEgressCfg.resumeMsg.ifBlank { "continue" }
+                            val resumePrompt = rotationCfg.resumeMsg.ifBlank { "continue" }
                             dao.insertMessage(
                                 MessageEntity(
                                     id = UUID.randomUUID().toString(),
@@ -1308,7 +1384,7 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                             history.add(ChatTurnMessage(role = "user", content = resumePrompt))
                         }
 
-                        val sysNote = "⟳ Límite detectado (${category.name}) · Rotación ${latestEgressCfg.mode.displayName}: " +
+                        val sysNote = "⟳ Límite detectado (${category.name}) · Rotación ${rotationCfg.mode.displayName}$fallbackTag: " +
                             "${outcome.prevIp ?: "direct"} → ${outcome.newIp ?: "?"} (${outcome.countryCode ?: "?"}). " +
                             "Reanudando en esta misma sesión..."
                         dao.insertMessage(
@@ -1517,7 +1593,9 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                 pluginTools = emptyList(),
                 allowSubagents = false,
                 contextTokens = probeModelSpec.contextTokens,
-                maxOutputTokens = 64
+                maxOutputTokens = 64,
+                usesResponsesApi = probeModelSpec.usesResponsesApi,
+                modelApiBaseUrl = probeModelSpec.apiBaseUrl
             ).collect { ev ->
                 when (ev) {
                     is AiStreamEvent.TextDelta -> probeText += ev.delta
@@ -1632,7 +1710,10 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                 pluginTools = emptyList(),
                 allowSubagents = false,
                 contextTokens = resolvedModel.contextTokens,
-                maxOutputTokens = resolvedModel.maxOutputTokens
+                maxOutputTokens = resolvedModel.maxOutputTokens,
+                sessionId = sessionId,
+                usesResponsesApi = resolvedModel.usesResponsesApi,
+                modelApiBaseUrl = resolvedModel.apiBaseUrl
             ).collect { ev ->
                 if (ev is AiStreamEvent.Completed) summary = ev.fullText
             }

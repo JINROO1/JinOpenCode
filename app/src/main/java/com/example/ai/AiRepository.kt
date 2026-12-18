@@ -49,7 +49,10 @@ interface AiRepository {
         disabledTools: Set<String> = emptySet(),
         contextTokens: Int = 128_000,
         maxOutputTokens: Int = 16_384,
-        customSubagents: List<CustomAgentSpec> = emptyList()
+        customSubagents: List<CustomAgentSpec> = emptyList(),
+        sessionId: String? = null,
+        usesResponsesApi: Boolean = false,
+        modelApiBaseUrl: String? = null
     ): Flow<AiStreamEvent>
 }
 
@@ -426,7 +429,10 @@ class CompositeAiRepository(
         disabledTools: Set<String>,
         contextTokens: Int,
         maxOutputTokens: Int,
-        customSubagents: List<CustomAgentSpec>
+        customSubagents: List<CustomAgentSpec>,
+        sessionId: String?,
+        usesResponsesApi: Boolean,
+        modelApiBaseUrl: String?
     ): Flow<AiStreamEvent> {
         return when (provider.protocol) {
             ProviderProtocol.OPENAI_COMPATIBLE,
@@ -442,7 +448,10 @@ class CompositeAiRepository(
                 allowSubagents = allowSubagents,
                 disabledTools = disabledTools,
                 contextTokens = contextTokens,
-                customSubagents = customSubagents
+                customSubagents = customSubagents,
+                sessionId = sessionId,
+                usesResponsesApi = usesResponsesApi,
+                modelApiBaseUrl = modelApiBaseUrl
             )
             ProviderProtocol.ANTHROPIC -> anthropicClient.streamChat(
                 provider = provider,

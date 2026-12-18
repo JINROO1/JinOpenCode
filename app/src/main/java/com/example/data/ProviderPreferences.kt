@@ -17,7 +17,7 @@ private val Context.openCodeDataStore by preferencesDataStore(name = "opencode_p
 
 data class ProviderSettingsState(
     val activeProviderId: String = "opencode_zen",
-    val activeModelId: String = "nemotron-3-ultra-free",
+    val activeModelId: String = "deepseek-v4.1-flash-free",
     val apiKeys: Map<String, String> = emptyMap(),
     val customBaseUrls: Map<String, String> = emptyMap(),
     val autoApproveSafeTools: Boolean = true,
@@ -75,7 +75,7 @@ class ProviderPreferences(private val context: Context) {
         )
         ProviderSettingsState(
             activeProviderId = prefs[activeProviderKey] ?: "opencode_zen",
-            activeModelId = prefs[activeModelKey] ?: "nemotron-3-ultra-free",
+            activeModelId = prefs[activeModelKey] ?: "deepseek-v4.1-flash-free",
             apiKeys = keys,
             customBaseUrls = urls,
             autoApproveSafeTools = prefs[autoApproveSafeKey] ?: true,

@@ -30,7 +30,9 @@ data class OpenCodeModel(
     val contextTokens: Int = 128_000,
     val maxOutputTokens: Int = 16_384,
     val contextWindow: String = ProviderCatalog.formatContextWindow(contextTokens),
-    val badge: String = if (isFree) "FREE" else "API"
+    val badge: String = if (isFree) "FREE" else "API",
+    val usesResponsesApi: Boolean = false,
+    val apiBaseUrl: String? = null
 )
 
 data class OpenCodeProvider(
@@ -86,12 +88,96 @@ object ProviderCatalog {
             modelsEndpointPath = "/models",
             models = listOf(
                 OpenCodeModel(
+                    id = "deepseek-v4.1-flash-free",
+                    displayName = "DeepSeek Flash Free",
+                    providerId = "opencode_zen",
+                    isFree = true,
+                    contextTokens = 131_072,
+                    maxOutputTokens = 32_768,
+                    apiBaseUrl = "https://opencode.ai/inference/openai/v1"
+                ),
+                OpenCodeModel(
                     id = "big-pickle",
                     displayName = "Big Pickle Free",
                     providerId = "opencode_zen",
                     isFree = true,
                     contextTokens = 200_000,
-                    maxOutputTokens = 32_000
+                    maxOutputTokens = 32_000,
+                    apiBaseUrl = "https://opencode.ai/inference/openai/v1"
+                ),
+                OpenCodeModel(
+                    id = "mimo-v2.6-flash-free",
+                    displayName = "MiMo Flash Free",
+                    providerId = "opencode_zen",
+                    isFree = true,
+                    contextTokens = 262_144,
+                    maxOutputTokens = 32_768,
+                    apiBaseUrl = "https://opencode.ai/inference/openai/v1"
+                ),
+                OpenCodeModel(
+                    id = "flint-v1.1-free",
+                    displayName = "Flint v1.1 Free",
+                    providerId = "opencode_zen",
+                    isFree = true,
+                    contextTokens = 200_000,
+                    maxOutputTokens = 32_768,
+                    apiBaseUrl = "https://opencode.ai/inference/openai/v1"
+                ),
+                OpenCodeModel(
+                    id = "nemotron-3.5-super-vl-free",
+                    displayName = "Nemotron 3.5 Super VL Free",
+                    providerId = "opencode_zen",
+                    isFree = true,
+                    contextTokens = 262_144,
+                    maxOutputTokens = 32_768,
+                    apiBaseUrl = "https://opencode.ai/inference/openai/v1"
+                ),
+                OpenCodeModel(
+                    id = "nemotron-3.5-lightning-free",
+                    displayName = "Nemotron 3.5 Lightning Free",
+                    providerId = "opencode_zen",
+                    isFree = true,
+                    contextTokens = 262_144,
+                    maxOutputTokens = 32_768,
+                    apiBaseUrl = "https://opencode.ai/inference/openai/v1"
+                ),
+                OpenCodeModel(
+                    id = "iceman-free",
+                    displayName = "Iceman Free",
+                    providerId = "opencode_zen",
+                    isFree = true,
+                    contextTokens = 200_000,
+                    maxOutputTokens = 32_768,
+                    apiBaseUrl = "https://opencode.ai/inference/openai/v1"
+                ),
+                OpenCodeModel(
+                    id = "hy4-flash-free",
+                    displayName = "HY4 Flash Free",
+                    providerId = "opencode_zen",
+                    isFree = true,
+                    contextTokens = 200_000,
+                    maxOutputTokens = 32_768,
+                    apiBaseUrl = "https://opencode.ai/inference/openai/v1"
+                ),
+                OpenCodeModel(
+                    id = "muse-ember-1.1-free",
+                    displayName = "Muse Ember 1.1 Free",
+                    providerId = "opencode_zen",
+                    isFree = true,
+                    contextTokens = 131_072,
+                    maxOutputTokens = 32_768,
+                    usesResponsesApi = true,
+                    apiBaseUrl = "https://opencode.ai/inference/openai/v1"
+                ),
+                OpenCodeModel(
+                    id = "subq-savant-1.4-free",
+                    displayName = "SubQ Savant 1.4 Free",
+                    providerId = "opencode_zen",
+                    isFree = true,
+                    contextTokens = 131_072,
+                    maxOutputTokens = 32_768,
+                    usesResponsesApi = true,
+                    apiBaseUrl = "https://opencode.ai/inference/openai/v1"
                 ),
                 OpenCodeModel(
                     id = "nemotron-3-ultra-free",
@@ -124,38 +210,6 @@ object ProviderCatalog {
                     isFree = true,
                     contextTokens = 204_800,
                     maxOutputTokens = 32_768
-                ),
-                OpenCodeModel(
-                    id = "deepseek-v4.1-flash-free",
-                    displayName = "DeepSeek Flash Free",
-                    providerId = "opencode_zen",
-                    isFree = true,
-                    contextTokens = 131_072,
-                    maxOutputTokens = 32_768
-                ),
-                OpenCodeModel(
-                    id = "mimo-v2.6-flash-free",
-                    displayName = "MiMo Flash Free",
-                    providerId = "opencode_zen",
-                    isFree = true,
-                    contextTokens = 262_144,
-                    maxOutputTokens = 32_768
-                ),
-                OpenCodeModel(
-                    id = "x-preview-f-free",
-                    displayName = "OX Alpha Preview Free",
-                    providerId = "opencode_zen",
-                    isFree = true,
-                    contextTokens = 200_000,
-                    maxOutputTokens = 32_768
-                ),
-                OpenCodeModel(
-                    id = "laguna-s-2.1-free",
-                    displayName = "Laguna S 2.1 Free",
-                    providerId = "opencode_zen",
-                    isFree = true,
-                    contextTokens = 131_072,
-                    maxOutputTokens = 16_384
                 )
             )
         ),
@@ -700,9 +754,17 @@ object ProviderCatalog {
                 "$baseUrl${provider.modelsEndpointPath}"
             }
 
-            val reqBuilder = Request.Builder().url(url).get()
+            val reqBuilder = Request.Builder()
+                .url(url)
+                .header("User-Agent", if (provider.id == "opencode_zen") "opencode/2.6.3" else "OpenCode-Android/1.0")
+                .get()
+            if (provider.id == "opencode_zen") {
+                reqBuilder.header("x-opencode-client", "cli")
+            }
             if (!apiKey.isNullOrBlank()) {
                 reqBuilder.header("Authorization", "Bearer ${apiKey.trim()}")
+            } else if (provider.id == "opencode_zen") {
+                reqBuilder.header("Authorization", "Bearer public")
             }
             client.newCall(reqBuilder.build()).execute().use { resp ->
                 if (!resp.isSuccessful) {
@@ -718,7 +780,24 @@ object ProviderCatalog {
                     val obj = data.optJSONObject(i) ?: continue
                     val id = obj.optString("id")
                     if (id.isBlank()) continue
-                    val isFree = id.endsWith(":free") || id.endsWith("-free") || id.contains("free", ignoreCase = true)
+                    val apiObj = obj.optJSONObject("api")
+                    val chatObj = apiObj?.optJSONObject("chat-completions")
+                    val responsesObj = apiObj?.optJSONObject("responses")
+                    if (apiObj != null && chatObj == null && responsesObj == null && provider.id == "opencode_zen") {
+                        // Skip non-OpenAI-compatible protocols like `systemone` on OpenCode Zen
+                        continue
+                    }
+                    val usesResponses = chatObj == null && responsesObj != null
+                    val apiBase = (chatObj ?: responsesObj)?.optString("base_url")?.takeIf { it.isNotBlank() }
+
+                    val costInputPrice = obj.optJSONObject("cost")
+                        ?.optJSONObject("text")
+                        ?.optJSONObject("input")
+                        ?.optDouble("price", Double.NaN)
+                    val isFree = id.endsWith(":free") ||
+                        id.endsWith("-free") ||
+                        id.contains("free", ignoreCase = true) ||
+                        (costInputPrice != null && !costInputPrice.isNaN() && costInputPrice == 0.0)
                     val devEntry = lookupModelsDev(provider.id, id)
                     val builtIn = builtInById[id]
                     val parsedCtx = extractContextTokens(obj)
@@ -739,7 +818,9 @@ object ProviderCatalog {
                             contextTokens = parsedCtx,
                             maxOutputTokens = parsedOut,
                             contextWindow = formatContextWindow(parsedCtx),
-                            badge = if (isFree) "FREE" else if (provider.id == "ollama") "LOCAL" else "API"
+                            badge = if (isFree) "FREE" else if (provider.id == "ollama") "LOCAL" else "API",
+                            usesResponsesApi = usesResponses || (builtIn?.usesResponsesApi == true),
+                            apiBaseUrl = apiBase ?: builtIn?.apiBaseUrl
                         )
                     )
                 }

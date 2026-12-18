@@ -85,19 +85,24 @@ class WarpEgressManager(
     private var privoxyDaemonProcess: Process? = null
 
     fun refreshDetection(mode: EgressMode = _state.value.mode) {
+        rateLimiter.clearStaleLockoutOnce()
         val backend = detectWarpBackend()
-        val installed = when (mode) {
-            EgressMode.WARP -> backend != WarpBackend.NONE
-            EgressMode.TOR -> isTorInstalled()
-            EgressMode.PROXY -> true
-            EgressMode.NONE -> true
-        }
+        val installed = isEgressBackendReady(mode, backend)
         _state.value = _state.value.copy(
             mode = mode,
             warpBackend = backend,
             isInstalled = installed,
             rotationsInLast30m = rateLimiter.countLast30m()
         )
+    }
+
+    fun isEgressBackendReady(mode: EgressMode, detectedWarp: WarpBackend = detectWarpBackend()): Boolean {
+        return when (mode) {
+            EgressMode.WARP -> detectedWarp != WarpBackend.NONE
+            EgressMode.TOR -> isTorInstalled()
+            EgressMode.PROXY -> true
+            EgressMode.NONE -> false
+        }
     }
 
     fun detectWarpBackend(): WarpBackend {
@@ -196,8 +201,10 @@ class WarpEgressManager(
 
             // Initial registration test
             registerUsqueIdentity()
+            rateLimiter.resetRotations()
             _state.value = _state.value.copy(
                 isInstalling = false,
+                rotationsInLast30m = 0,
                 statusMessage = "WARP ($tagName) instalado y registrado"
             )
             "WARP (usque $tagName) instalado y registrado correctamente"
