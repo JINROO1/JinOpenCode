@@ -362,7 +362,8 @@ class BansosClient(
                                     val acc = toolAccumulators.getOrPut(index) {
                                         MutableToolCall(
                                             id = tc.optString("id").ifBlank { "call_$index" },
-                                            name = fn?.optString("name").orEmpty(),
+                                            // Tool names are streamed as deltas; append namePart below exactly once.
+                                            name = "",
                                             arguments = StringBuilder()
                                         )
                                     }
@@ -498,7 +499,8 @@ class BansosClient(
                                 val acc = toolAccumulators.getOrPut(index) {
                                     MutableToolCall(
                                         id = tc.optString("id").ifBlank { "call_$index" },
-                                        name = fn?.optString("name").orEmpty(),
+                                        // Tool names are streamed as deltas; append name below exactly once.
+                                        name = "",
                                         arguments = StringBuilder()
                                     )
                                 }
