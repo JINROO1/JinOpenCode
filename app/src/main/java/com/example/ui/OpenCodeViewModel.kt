@@ -1845,6 +1845,11 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
             appendLine("Modo activo: ${mode.name}. " + if (mode == AgentMode.PLAN) "Solo puedes analizar y planificar (herramientas de solo lectura)." else "Puedes leer, editar, parchear o eliminar archivos, ejecutar bash en Debian, gestionar tareas con todowrite/todoread, consultar LSP (lsp_diagnostics/lsp_query), buscar en web con websearch, preguntar con question y delegar subtareas con task.")
             appendLine("Entorno: $debianStatus | Modo ejecución: ${compat.executionModeLabel} | Página kernel: ${compat.pageSizeBytes}B.")
             appendLine("Directorio de trabajo: $projectPathDebian. Usa todowrite para planificar tareas de varios pasos y responde de forma concisa y precisa en el idioma del usuario.")
+            val projectLayout = generateCompactWorkspaceSummary(projectPathDebian)
+            if (projectLayout.isNotBlank()) {
+                appendLine("\n--- Estructura del proyecto ---")
+                appendLine(projectLayout)
+            }
             if (!primaryAgentSpec?.prompt.isNullOrBlank()) {
                 appendLine("\n--- Instrucciones del agente (${primaryAgentSpec!!.name}) ---")
                 appendLine(primaryAgentSpec.prompt)
@@ -2348,6 +2353,17 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
             )
         }
         return arr.toString()
+    }
+
+    private fun generateCompactWorkspaceSummary(projectPathDebian: String): String {
+        return runCatching {
+            val entries = toolExecutor.listWorkspaceTree(projectPathDebian)
+            if (entries.isEmpty()) return ""
+            val dirs = entries.filter { it.isDirectory }.take(8).map { "${it.relativePath}/" }
+            val files = entries.filter { !it.isDirectory }.take(14).map { it.relativePath }
+            val combined = (dirs + files).take(18)
+            "Archivos detectados en $projectPathDebian:\n" + combined.joinToString("\n") { "  - $it" }
+        }.getOrDefault("")
     }
 
     private fun readWorkspaceFileSafe(path: String): String? {

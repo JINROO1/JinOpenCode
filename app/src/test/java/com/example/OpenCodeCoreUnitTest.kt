@@ -885,5 +885,93 @@ class OpenCodeCoreUnitTest {
         assertEquals("bash", decoded[1].name)
         assertEquals("ok\n[exit=0 · PRoot Debian · 120ms]", decoded[1].output)
     }
+
+    @Test
+    fun testToolSchemasIncludeFindSymbolAndMultiFileRead() {
+        val tools = OpenCodeToolSchemas.openAiToolsJson(mode = AgentMode.BUILD)
+        val toolNames = (0 until tools.length()).mapNotNull {
+            tools.getJSONObject(it).getJSONObject("function").getString("name")
+        }
+
+        assertTrue("find_symbol debe estar registrado en el catálogo de herramientas", toolNames.contains("find_symbol"))
+        assertTrue("read_file debe estar registrado", toolNames.contains("read_file"))
+        assertTrue("bash debe estar registrado", toolNames.contains("bash"))
+
+        // Verificar propiedades de read_file (paths array)
+        val readFileFn = (0 until tools.length()).map { tools.getJSONObject(it).getJSONObject("function") }
+            .first { it.getString("name") == "read_file" }
+        val props = readFileFn.getJSONObject("parameters").getJSONObject("properties")
+        assertTrue(props.has("path"))
+        assertTrue(props.has("paths"))
+
+        // Verificar propiedades de bash (background flag)
+        val bashFn = (0 until tools.length()).map { tools.getJSONObject(it).getJSONObject("function") }
+            .first { it.getString("name") == "bash" }
+        val bashProps = bashFn.getJSONObject("parameters").getJSONObject("properties")
+        assertTrue(bashProps.has("background"))
+    }
+
+    @Test
+    fun testFindSymbolAndMultiFileReadExecution() = kotlinx.coroutines.runBlocking {
+        val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>()
+        val installer = DebianRootfsInstaller(app)
+        installer.initializeQuickWorkspace()
+        val proot = ProotProcessManager(app, installer)
+        val db = com.example.data.OpenCodeDatabase.getInstance(app)
+        val executor = DebianToolExecutor(installer, proot, db.agentDao())
+
+        val testFile1 = File(installer.workspaceDir, "Calculator.kt")
+        testFile1.writeText(
+            """
+            package com.example.test
+
+            class Calculator {
+                fun calculateTax(amount: Double): Double {
+                    return amount * 0.16
+                }
+
+                fun formatCurrency(value: Double): String {
+                    return "$" + value
+                }
+            }
+            """.trimIndent()
+        )
+
+        val testFile2 = File(installer.workspaceDir, "Main.kt")
+        testFile2.writeText(
+            """
+            package com.example.test
+
+            fun main() {
+                val calc = Calculator()
+                println(calc.calculateTax(100.0))
+            }
+            """.trimIndent()
+        )
+
+        // 1. Probar find_symbol
+        val symbolCall = ToolCallRequest(
+            id = "sym_1",
+            name = "find_symbol",
+            argumentsJson = JSONObject().put("name", "calculateTax").toString()
+        )
+        val symOutcome = executor.executeTool("test_sess", symbolCall)
+        assertFalse(symOutcome.isError)
+        assertTrue(symOutcome.output.contains("calculateTax"))
+        assertTrue(symOutcome.output.contains("Calculator.kt"))
+
+        // 2. Probar read_file con paths múltiples
+        val multiReadCall = ToolCallRequest(
+            id = "multi_1",
+            name = "read_file",
+            argumentsJson = JSONObject().put("paths", org.json.JSONArray().put("Calculator.kt").put("Main.kt")).toString()
+        )
+        val multiOutcome = executor.executeTool("test_sess", multiReadCall)
+        assertFalse(multiOutcome.isError)
+        assertTrue(multiOutcome.output.contains("Calculator.kt"))
+        assertTrue(multiOutcome.output.contains("Main.kt"))
+        assertTrue(multiOutcome.output.contains("class Calculator"))
+        assertTrue(multiOutcome.output.contains("fun main()"))
+    }
 }
 

@@ -93,6 +93,8 @@ class SubagentExecutor(
         )
 
         val traceSummaries = mutableListOf<String>()
+        val modifiedFiles = mutableListOf<String>()
+        var lastDiffRecord: com.example.data.DiffRecordEntity? = null
         var finalReport = ""
         var step = 0
 
@@ -173,6 +175,10 @@ class SubagentExecutor(
                         projectPathDebian = projectPathDebian
                     )
                 }
+                if (subOutcome.diffRecord != null) {
+                    lastDiffRecord = subOutcome.diffRecord
+                    modifiedFiles.add(subOutcome.diffRecord.filePath)
+                }
                 traceSummaries.add("${subTc.name} -> ${subOutcome.summaryLabel}")
                 subHistory.add(
                     ChatTurnMessage(
@@ -187,6 +193,9 @@ class SubagentExecutor(
 
         val combinedOutput = buildString {
             appendLine("[Subagente $subagentType: $description]")
+            if (modifiedFiles.isNotEmpty()) {
+                appendLine("Archivos modificados (${modifiedFiles.distinct().size}): ${modifiedFiles.distinct().joinToString(", ")}")
+            }
             if (traceSummaries.isNotEmpty()) {
                 appendLine("Acciones: ${traceSummaries.joinToString(" | ")}")
             }
@@ -197,6 +206,7 @@ class SubagentExecutor(
         return ToolExecutionOutcome(
             output = combinedOutput,
             isError = false,
+            diffRecord = lastDiffRecord,
             summaryLabel = "task:$subagentType ($description)"
         )
     }
