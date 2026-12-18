@@ -109,6 +109,37 @@ class WorkspaceSnapshotManager(
         SnapshotRestoreResult(success = true, label = snap.label, restoredCount = count)
     }
 
+    suspend fun createNamedCheckpoint(sessionId: String, projectPathDebian: String, label: String): SnapshotEntity = withContext(Dispatchers.IO) {
+        val currentTree = captureTreeMap(projectPathDebian)
+        val filesJson = JSONObject()
+        currentTree.forEach { (k, v) -> filesJson.put(k, v) }
+        val cleanLabel = label.trim().ifBlank { "checkpoint_${System.currentTimeMillis() % 10000}" }
+        val entity = SnapshotEntity(
+            id = UUID.randomUUID().toString(),
+            sessionId = sessionId,
+            projectPath = projectPathDebian,
+            label = "[checkpoint] $cleanLabel",
+            beforeFilesJson = filesJson.toString(),
+            afterFilesJson = filesJson.toString(),
+            undone = false
+        )
+        dao.insertSnapshot(entity)
+        entity
+    }
+
+    suspend fun restoreNamedCheckpoint(sessionId: String, label: String): SnapshotRestoreResult? = withContext(Dispatchers.IO) {
+        val snapshots = dao.getSnapshotsForSession(sessionId)
+        val matched = snapshots.firstOrNull { it.label.contains(label.trim(), ignoreCase = true) } ?: return@withContext null
+        val count = applyStateJson(matched.projectPath, matched.beforeFilesJson)
+        SnapshotRestoreResult(success = true, label = matched.label, restoredCount = count)
+    }
+
+    suspend fun listNamedCheckpoints(sessionId: String): List<String> = withContext(Dispatchers.IO) {
+        dao.getSnapshotsForSession(sessionId)
+            .filter { it.label.startsWith("[checkpoint]") }
+            .map { it.label.removePrefix("[checkpoint]").trim() }
+    }
+
     private fun applyStateJson(projectPathDebian: String, stateJson: String): Int {
         val workspaceHost = resolveHostWorkspaceDir(projectPathDebian)
         val obj = runCatching { JSONObject(stateJson) }.getOrNull() ?: return 0

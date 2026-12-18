@@ -292,6 +292,65 @@ object OpenCodeToolSchemas {
                 required = emptyList()
             )
         )
+        addTool(
+            "git_diff",
+            toolDef(
+                name = "git_diff",
+                description = "Muestra las diferencias de Git (diff unificado y estadísticas) para cambios preparados (staged) o sin preparar.",
+                props = JSONObject().apply {
+                    put("staged", prop("boolean", "Si es true, muestra cambios preparados con git diff --cached (defecto false)"))
+                    put("path", prop("string", "Ruta de archivo o directorio específico opcional"))
+                },
+                required = emptyList()
+            )
+        )
+        addTool(
+            "file_tree",
+            toolDef(
+                name = "file_tree",
+                description = "Genera una vista en árbol jerárquica y legible del workspace Debian con tamaños y conteo de directorios.",
+                props = JSONObject().apply {
+                    put("path", prop("string", "Directorio base (opcional, defecto /root/workspace)"))
+                    put("max_depth", prop("integer", "Profundidad máxima del árbol (1-5, defecto 3)"))
+                },
+                required = emptyList()
+            )
+        )
+        addTool(
+            "create_checkpoint",
+            toolDef(
+                name = "create_checkpoint",
+                description = "Crea una instantánea nombrada del estado completo de los archivos del workspace antes de cambios grandes.",
+                props = JSONObject().apply {
+                    put("label", prop("string", "Nombre o etiqueta descriptiva del punto de restauración (ej: antes_de_refactorizar)"))
+                },
+                required = listOf("label")
+            )
+        )
+        addTool(
+            "restore_checkpoint",
+            toolDef(
+                name = "restore_checkpoint",
+                description = "Restaura todos los archivos del workspace al estado exacto de un punto de restauración nombrado.",
+                props = JSONObject().apply {
+                    put("label", prop("string", "Nombre de la etiqueta del checkpoint a restaurar"))
+                },
+                required = listOf("label")
+            )
+        )
+        addTool(
+            "archive_tool",
+            toolDef(
+                name = "archive_tool",
+                description = "Inspecciona o extrae archivos comprimidos (.zip, .tar.gz, .tgz, .tar) de forma nativa y segura.",
+                props = JSONObject().apply {
+                    put("path", prop("string", "Ruta del archivo comprimido"))
+                    put("action", prop("string", "Acción: list (listar contenido, defecto) | extract (descomprimir)"))
+                    put("target_dir", prop("string", "Directorio destino para extract (opcional, defecto /root/workspace)"))
+                },
+                required = listOf("path")
+            )
+        )
         if (allowSubagents) {
             val subagentSpecs = customSubagents.filter { it.mode != "primary" }
             val extraAgentHints = if (subagentSpecs.isNotEmpty()) {
@@ -381,6 +440,18 @@ object OpenCodeToolSchemas {
                         put("include", prop("string", "Filtro glob opcional de archivos a modificar (ej: *.kt, *.ts, src/**/*.py)"))
                     },
                     required = listOf("find", "replace")
+                )
+            )
+            addTool(
+                "git_commit",
+                toolDef(
+                    name = "git_commit",
+                    description = "Crea un commit de Git con un mensaje descriptivo dentro del repositorio Debian.",
+                    props = JSONObject().apply {
+                        put("message", prop("string", "Mensaje del commit (ej: feat: agregar autenticacion OAuth)"))
+                        put("all", prop("boolean", "Si es true, prepara automáticamente todos los cambios con git add -A (defecto true)"))
+                    },
+                    required = listOf("message")
                 )
             )
             addTool(

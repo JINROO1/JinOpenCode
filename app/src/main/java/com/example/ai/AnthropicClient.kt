@@ -124,11 +124,24 @@ class AnthropicClient(
         val anthropicTools = JSONArray()
         for (i in 0 until openAiTools.length()) {
             val fn = openAiTools.getJSONObject(i).getJSONObject("function")
-            anthropicTools.put(
+            val toolObj = JSONObject().apply {
+                put("name", fn.getString("name"))
+                put("description", fn.getString("description"))
+                put("input_schema", fn.getJSONObject("parameters"))
+            }
+            if (i == openAiTools.length() - 1) {
+                toolObj.put("cache_control", JSONObject().put("type", "ephemeral"))
+            }
+            anthropicTools.put(toolObj)
+        }
+
+        val systemBlocks = JSONArray()
+        if (systemText.isNotBlank()) {
+            systemBlocks.put(
                 JSONObject().apply {
-                    put("name", fn.getString("name"))
-                    put("description", fn.getString("description"))
-                    put("input_schema", fn.getJSONObject("parameters"))
+                    put("type", "text")
+                    put("text", systemText)
+                    put("cache_control", JSONObject().put("type", "ephemeral"))
                 }
             )
         }
@@ -136,7 +149,7 @@ class AnthropicClient(
         val payload = JSONObject().apply {
             put("model", modelId)
             put("max_tokens", maxOutputTokens.coerceIn(4_096, 64_000))
-            if (systemText.isNotBlank()) put("system", systemText)
+            if (systemBlocks.length() > 0) put("system", systemBlocks)
             put("messages", anthropicMessages)
             put("tools", anthropicTools)
         }
@@ -146,6 +159,7 @@ class AnthropicClient(
             .header("Content-Type", "application/json")
             .header("x-api-key", apiKey.trim())
             .header("anthropic-version", "2023-06-01")
+            .header("anthropic-beta", "prompt-caching-2024-07-31")
             .post(payload.toString().toRequestBody("application/json".toMediaType()))
             .build()
 

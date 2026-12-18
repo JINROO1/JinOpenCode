@@ -44,7 +44,8 @@ class DebianToolExecutor(
     private val webClient: OkHttpClient = com.example.egress.ProxyRouterHolder.buildDynamicClient(
         connectTimeoutSec = 15L,
         readTimeoutSec = 20L
-    )
+    ),
+    private val snapshotManager: WorkspaceSnapshotManager = WorkspaceSnapshotManager(installer, dao)
 ) {
     fun evaluateToolPermission(
         toolCall: ToolCallRequest,
@@ -60,7 +61,7 @@ class DebianToolExecutor(
             else -> args.optString("path")
         }
         val permToolKey = when (toolCall.name) {
-            "write_file", "edit_file", "patch_file", "delete_file", "batch_replace" -> "edit"
+            "write_file", "edit_file", "patch_file", "delete_file", "batch_replace", "restore_checkpoint", "git_commit" -> "edit"
             else -> toolCall.name
         }
         OpencodeProjectConfigLoader.evaluatePermission(projectConfig, permToolKey, target)?.let {
@@ -69,9 +70,9 @@ class DebianToolExecutor(
         return when (toolCall.name) {
             "read_file", "list_files", "glob", "grep_search", "find_symbol", "todoread", "todowrite",
             "lsp_diagnostics", "lsp_query", "webfetch", "websearch", "skill", "question", "task",
-            "job_manager", "list_ports", "git_status" ->
+            "job_manager", "list_ports", "git_status", "git_diff", "file_tree", "create_checkpoint", "archive_tool" ->
                 if (autoApproveSafeTools) ToolPermissionAction.ALLOW else ToolPermissionAction.ASK
-            "write_file", "edit_file", "patch_file", "delete_file", "batch_replace" -> ToolPermissionAction.ALLOW
+            "write_file", "edit_file", "patch_file", "delete_file", "batch_replace", "restore_checkpoint", "git_commit" -> ToolPermissionAction.ALLOW
             "bash" -> if (autoApproveBash) ToolPermissionAction.ALLOW else ToolPermissionAction.ASK
             else -> if (autoApproveBash) ToolPermissionAction.ALLOW else ToolPermissionAction.ASK
         }
@@ -120,6 +121,12 @@ class DebianToolExecutor(
             "job_manager" -> executeJobManager(args, projectPathDebian)
             "list_ports" -> executeListPorts()
             "git_status" -> executeGitStatus(args, projectPathDebian)
+            "git_diff" -> executeGitDiff(args, projectPathDebian)
+            "git_commit" -> executeGitCommit(args, projectPathDebian)
+            "file_tree" -> executeFileTree(args, projectPathDebian)
+            "create_checkpoint" -> executeCreateCheckpoint(sessionId, args, projectPathDebian)
+            "restore_checkpoint" -> executeRestoreCheckpoint(sessionId, args)
+            "archive_tool" -> executeArchiveTool(args, projectPathDebian)
             else -> {
                 val matchedPlugin = pluginTools.firstOrNull { it.toolName == toolCall.name }
                 if (matchedPlugin != null && pluginHost != null) {
@@ -1271,6 +1278,208 @@ class DebianToolExecutor(
             isError = false,
             summaryLabel = "git_status (${staged.size} staged, ${unstaged.size} unstaged)"
         )
+    }
+
+    private suspend fun executeGitDiff(args: JSONObject, projectPathDebian: String): ToolExecutionOutcome {
+        val path = args.optString("path", projectPathDebian).ifBlank { projectPathDebian }
+        val staged = args.optBoolean("staged", false)
+        val effectiveWorkdir = toDebianDisplayPath(resolveWorkspaceOrDebianFile(path, projectPathDebian))
+        val cmd = if (staged) "git diff --cached --stat && git diff --cached" else "git diff --stat && git diff"
+        val res = prootManager.executeCommand(cmd, workingDirDebian = effectiveWorkdir)
+        if (res.exitCode != 0) {
+            return ToolExecutionOutcome(
+                output = "Error ejecutando git diff en $effectiveWorkdir: ${res.stderr.ifBlank { res.stdout }}",
+                isError = true,
+                summaryLabel = "git_diff error"
+            )
+        }
+        val out = res.stdout.ifBlank { "(sin diferencias ${if (staged) "preparadas (staged)" else "locales"})" }
+        return ToolExecutionOutcome(
+            output = truncateTextHeadTail(out, maxHeadLines = 25, maxTailLines = 80, maxChars = 12_000),
+            isError = false,
+            summaryLabel = "git_diff ${if (staged) "(staged)" else "(unstaged)"}"
+        )
+    }
+
+    private suspend fun executeGitCommit(args: JSONObject, projectPathDebian: String): ToolExecutionOutcome {
+        val message = args.optString("message").trim()
+        if (message.isBlank()) {
+            return ToolExecutionOutcome("Falta el mensaje de commit.", true, null, "git_commit error")
+        }
+        val all = args.optBoolean("all", true)
+        val effectiveWorkdir = projectPathDebian
+        val addCmd = if (all) "git add -A && " else ""
+        val commitCmd = "${addCmd}git commit -m ${JSONObject.quote(message)}"
+        val res = prootManager.executeCommand(commitCmd, workingDirDebian = effectiveWorkdir)
+        return ToolExecutionOutcome(
+            output = if (res.exitCode == 0) "[Git Commit Exitoso]\n${res.stdout}" else "[Error Git Commit]\n${res.stderr}\n${res.stdout}",
+            isError = res.exitCode != 0,
+            summaryLabel = "git_commit: ${message.take(24)}"
+        )
+    }
+
+    private fun executeFileTree(args: JSONObject, projectPathDebian: String): ToolExecutionOutcome {
+        val path = args.optString("path", projectPathDebian).ifBlank { projectPathDebian }
+        val maxDepth = args.optInt("max_depth", 3).coerceIn(1, 5)
+        val rootDir = resolveWorkspaceOrDebianFile(path, projectPathDebian)
+        if (!rootDir.exists() || !rootDir.isDirectory) {
+            return ToolExecutionOutcome("Directorio no encontrado: $path", true, null, "file_tree 404")
+        }
+
+        val sb = StringBuilder("${toDebianDisplayPath(rootDir)}/\n")
+        var dirCount = 0
+        var fileCount = 0
+
+        fun buildSubTree(dir: File, prefix: String, depth: Int) {
+            if (depth > maxDepth) return
+            val children = dir.listFiles { f ->
+                f.name != ".git" && f.name != "node_modules" && f.name != "build" && f.name != ".gradle" && f.name != ".idea"
+            }?.sortedWith(compareBy<File> { !it.isDirectory }.thenBy { it.name }) ?: return
+
+            children.forEachIndexed { idx, child ->
+                val isLast = idx == children.lastIndex
+                val connector = if (isLast) "└── " else "├── "
+                val childPrefix = if (isLast) "$prefix    " else "$prefix│   "
+                if (child.isDirectory) {
+                    dirCount++
+                    sb.appendLine("$prefix$connector${child.name}/")
+                    buildSubTree(child, childPrefix, depth + 1)
+                } else {
+                    fileCount++
+                    val sizeKb = String.format(java.util.Locale.US, "%.1f KB", child.length() / 1024.0)
+                    sb.appendLine("$prefix$connector${child.name} ($sizeKb)")
+                }
+            }
+        }
+
+        buildSubTree(rootDir, "", 1)
+        sb.appendLine("\n[Resumen: $dirCount directorios, $fileCount archivos]")
+
+        return ToolExecutionOutcome(
+            output = sb.toString().trimEnd(),
+            isError = false,
+            summaryLabel = "file_tree $path ($fileCount archivos)"
+        )
+    }
+
+    private suspend fun executeCreateCheckpoint(sessionId: String, args: JSONObject, projectPathDebian: String): ToolExecutionOutcome {
+        val label = args.optString("label").trim().ifBlank { "checkpoint_${System.currentTimeMillis() % 10000}" }
+        val snapshot = snapshotManager.createNamedCheckpoint(sessionId, projectPathDebian, label)
+        return ToolExecutionOutcome(
+            output = "Punto de restauración creado: '${snapshot.label}' (ID: ${snapshot.id}). Puedes restaurarlo en cualquier momento con restore_checkpoint(label=\"$label\").",
+            isError = false,
+            summaryLabel = "checkpoint: $label"
+        )
+    }
+
+    private suspend fun executeRestoreCheckpoint(sessionId: String, args: JSONObject): ToolExecutionOutcome {
+        val label = args.optString("label").trim()
+        if (label.isBlank()) {
+            val available = snapshotManager.listNamedCheckpoints(sessionId)
+            val hint = if (available.isEmpty()) "No hay checkpoints creados en esta sesión." else "Checkpoints disponibles: " + available.joinToString(", ")
+            return ToolExecutionOutcome("Falta parámetro label. $hint", true, null, "restore_checkpoint error")
+        }
+        val res = snapshotManager.restoreNamedCheckpoint(sessionId, label)
+        return if (res != null && res.success) {
+            ToolExecutionOutcome(
+                output = "Punto de restauración '${res.label}' restaurado correctamente (${res.restoredCount} archivos reestablecidos).",
+                isError = false,
+                summaryLabel = "restore_checkpoint: $label"
+            )
+        } else {
+            val available = snapshotManager.listNamedCheckpoints(sessionId)
+            val hint = if (available.isEmpty()) "No hay checkpoints creados." else "Disponibles: " + available.joinToString(", ")
+            ToolExecutionOutcome("No se encontró ningún checkpoint que coincida con '$label'. $hint", true, null, "restore_checkpoint 404")
+        }
+    }
+
+    private fun executeArchiveTool(args: JSONObject, projectPathDebian: String): ToolExecutionOutcome {
+        val path = args.optString("path").trim()
+        if (path.isBlank()) {
+            return ToolExecutionOutcome("Falta parámetro path", true, null, "archive_tool error")
+        }
+        val action = args.optString("action", "list").lowercase().trim()
+        val targetDirDebian = args.optString("target_dir", projectPathDebian).ifBlank { projectPathDebian }
+        val archiveFile = resolveWorkspaceOrDebianFile(path, projectPathDebian)
+        if (!archiveFile.exists() || !archiveFile.isFile) {
+            return ToolExecutionOutcome("Archivo comprimido no encontrado: $path", true, null, "archive_tool 404")
+        }
+        val targetDir = resolveWorkspaceOrDebianFile(targetDirDebian, projectPathDebian)
+
+        return when {
+            archiveFile.name.endsWith(".zip", ignoreCase = true) -> {
+                runCatching {
+                    java.util.zip.ZipFile(archiveFile).use { zip ->
+                        if (action == "extract") {
+                            targetDir.mkdirs()
+                            var extractedCount = 0
+                            val entries = zip.entries()
+                            while (entries.hasMoreElements()) {
+                                val entry = entries.nextElement()
+                                val destFile = File(targetDir, entry.name).canonicalFile
+                                if (!destFile.path.startsWith(targetDir.canonicalPath)) {
+                                    throw SecurityException("Zip Slip detectado en entrada: ${entry.name}")
+                                }
+                                if (entry.isDirectory) {
+                                    destFile.mkdirs()
+                                } else {
+                                    destFile.parentFile?.mkdirs()
+                                    zip.getInputStream(entry).use { inStream ->
+                                        destFile.outputStream().use { outStream ->
+                                            inStream.copyTo(outStream)
+                                        }
+                                    }
+                                    extractedCount++
+                                }
+                            }
+                            ToolExecutionOutcome(
+                                output = "[ZIP Extraído]\nSe extrajeron $extractedCount archivos en ${toDebianDisplayPath(targetDir)}.",
+                                isError = false,
+                                summaryLabel = "archive_tool extract ($extractedCount archivos)"
+                            )
+                        } else {
+                            val list = zip.entries().asSequence().take(60).map {
+                                val type = if (it.isDirectory) "[DIR] " else "[FILE]"
+                                "$type ${it.name} (${it.size} B)"
+                            }.toList()
+                            ToolExecutionOutcome(
+                                output = "[Contenido ZIP: ${archiveFile.name} (${zip.size()} elementos)]\n" + list.joinToString("\n"),
+                                isError = false,
+                                summaryLabel = "archive_tool list (${zip.size()} elem.)"
+                            )
+                        }
+                    }
+                }.getOrElse { err ->
+                    ToolExecutionOutcome("Error procesando ZIP: ${err.localizedMessage}", true, null, "archive_tool error")
+                }
+            }
+            archiveFile.name.endsWith(".tar.gz", ignoreCase = true) || archiveFile.name.endsWith(".tgz", ignoreCase = true) || archiveFile.name.endsWith(".tar", ignoreCase = true) -> {
+                val isGz = !archiveFile.name.endsWith(".tar", ignoreCase = true)
+                val zFlag = if (isGz) "z" else ""
+                val debArchivePath = toDebianDisplayPath(archiveFile)
+                val debDestPath = toDebianDisplayPath(targetDir)
+                val cmd = if (action == "extract") {
+                    "mkdir -p \"$debDestPath\" && tar -${zFlag}xvf \"$debArchivePath\" -C \"$debDestPath\""
+                } else {
+                    "tar -${zFlag}tvf \"$debArchivePath\" | head -n 60"
+                }
+                val res = runCatching { prootManager.executeCommand(cmd) }.getOrNull()
+                if (res != null && res.exitCode == 0) {
+                    ToolExecutionOutcome(
+                        output = "[TAR ${if (action == "extract") "Extraído" else "Listado"}]\n${res.stdout.take(12_000)}",
+                        isError = false,
+                        summaryLabel = "archive_tool $action ${archiveFile.name}"
+                    )
+                } else {
+                    ToolExecutionOutcome(
+                        output = "Error ejecutando tar en $debArchivePath: ${res?.stderr ?: "error desconocido"}",
+                        isError = true,
+                        summaryLabel = "archive_tool error"
+                    )
+                }
+            }
+            else -> ToolExecutionOutcome("Formato no soportado para ${archiveFile.name}. Formatos soportados: .zip, .tar.gz, .tgz, .tar", true, null, "archive_tool error")
+        }
     }
 
     private suspend fun executeMcpTool(
