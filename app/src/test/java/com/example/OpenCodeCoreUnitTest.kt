@@ -690,4 +690,62 @@ class OpenCodeCoreUnitTest {
             tmpDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun testOpencodeFreeClientContract() {
+        // 1. Acuñado de Session ID v2
+        val sid = com.example.ai.OpencodeFreeClient.generateSessionId()
+        assertEquals(30, sid.length)
+        assertTrue(sid.startsWith("ses_"))
+        assertTrue(com.example.ai.OpencodeFreeClient.isValidSessionId(sid))
+        assertFalse(com.example.ai.OpencodeFreeClient.isValidSessionId("ses_android_default"))
+        assertFalse(com.example.ai.OpencodeFreeClient.isValidSessionId("invalid_session"))
+
+        // 2. Project ID sha1 40 hex chars
+        val pidDir = com.example.ai.OpencodeFreeClient.computeProjectId("/root/workspace", null)
+        assertEquals(40, pidDir.length)
+        assertTrue(pidDir.matches(Regex("^[0-9a-f]{40}$")))
+
+        val pidGit = com.example.ai.OpencodeFreeClient.computeProjectId("/root/workspace", "https://github.com/JINROO1/JinOpenCode.git")
+        assertEquals(40, pidGit.length)
+        assertTrue(pidGit.matches(Regex("^[0-9a-f]{40}$")))
+
+        // 3. Validación local de modelos gratuitos
+        assertTrue(com.example.ai.OpencodeFreeClient.isValidFreeModel("deepseek-v4.1-flash-free"))
+        assertTrue(com.example.ai.OpencodeFreeClient.isValidFreeModel("big-pickle"))
+        assertTrue(com.example.ai.OpencodeFreeClient.isValidFreeModel("muse-ember-1.1-free"))
+        assertFalse(com.example.ai.OpencodeFreeClient.isValidFreeModel("gpt-5"))
+        assertFalse(com.example.ai.OpencodeFreeClient.isValidFreeModel("claude-sonnet-4"))
+
+        // 4. Catálogo de proveedores registra opencode-free
+        val provider = ProviderCatalog.findProvider("opencode-free")
+        assertNotNull(provider)
+        assertEquals("opencode-free", provider.id)
+        assertEquals(ProviderProtocol.OPENCODE_FREE, provider.protocol)
+        assertTrue(provider.models.any { it.id == "deepseek-v4.1-flash-free" })
+        assertTrue(provider.models.any { it.id == "big-pickle" })
+
+        // 5. Aliasing de tools en colisión
+        val client = com.example.ai.OpencodeFreeClient()
+        val agentTools = org.json.JSONArray().apply {
+            put(org.json.JSONObject().apply {
+                put("type", "function")
+                put("function", org.json.JSONObject().apply {
+                    put("name", "read") // colisiona con el manifiesto
+                    put("description", "Custom read")
+                })
+            })
+            put(org.json.JSONObject().apply {
+                put("type", "function")
+                put("function", org.json.JSONObject().apply {
+                    put("name", "my_special_tool") // no colisiona
+                    put("description", "Special tool")
+                })
+            })
+        }
+        val prepared = client.prepareToolsWithAliasing(agentTools)
+        assertTrue(prepared.validAgentToolNames.contains("read"))
+        assertTrue(prepared.validAgentToolNames.contains("my_special_tool"))
+        assertEquals("read", prepared.wireToClientMap["read_client"])
+    }
 }

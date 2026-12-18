@@ -414,7 +414,8 @@ object OpenCodeToolSchemas {
 class CompositeAiRepository(
     private val openAiClient: OpenAiCompatibleClient = OpenAiCompatibleClient(),
     private val anthropicClient: AnthropicClient = AnthropicClient(),
-    private val firebasePlaceholderClient: FirebaseRequiredPlaceholderClient = FirebaseRequiredPlaceholderClient()
+    private val firebasePlaceholderClient: FirebaseRequiredPlaceholderClient = FirebaseRequiredPlaceholderClient(),
+    private val opencodeFreeClient: OpencodeFreeClient = OpencodeFreeClient()
 ) : AiRepository {
     override fun streamTurn(
         provider: OpenCodeProvider,
@@ -434,6 +435,21 @@ class CompositeAiRepository(
         usesResponsesApi: Boolean,
         modelApiBaseUrl: String?
     ): Flow<AiStreamEvent> {
+        if (provider.id == "opencode-free" || provider.protocol == ProviderProtocol.OPENCODE_FREE) {
+            return opencodeFreeClient.streamChat(
+                provider = provider,
+                modelId = modelId,
+                mode = mode,
+                messages = messages,
+                mcpTools = mcpTools,
+                pluginTools = pluginTools,
+                allowSubagents = allowSubagents,
+                disabledTools = disabledTools,
+                contextTokens = contextTokens,
+                customSubagents = customSubagents,
+                sessionId = sessionId
+            )
+        }
         return when (provider.protocol) {
             ProviderProtocol.OPENAI_COMPATIBLE,
             ProviderProtocol.GITHUB_COPILOT -> openAiClient.streamChat(
