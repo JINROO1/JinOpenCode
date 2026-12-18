@@ -1393,7 +1393,7 @@ class DebianToolExecutor(
         }
     }
 
-    private fun executeArchiveTool(args: JSONObject, projectPathDebian: String): ToolExecutionOutcome {
+    private suspend fun executeArchiveTool(args: JSONObject, projectPathDebian: String): ToolExecutionOutcome {
         val path = args.optString("path").trim()
         if (path.isBlank()) {
             return ToolExecutionOutcome("Falta parámetro path", true, null, "archive_tool error")
@@ -1463,8 +1463,16 @@ class DebianToolExecutor(
                 } else {
                     "tar -${zFlag}tvf \"$debArchivePath\" | head -n 60"
                 }
-                val res = runCatching { prootManager.executeCommand(cmd) }.getOrNull()
-                if (res != null && res.exitCode == 0) {
+                val res = try {
+                    prootManager.executeCommand(cmd)
+                } catch (err: Exception) {
+                    return ToolExecutionOutcome(
+                        output = "Error ejecutando tar en $debArchivePath: ${err.localizedMessage ?: "error desconocido"}",
+                        isError = true,
+                        summaryLabel = "archive_tool error"
+                    )
+                }
+                if (res.exitCode == 0) {
                     ToolExecutionOutcome(
                         output = "[TAR ${if (action == "extract") "Extraído" else "Listado"}]\n${res.stdout.take(12_000)}",
                         isError = false,
@@ -1472,7 +1480,7 @@ class DebianToolExecutor(
                     )
                 } else {
                     ToolExecutionOutcome(
-                        output = "Error ejecutando tar en $debArchivePath: ${res?.stderr ?: "error desconocido"}",
+                        output = "Error ejecutando tar en $debArchivePath: ${res.stderr.ifBlank { res.stdout.ifBlank { "error desconocido" } }}",
                         isError = true,
                         summaryLabel = "archive_tool error"
                     )
