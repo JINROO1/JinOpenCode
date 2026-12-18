@@ -60,7 +60,7 @@ class DebianToolExecutor(
             else -> args.optString("path")
         }
         val permToolKey = when (toolCall.name) {
-            "write_file", "edit_file", "patch_file", "delete_file" -> "edit"
+            "write_file", "edit_file", "patch_file", "delete_file", "batch_replace" -> "edit"
             else -> toolCall.name
         }
         OpencodeProjectConfigLoader.evaluatePermission(projectConfig, permToolKey, target)?.let {
@@ -68,9 +68,10 @@ class DebianToolExecutor(
         }
         return when (toolCall.name) {
             "read_file", "list_files", "glob", "grep_search", "find_symbol", "todoread", "todowrite",
-            "lsp_diagnostics", "lsp_query", "webfetch", "websearch", "skill", "question", "task" ->
+            "lsp_diagnostics", "lsp_query", "webfetch", "websearch", "skill", "question", "task",
+            "job_manager", "list_ports", "git_status" ->
                 if (autoApproveSafeTools) ToolPermissionAction.ALLOW else ToolPermissionAction.ASK
-            "write_file", "edit_file", "patch_file", "delete_file" -> ToolPermissionAction.ALLOW
+            "write_file", "edit_file", "patch_file", "delete_file", "batch_replace" -> ToolPermissionAction.ALLOW
             "bash" -> if (autoApproveBash) ToolPermissionAction.ALLOW else ToolPermissionAction.ASK
             else -> if (autoApproveBash) ToolPermissionAction.ALLOW else ToolPermissionAction.ASK
         }
@@ -114,7 +115,11 @@ class DebianToolExecutor(
             "edit_file" -> executeEditFile(sessionId, args, projectPathDebian)
             "patch_file" -> executePatchFile(sessionId, args, projectPathDebian)
             "delete_file" -> executeDeleteFile(sessionId, args, projectPathDebian)
+            "batch_replace" -> executeBatchReplace(sessionId, args, projectPathDebian)
             "bash" -> executeBash(args, projectPathDebian)
+            "job_manager" -> executeJobManager(args, projectPathDebian)
+            "list_ports" -> executeListPorts()
+            "git_status" -> executeGitStatus(args, projectPathDebian)
             else -> {
                 val matchedPlugin = pluginTools.firstOrNull { it.toolName == toolCall.name }
                 if (matchedPlugin != null && pluginHost != null) {
@@ -1020,6 +1025,252 @@ class DebianToolExecutor(
         val tail = lines.takeLast(maxTailLines).joinToString("\n")
         val omitted = lines.size - (maxHeadLines + maxTailLines)
         return "$head\n\n... [Salida truncada: omitidas $omitted líneas en el medio] ...\n\n$tail"
+    }
+
+    private suspend fun executeBatchReplace(sessionId: String, args: JSONObject, projectPathDebian: String): ToolExecutionOutcome {
+        val findText = args.optString("find")
+        val replaceText = args.optString("replace")
+        if (findText.isEmpty()) {
+            return ToolExecutionOutcome("Falta parámetro find", true, null, "batch_replace error")
+        }
+        val basePath = args.optString("path", projectPathDebian).ifBlank { projectPathDebian }
+        val includePattern = args.optString("include").trim()
+        val includeRegex = includePattern.takeIf { it.isNotBlank() }?.let { globToRegex(it) }
+        val baseDir = resolveWorkspaceOrDebianFile(basePath, projectPathDebian)
+        if (!baseDir.exists() || !baseDir.isDirectory) {
+            return ToolExecutionOutcome("Directorio no encontrado: $basePath", true, null, "batch_replace 404")
+        }
+
+        val modifiedEntries = mutableListOf<String>()
+        var lastDiffEntity: DiffRecordEntity? = null
+        baseDir.walkTopDown()
+            .onEnter { it.name != ".git" && it.name != "node_modules" && it.name != "build" && it.name != ".gradle" }
+            .maxDepth(6)
+            .filter { it.isFile && it.length() < 384_000 }
+            .filter { file ->
+                if (includeRegex == null) true
+                else {
+                    val rel = file.relativeTo(baseDir).path.replace("\\", "/")
+                    includeRegex.matches(rel) || includeRegex.matches(file.name)
+                }
+            }
+            .forEach { file ->
+                if (modifiedEntries.size >= 25) return@forEach
+                runCatching {
+                    val before = file.readText()
+                    if (before.contains(findText)) {
+                        val after = before.replace(findText, replaceText)
+                        file.writeText(after)
+                        val displayPath = toDebianDisplayPath(file)
+                        val diffComp = UnifiedDiffGenerator.compute(displayPath, before, after)
+                        val diffEntity = DiffRecordEntity(
+                            id = UUID.randomUUID().toString(),
+                            sessionId = sessionId,
+                            filePath = displayPath,
+                            beforeContent = before,
+                            afterContent = after,
+                            unifiedDiff = diffComp.unifiedDiff,
+                            additions = diffComp.additions,
+                            deletions = diffComp.deletions
+                        )
+                        dao.insertDiff(diffEntity)
+                        lastDiffEntity = diffEntity
+                        modifiedEntries.add("- $displayPath (+${diffComp.additions} / -${diffComp.deletions})")
+                    }
+                }
+            }
+
+        val output = if (modifiedEntries.isEmpty()) {
+            "No se encontró el texto '$findText' en ningún archivo coincidente dentro de $basePath."
+        } else {
+            "[Batch Replace: ${modifiedEntries.size} archivos modificados]\n" + modifiedEntries.joinToString("\n")
+        }
+        return ToolExecutionOutcome(
+            output = output,
+            isError = false,
+            diffRecord = lastDiffEntity,
+            summaryLabel = "batch_replace '${findText.take(18)}' (${modifiedEntries.size} archivos)"
+        )
+    }
+
+    private suspend fun executeJobManager(args: JSONObject, projectPathDebian: String): ToolExecutionOutcome {
+        val action = args.optString("action", "list").lowercase().trim()
+        val jobsHostDir = File(installer.rootfsBaseDir, "tmp/opencode/jobs")
+
+        return when (action) {
+            "list" -> {
+                if (!jobsHostDir.exists() || jobsHostDir.listFiles()?.isEmpty() != false) {
+                    return ToolExecutionOutcome("No hay procesos en segundo plano registrados en /tmp/opencode/jobs/.", false, null, "job_manager list (0)")
+                }
+                val pidFiles = jobsHostDir.listFiles { f -> f.name.endsWith(".pid") } ?: emptyArray()
+                if (pidFiles.isEmpty()) {
+                    return ToolExecutionOutcome("No hay procesos en segundo plano activos en /tmp/opencode/jobs/.", false, null, "job_manager list (0)")
+                }
+                val lines = pidFiles.map { pidFile ->
+                    val jobId = pidFile.nameWithoutExtension
+                    val pid = pidFile.readText().trim()
+                    val logFile = File(jobsHostDir, "$jobId.log")
+                    val isAlive = runCatching {
+                        val check = prootManager.executeCommand("kill -0 $pid 2>/dev/null")
+                        check.exitCode == 0
+                    }.getOrDefault(false)
+                    val status = if (isAlive) "EN EJECUCIÓN (PID $pid)" else "FINALIZADO"
+                    val logSize = if (logFile.exists()) "${logFile.length()} bytes" else "sin log"
+                    "- [$jobId] Estado: $status | Log: $logSize (/tmp/opencode/jobs/$jobId.log)"
+                }
+                ToolExecutionOutcome(
+                    output = "[Procesos en segundo plano (${pidFiles.size})]\n" + lines.joinToString("\n"),
+                    isError = false,
+                    summaryLabel = "job_manager list (${pidFiles.size})"
+                )
+            }
+            "logs" -> {
+                val jobId = args.optString("job_id").trim()
+                if (jobId.isBlank()) {
+                    return ToolExecutionOutcome("Falta parámetro job_id para ver logs.", true, null, "job_manager logs error")
+                }
+                val logFile = File(jobsHostDir, "$jobId.log")
+                if (!logFile.exists()) {
+                    return ToolExecutionOutcome("No se encontró el archivo de log para $jobId (/tmp/opencode/jobs/$jobId.log)", true, null, "job_manager logs 404")
+                }
+                val lineLimit = args.optInt("lines", 50).coerceIn(5, 500)
+                val allLines = logFile.readLines()
+                val tail = allLines.takeLast(lineLimit).joinToString("\n")
+                ToolExecutionOutcome(
+                    output = "[Logs de $jobId (últimas ${lineLimit.coerceAtMost(allLines.size)} de ${allLines.size} líneas)]\n" + tail.ifBlank { "(log vacío)" },
+                    isError = false,
+                    summaryLabel = "job_manager logs $jobId"
+                )
+            }
+            "kill" -> {
+                val jobId = args.optString("job_id").trim()
+                if (jobId.isBlank()) {
+                    return ToolExecutionOutcome("Falta parámetro job_id para terminar el proceso.", true, null, "job_manager kill error")
+                }
+                val pidFile = File(jobsHostDir, "$jobId.pid")
+                if (!pidFile.exists()) {
+                    return ToolExecutionOutcome("No se encontró el job $jobId en /tmp/opencode/jobs/", true, null, "job_manager kill 404")
+                }
+                val pid = pidFile.readText().trim()
+                val killRes = prootManager.executeCommand("kill -15 $pid 2>/dev/null || kill -9 $pid 2>/dev/null")
+                ToolExecutionOutcome(
+                    output = "Proceso $jobId (PID $pid) terminado (código=${killRes.exitCode}).",
+                    isError = false,
+                    summaryLabel = "job_manager kill $jobId"
+                )
+            }
+            else -> ToolExecutionOutcome("Acción desconocida '$action'. Usa list, logs o kill.", true, null, "job_manager error")
+        }
+    }
+
+    private suspend fun executeListPorts(): ToolExecutionOutcome {
+        val checkCmd = "ss -tlpn 2>/dev/null || netstat -tlpn 2>/dev/null"
+        val res = prootManager.executeCommand(checkCmd)
+        if (res.exitCode == 0 && res.stdout.isNotBlank()) {
+            val lines = res.stdout.lines().filter { it.contains("LISTEN") || it.contains("State") || it.contains("Proto") }
+            if (lines.isNotEmpty()) {
+                return ToolExecutionOutcome(
+                    output = "[Puertos TCP en escucha en Debian PRoot]\n" + lines.take(30).joinToString("\n"),
+                    isError = false,
+                    summaryLabel = "list_ports"
+                )
+            }
+        }
+
+        val tcpFile = File(installer.rootfsBaseDir, "proc/net/tcp")
+        val tcpHostFile = if (tcpFile.exists()) tcpFile else File("/proc/net/tcp")
+        val parsedPorts = mutableListOf<String>()
+        if (tcpHostFile.exists()) {
+            runCatching {
+                tcpHostFile.readLines().drop(1).forEach { line ->
+                    val parts = line.trim().split(Regex("\\s+"))
+                    if (parts.size >= 4) {
+                        val state = parts[3]
+                        if (state == "0A") { // 0A = TCP_LISTEN
+                            val localAddr = parts[1]
+                            val portHex = localAddr.substringAfter(":")
+                            val portDec = portHex.toIntOrNull(16)
+                            if (portDec != null && portDec > 0) {
+                                parsedPorts.add("- Puerto $portDec (TCP_LISTEN, hex=$portHex)")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        val out = if (parsedPorts.isNotEmpty()) {
+            "[Puertos TCP en escucha detectados en /proc/net/tcp]\n" + parsedPorts.distinct().joinToString("\n")
+        } else {
+            "No se detectaron puertos TCP en escucha actualmente en el entorno Debian."
+        }
+        return ToolExecutionOutcome(output = out, isError = false, summaryLabel = "list_ports (${parsedPorts.distinct().size})")
+    }
+
+    private suspend fun executeGitStatus(args: JSONObject, projectPathDebian: String): ToolExecutionOutcome {
+        val path = args.optString("path", projectPathDebian).ifBlank { projectPathDebian }
+        val effectiveWorkdir = toDebianDisplayPath(resolveWorkspaceOrDebianFile(path, projectPathDebian))
+        val res = prootManager.executeCommand("git status --porcelain=v1 -b", workingDirDebian = effectiveWorkdir)
+        if (res.exitCode != 0) {
+            return ToolExecutionOutcome(
+                output = "El directorio $effectiveWorkdir no es un repositorio Git (o git no está disponible en Debian).\nError: ${res.stderr.ifBlank { res.stdout }}",
+                isError = true,
+                summaryLabel = "git_status error"
+            )
+        }
+
+        val lines = res.stdout.lines().filter { it.isNotBlank() }
+        if (lines.isEmpty()) {
+            return ToolExecutionOutcome(
+                output = "[Git Status: $effectiveWorkdir]\nÁrbol de trabajo limpio (sin cambios pendientes).",
+                isError = false,
+                summaryLabel = "git_status (limpio)"
+            )
+        }
+
+        val branchHeader = lines.firstOrNull { it.startsWith("##") }?.removePrefix("##")?.trim() ?: "rama desconocida"
+        val staged = mutableListOf<String>()
+        val unstaged = mutableListOf<String>()
+        val untracked = mutableListOf<String>()
+
+        lines.filter { !it.startsWith("##") }.forEach { line ->
+            if (line.length >= 3) {
+                val x = line[0]
+                val y = line[1]
+                val file = line.substring(3).trim()
+                if (x == '?' && y == '?') {
+                    untracked.add(file)
+                } else {
+                    if (x != ' ' && x != '?') staged.add("$x: $file")
+                    if (y != ' ' && y != '?') unstaged.add("$y: $file")
+                }
+            }
+        }
+
+        val sb = StringBuilder("[Git Status: $effectiveWorkdir]\n")
+        sb.appendLine("Rama: $branchHeader")
+        if (staged.isNotEmpty()) {
+            sb.appendLine("\nArchivos preparados (Staged, ${staged.size}):")
+            staged.forEach { sb.appendLine("  + $it") }
+        }
+        if (unstaged.isNotEmpty()) {
+            sb.appendLine("\nArchivos con cambios sin preparar (Unstaged, ${unstaged.size}):")
+            unstaged.forEach { sb.appendLine("  * $it") }
+        }
+        if (untracked.isNotEmpty()) {
+            sb.appendLine("\nArchivos no rastreados (Untracked, ${untracked.size}):")
+            untracked.take(20).forEach { sb.appendLine("  ? $it") }
+            if (untracked.size > 20) sb.appendLine("  ... (${untracked.size - 20} archivos más)")
+        }
+        if (staged.isEmpty() && unstaged.isEmpty() && untracked.isEmpty()) {
+            sb.appendLine("\nÁrbol de trabajo limpio.")
+        }
+
+        return ToolExecutionOutcome(
+            output = sb.toString().trim(),
+            isError = false,
+            summaryLabel = "git_status (${staged.size} staged, ${unstaged.size} unstaged)"
+        )
     }
 
     private suspend fun executeMcpTool(

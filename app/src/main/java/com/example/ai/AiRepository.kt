@@ -259,6 +259,39 @@ object OpenCodeToolSchemas {
                 required = listOf("path")
             )
         )
+        addTool(
+            "job_manager",
+            toolDef(
+                name = "job_manager",
+                description = "Monitorea, inspecciona logs o termina procesos y servidores en segundo plano lanzados con bash(background=true).",
+                props = JSONObject().apply {
+                    put("action", prop("string", "Acción a realizar: list (listar jobs y estado) | logs (ver logs) | kill (terminar proceso)"))
+                    put("job_id", prop("string", "Identificador del job (ej: job_12345), requerido para logs y kill"))
+                    put("lines", prop("integer", "Cantidad de líneas de log a leer para action='logs' (defecto 50)"))
+                },
+                required = listOf("action")
+            )
+        )
+        addTool(
+            "list_ports",
+            toolDef(
+                name = "list_ports",
+                description = "Lista los puertos TCP y servidores locales en escucha dentro del entorno Debian (útil para verificar servidores web o dev servers).",
+                props = JSONObject(),
+                required = emptyList()
+            )
+        )
+        addTool(
+            "git_status",
+            toolDef(
+                name = "git_status",
+                description = "Obtiene el estado estructurado y limpio de Git en el workspace: rama actual, tracking, ahead/behind y archivos modificados/staged/untracked.",
+                props = JSONObject().apply {
+                    put("path", prop("string", "Ruta del repositorio opcional (defecto /root/workspace)"))
+                },
+                required = emptyList()
+            )
+        )
         if (allowSubagents) {
             val subagentSpecs = customSubagents.filter { it.mode != "primary" }
             val extraAgentHints = if (subagentSpecs.isNotEmpty()) {
@@ -334,6 +367,20 @@ object OpenCodeToolSchemas {
                         )
                     },
                     required = listOf("path", "edits")
+                )
+            )
+            addTool(
+                "batch_replace",
+                toolDef(
+                    name = "batch_replace",
+                    description = "Busca y reemplaza un texto en múltiples archivos del proyecto simultáneamente, registrando diffs reversibles para cada archivo modificado.",
+                    props = JSONObject().apply {
+                        put("find", prop("string", "Texto exacto a buscar en los archivos"))
+                        put("replace", prop("string", "Texto de reemplazo"))
+                        put("path", prop("string", "Directorio base opcional (defecto /root/workspace)"))
+                        put("include", prop("string", "Filtro glob opcional de archivos a modificar (ej: *.kt, *.ts, src/**/*.py)"))
+                    },
+                    required = listOf("find", "replace")
                 )
             )
             addTool(

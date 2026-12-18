@@ -1235,6 +1235,7 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                 var turnRotationCount = 0
                 val maxToolIterations = 12
                 val maxTurnRotations = 4
+                val repeatedFailingCalls = mutableMapOf<String, Int>()
 
                 while (toolIteration < maxToolIterations) {
                     var completedEvent: AiStreamEvent.Completed? = null
@@ -1455,7 +1456,16 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                             tc.copy(argumentsJson = beforeHook.updatedArgsJson)
                         } else tc
 
-                        val outcome: ToolExecutionOutcome = if (beforeHook.blockedReason != null) {
+                        val callFingerprint = "${effectiveTc.name}:${effectiveTc.argumentsJson.trim()}"
+                        val prevFailures = repeatedFailingCalls.getOrDefault(callFingerprint, 0)
+
+                        val outcome: ToolExecutionOutcome = if (prevFailures >= 3) {
+                            ToolExecutionOutcome(
+                                output = "[Anti-Loop Bloqueado] La herramienta '${effectiveTc.name}' falló repetidamente ($prevFailures veces) con argumentos idénticos. Debes cambiar de estrategia, consultar otros archivos o solicitar aclaración al usuario con 'question'.",
+                                isError = true,
+                                summaryLabel = "${effectiveTc.name} (anti-loop)"
+                            )
+                        } else if (beforeHook.blockedReason != null) {
                             ToolExecutionOutcome(
                                 output = beforeHook.blockedReason,
                                 isError = true,
@@ -1503,7 +1513,17 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                             }
                         }
 
-                        val afterOutput = pluginHost.runAfterToolHooks(sessionId, effectiveTc.name, outcome.output)
+                        var afterOutput = pluginHost.runAfterToolHooks(sessionId, effectiveTc.name, outcome.output)
+                        if (outcome.isError) {
+                            val newCount = prevFailures + 1
+                            repeatedFailingCalls[callFingerprint] = newCount
+                            if (newCount == 2) {
+                                afterOutput = "$afterOutput\n\n[Anti-Loop] Advertencia: Esta llamada a '${effectiveTc.name}' ya falló 2 veces con los mismos argumentos. Si falla nuevamente será bloqueada para evitar bucles. Revisa las rutas o cambia de enfoque."
+                            }
+                        } else {
+                            repeatedFailingCalls.remove(callFingerprint)
+                        }
+
                         pluginHost.emitEvent("tool.executed", JSONObject().put("tool", effectiveTc.name).put("isError", outcome.isError))
                         localServer.broadcastEvent("tool.executed", JSONObject().put("tool", effectiveTc.name))
 
