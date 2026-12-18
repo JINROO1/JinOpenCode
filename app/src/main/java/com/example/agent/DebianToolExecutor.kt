@@ -188,12 +188,33 @@ class DebianToolExecutor(
         val offset = args.optInt("offset", 1).coerceAtLeast(1)
         val limit = args.optInt("limit", 200).coerceIn(1, 500)
         val allLines = file.readLines()
+        if (allLines.isEmpty()) {
+            return ToolExecutionOutcome(
+                output = "(archivo vacío, 0 líneas)",
+                isError = false,
+                summaryLabel = "read $path (vacío)"
+            )
+        }
+        if (offset > allLines.size) {
+            return ToolExecutionOutcome(
+                output = "[Offset $offset fuera de rango: el archivo $path solo tiene ${allLines.size} líneas]",
+                isError = true,
+                summaryLabel = "read $path (offset fuera de rango)"
+            )
+        }
         val slice = allLines.drop(offset - 1).take(limit)
+        val endLine = (offset + slice.size - 1).coerceAtMost(allLines.size)
+        val remaining = (allLines.size - endLine).coerceAtLeast(0)
         val formatted = slice.mapIndexed { idx, line -> "${offset + idx}| $line" }.joinToString("\n")
+        val header = if (remaining > 0 || offset > 1) {
+            "[Líneas $offset..$endLine de ${allLines.size} totales · Quedan $remaining líneas pendientes (usa offset=${endLine + 1} para continuar)]\n"
+        } else {
+            "[Archivo completo: ${allLines.size} líneas]\n"
+        }
         return ToolExecutionOutcome(
-            output = formatted.ifEmpty { "(archivo vacío)" },
+            output = header + formatted,
             isError = false,
-            summaryLabel = "read $path (${slice.size} líneas)"
+            summaryLabel = "read $path ($offset..$endLine de ${allLines.size})"
         )
     }
 
@@ -591,8 +612,17 @@ class DebianToolExecutor(
         val before = file.readText()
         val after = replaceSmartBlock(before, oldText, newText, replaceAll)
         if (after == null) {
+            val firstLineToFind = oldText.replace("\r\n", "\n").trim().lines().firstOrNull()?.trim().orEmpty()
+            val candidateLineIdx = if (firstLineToFind.length > 4) {
+                before.replace("\r\n", "\n").lines().indexOfFirst { it.trim().contains(firstLineToFind) }
+            } else -1
+
+            val hint = if (candidateLineIdx >= 0) {
+                " La primera línea de old_text coincide aproximadamente cerca de la línea ${candidateLineIdx + 1}, pero las líneas siguientes difieren."
+            } else ""
+
             return ToolExecutionOutcome(
-                output = "No se encontró el bloque old_text en $path. Lee el archivo primero para verificar el contenido.",
+                output = "No se encontró el bloque old_text en $path.$hint Usa read_file(path=\"$path\", offset=${(candidateLineIdx + 1).coerceAtLeast(1)}, limit=35) para verificar el contenido exacto antes de reintentar.",
                 isError = true,
                 summaryLabel = "edit $path (no match)"
             )
@@ -620,14 +650,21 @@ class DebianToolExecutor(
         )
     }
 
-    private fun replaceSmartBlock(content: String, oldText: String, newText: String, replaceAll: Boolean): String? {
+    internal fun replaceSmartBlock(contentRaw: String, oldTextRaw: String, newTextRaw: String, replaceAll: Boolean): String? {
+        val content = contentRaw.replace("\r\n", "\n")
+        val oldText = oldTextRaw.replace("\r\n", "\n")
+        val newText = newTextRaw.replace("\r\n", "\n")
+
+        // 1. Coincidencia exacta
         if (content.contains(oldText)) {
             return if (replaceAll) content.replace(oldText, newText) else content.replaceFirst(oldText, newText)
         }
-        // Line-trimmed fallback matcher (OpenCode multi-pass edit strategy)
+
+        // 2. Coincidencia de líneas recortando espacios en extremos (ignora pequeñas discrepancias de sangría)
         val contentLines = content.split("\n")
         val searchLines = oldText.trimEnd('\n').split("\n")
         if (searchLines.isEmpty()) return null
+
         val matchStartIndices = mutableListOf<Int>()
         for (i in 0..(contentLines.size - searchLines.size)) {
             var allMatch = true
@@ -642,14 +679,55 @@ class DebianToolExecutor(
                 if (!replaceAll) break
             }
         }
-        if (matchStartIndices.isEmpty()) return null
-        val updated = contentLines.toMutableList()
-        val replacementLines = newText.trimEnd('\n').split("\n")
-        for (idx in matchStartIndices.reversed()) {
-            repeat(searchLines.size) { updated.removeAt(idx) }
-            updated.addAll(idx, replacementLines)
+
+        if (matchStartIndices.isNotEmpty()) {
+            val updated = contentLines.toMutableList()
+            val replacementLines = newText.trimEnd('\n').split("\n")
+            for (idx in matchStartIndices.reversed()) {
+                val originalIndent = contentLines[idx].takeWhile { it.isWhitespace() }
+                val alignedReplacement = if (originalIndent.isNotEmpty() && replacementLines.firstOrNull()?.startsWith(originalIndent) == false) {
+                    replacementLines.map { if (it.isNotBlank()) originalIndent + it.trimStart() else it }
+                } else {
+                    replacementLines
+                }
+                repeat(searchLines.size) { updated.removeAt(idx) }
+                updated.addAll(idx, alignedReplacement)
+            }
+            return updated.joinToString("\n")
         }
-        return updated.joinToString("\n")
+
+        // 3. Coincidencia difusa (Fuzzy block match con tolerancia a variaciones menores si el bloque tiene 3+ líneas)
+        if (searchLines.size >= 3) {
+            var bestIndex = -1
+            var bestScore = 0.0
+            for (i in 0..(contentLines.size - searchLines.size)) {
+                var matches = 0
+                for (j in searchLines.indices) {
+                    val cLine = contentLines[i + j].trim()
+                    val sLine = searchLines[j].trim()
+                    if (cLine == sLine) {
+                        matches++
+                    } else if (cLine.isNotEmpty() && sLine.isNotEmpty() && (cLine.contains(sLine) || sLine.contains(cLine))) {
+                        matches++
+                    }
+                }
+                val score = matches.toDouble() / searchLines.size
+                if (score > bestScore) {
+                    bestScore = score
+                    bestIndex = i
+                }
+            }
+
+            if (bestScore >= 0.80 && bestIndex >= 0) {
+                val updated = contentLines.toMutableList()
+                val replacementLines = newText.trimEnd('\n').split("\n")
+                repeat(searchLines.size) { updated.removeAt(bestIndex) }
+                updated.addAll(bestIndex, replacementLines)
+                return updated.joinToString("\n")
+            }
+        }
+
+        return null
     }
 
     private suspend fun executePatchFile(sessionId: String, args: JSONObject, projectPathDebian: String): ToolExecutionOutcome {
@@ -745,11 +823,31 @@ class DebianToolExecutor(
         } else {
             projectPathDebian
         }
+
+        val isBackground = args.optBoolean("background", false)
+        if (isBackground) {
+            val jobId = "job_${System.currentTimeMillis() % 100_000}"
+            val logDebianPath = "/tmp/opencode/jobs/$jobId.log"
+            val pidDebianPath = "/tmp/opencode/jobs/$jobId.pid"
+            val bgScript = "mkdir -p /tmp/opencode/jobs && nohup sh -c ${JSONObject.quote(command)} > $logDebianPath 2>&1 & echo $! > $pidDebianPath && cat $pidDebianPath"
+            val bgRes = prootManager.executeCommand(bgScript, workingDirDebian = effectiveWorkdir, timeoutMs = 15_000L)
+            val pid = bgRes.stdout.trim().lines().lastOrNull()?.trim().orEmpty()
+            return ToolExecutionOutcome(
+                output = "Proceso iniciado en segundo plano (job_id=$jobId, pid=$pid).\nLog en: $logDebianPath\nPuedes consultar la salida con: bash(command=\"tail -n 50 $logDebianPath\")",
+                isError = bgRes.exitCode != 0,
+                summaryLabel = "bash (bg): ${command.take(28)} [pid=$pid]"
+            )
+        }
+
         val timeoutMs = args.optLong("timeout", 45_000L).coerceIn(2_000L, 180_000L)
         val result = prootManager.executeCommand(command, workingDirDebian = effectiveWorkdir, timeoutMs = timeoutMs)
+
+        val cleanStdout = truncateTextHeadTail(result.stdout)
+        val cleanStderr = truncateTextHeadTail(result.stderr, maxHeadLines = 20, maxTailLines = 60, maxChars = 8_000)
+
         val combined = buildString {
-            if (result.stdout.isNotBlank()) appendLine(result.stdout)
-            if (result.stderr.isNotBlank()) appendLine("[stderr]\n${result.stderr}")
+            if (cleanStdout.isNotBlank()) appendLine(cleanStdout)
+            if (cleanStderr.isNotBlank()) appendLine("[stderr]\n$cleanStderr")
             if (isEmpty()) appendLine("(sin salida, exit code ${result.exitCode})")
             append("[exit=${result.exitCode} · ${if (result.executedWithProot) "PRoot Debian" else "Host Shell"} · ${result.durationMs}ms]")
         }
@@ -758,6 +856,29 @@ class DebianToolExecutor(
             isError = result.exitCode != 0,
             summaryLabel = args.optString("description").takeIf { it.isNotBlank() } ?: "bash: ${command.take(36)}"
         )
+    }
+
+    internal fun truncateTextHeadTail(
+        text: String,
+        maxHeadLines: Int = 30,
+        maxTailLines: Int = 100,
+        maxChars: Int = 14_000
+    ): String {
+        if (text.length <= maxChars) {
+            val lineCount = text.count { it == '\n' }
+            if (lineCount <= (maxHeadLines + maxTailLines)) return text
+        }
+        val lines = text.split("\n")
+        if (lines.size <= (maxHeadLines + maxTailLines)) {
+            return if (text.length > maxChars) {
+                val half = maxChars / 2
+                text.take(half) + "\n... [salida truncada] ...\n" + text.takeLast(half)
+            } else text
+        }
+        val head = lines.take(maxHeadLines).joinToString("\n")
+        val tail = lines.takeLast(maxTailLines).joinToString("\n")
+        val omitted = lines.size - (maxHeadLines + maxTailLines)
+        return "$head\n\n... [Salida truncada: omitidas $omitted líneas en el medio] ...\n\n$tail"
     }
 
     private suspend fun executeMcpTool(

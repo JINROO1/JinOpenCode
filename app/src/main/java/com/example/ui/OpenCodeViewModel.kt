@@ -1872,6 +1872,52 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
             val text = if (isLatestUser) latestPrompt else msg.content
             val imgs = if (isLatestUser) latestImages else ToolCallSerialization.decodeAttachments(msg.attachmentsJson)
             val estTokens = (text.length / 4) + (imgs.size * 512) + 24
+
+            if (msg.role == MessageRole.ASSISTANT.name && msg.toolCallsJson.isNotBlank()) {
+                val toolRecords = ToolCallSerialization.decode(msg.toolCallsJson)
+                if (toolRecords.isNotEmpty()) {
+                    val formattedToolCalls = toolRecords.map {
+                        ToolCallRequest(
+                            id = it.id,
+                            name = it.name,
+                            argumentsJson = it.arguments.ifBlank { "{}" }
+                        )
+                    }
+                    val formattedToolMessages = toolRecords.map { rec ->
+                        val safeOutput = if (rec.output.length > 3000) {
+                            rec.output.take(2800) + "\n... [salida truncada en historial previo]"
+                        } else {
+                            rec.output.ifBlank { "(sin salida)" }
+                        }
+                        ChatTurnMessage(
+                            role = "tool",
+                            content = safeOutput,
+                            toolCallId = rec.id,
+                            toolName = rec.name
+                        )
+                    }
+                    val turnTokens = estTokens + formattedToolMessages.sumOf { (it.content.length / 4) + 16 }
+                    if (!isLatestUser && selectedReversed.isNotEmpty() && turnTokens > remainingTokens) {
+                        break
+                    }
+                    remainingTokens = (remainingTokens - turnTokens).coerceAtLeast(0)
+
+                    // Se agregan en orden inverso para que al hacer .reversed() queden en orden cronológico:
+                    // [Assistant(tool_calls), ToolResult1, ToolResult2, ...]
+                    for (toolMsg in formattedToolMessages.reversed()) {
+                        selectedReversed.add(toolMsg)
+                    }
+                    selectedReversed.add(
+                        ChatTurnMessage(
+                            role = "assistant",
+                            content = text,
+                            toolCalls = formattedToolCalls
+                        )
+                    )
+                    continue
+                }
+            }
+
             if (!isLatestUser && selectedReversed.isNotEmpty() && estTokens > remainingTokens) {
                 break
             }
