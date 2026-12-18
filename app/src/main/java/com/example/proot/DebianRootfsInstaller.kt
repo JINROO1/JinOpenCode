@@ -398,6 +398,15 @@ class DebianRootfsInstaller(
             )
         }
 
+        val aptConfDir = File(rootfsBaseDir, "etc/apt/apt.conf.d")
+        ensureRealDirectory(aptConfDir)
+        val noCheckValidUntil = File(aptConfDir, "99no-check-valid-until")
+        writeRegularTextFile(noCheckValidUntil, "Acquire::Check-Valid-Until \"false\";\n")
+        val noRecommends = File(aptConfDir, "01norecommend")
+        if (!noRecommends.exists()) {
+            writeRegularTextFile(noRecommends, "APT::Install-Recommends \"false\";\nAPT::Install-Suggests \"false\";\n")
+        }
+
         metadataFile.writeText("release=${release.codename}\nfull=$isFullRootfs\nupdatedAt=${System.currentTimeMillis()}\n")
     }
 
