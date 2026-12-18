@@ -742,4 +742,42 @@ class OpenCodeCoreUnitTest {
         assertTrue(wire.validCallerToolNames.contains("read"))
         assertTrue(wire.validCallerToolNames.contains("custom_tool"))
     }
+
+    @Test
+    fun testSessionUpdateDoesNotCascadeDeleteMessages() = kotlinx.coroutines.runBlocking {
+        val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>()
+        val db = com.example.data.OpenCodeDatabase.getInstance(app)
+        val dao = db.agentDao()
+
+        val sId = java.util.UUID.randomUUID().toString()
+        val session = com.example.data.SessionEntity(
+            id = sId,
+            title = "Test Cascade",
+            projectPath = "/root/workspace",
+            providerId = "bansos",
+            modelId = "deepseek-v4.1-flash-free"
+        )
+        dao.upsertSession(session)
+
+        val msgId = java.util.UUID.randomUUID().toString()
+        dao.insertMessage(
+            com.example.data.MessageEntity(
+                id = msgId,
+                sessionId = sId,
+                role = com.example.data.MessageRole.ASSISTANT.name,
+                content = "Respuesta del modelo"
+            )
+        )
+
+        val beforeMsgs = dao.getMessagesOnce(sId)
+        assertEquals(1, beforeMsgs.size)
+        assertEquals("Respuesta del modelo", beforeMsgs[0].content)
+
+        // Simular actualización de sesión al finalizar el turno
+        dao.updateSession(session.copy(tokenEstimate = 120, updatedAt = System.currentTimeMillis()))
+
+        val afterMsgs = dao.getMessagesOnce(sId)
+        assertEquals(1, afterMsgs.size)
+        assertEquals("Respuesta del modelo", afterMsgs[0].content)
+    }
 }

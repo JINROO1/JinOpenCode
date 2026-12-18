@@ -492,7 +492,7 @@ class DebianToolExecutor(
             )
         }
         dao.getSessionById(sessionId)?.let { session ->
-            dao.upsertSession(
+            dao.updateSession(
                 session.copy(
                     todosJson = ToolCallSerialization.encodeTodos(parsed),
                     updatedAt = System.currentTimeMillis()
