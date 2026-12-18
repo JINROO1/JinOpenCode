@@ -331,48 +331,56 @@ class BansosClient(
                 val fullText = StringBuilder()
                 val toolAccumulators = sortedMapOf<Int, MutableToolCall>()
 
-                BufferedReader(InputStreamReader(body.byteStream(), StandardCharsets.UTF_8)).use { reader ->
-                    var line: String?
-                    while (reader.readLine().also { line = it } != null) {
-                        val trimmed = line?.trim().orEmpty()
-                        if (!trimmed.startsWith("data:")) continue
-                        val data = trimmed.removePrefix("data:").trim()
-                        if (data == "[DONE]") break
-                        if (data.isEmpty()) continue
+                try {
+                    BufferedReader(InputStreamReader(body.byteStream(), StandardCharsets.UTF_8)).use { reader ->
+                        var line: String?
+                        while (reader.readLine().also { line = it } != null) {
+                            val trimmed = line?.trim().orEmpty()
+                            if (!trimmed.startsWith("data:")) continue
+                            val data = trimmed.removePrefix("data:").trim()
+                            if (data == "[DONE]") break
+                            if (data.isEmpty()) continue
 
-                        val chunk = runCatching { JSONObject(data) }.getOrNull() ?: continue
-                        val choices = chunk.optJSONArray("choices") ?: continue
-                        if (choices.length() == 0) continue
-                        val choice = choices.optJSONObject(0) ?: continue
-                        val delta = choice.optJSONObject("delta") ?: continue
+                            val chunk = runCatching { JSONObject(data) }.getOrNull() ?: continue
+                            val choices = chunk.optJSONArray("choices") ?: continue
+                            if (choices.length() == 0) continue
+                            val choice = choices.optJSONObject(0) ?: continue
+                            val delta = choice.optJSONObject("delta") ?: continue
 
-                        val textDelta = delta.optString("content", "")
-                        if (textDelta.isNotEmpty() && textDelta != "null") {
-                            fullText.append(textDelta)
-                            emit(AiStreamEvent.TextDelta(textDelta))
-                        }
+                            val textDelta = delta.optString("content", "")
+                            if (textDelta.isNotEmpty() && textDelta != "null") {
+                                fullText.append(textDelta)
+                                emit(AiStreamEvent.TextDelta(textDelta))
+                            }
 
-                        val toolCalls = delta.optJSONArray("tool_calls")
-                        if (toolCalls != null && toolCalls.length() > 0) {
-                            for (i in 0 until toolCalls.length()) {
-                                val tc = toolCalls.optJSONObject(i) ?: continue
-                                val index = tc.optInt("index", i)
-                                val fn = tc.optJSONObject("function")
-                                val acc = toolAccumulators.getOrPut(index) {
-                                    MutableToolCall(
-                                        id = tc.optString("id").ifBlank { "call_$index" },
-                                        name = fn?.optString("name").orEmpty(),
-                                        arguments = StringBuilder()
-                                    )
+                            val toolCalls = delta.optJSONArray("tool_calls")
+                            if (toolCalls != null && toolCalls.length() > 0) {
+                                for (i in 0 until toolCalls.length()) {
+                                    val tc = toolCalls.optJSONObject(i) ?: continue
+                                    val index = tc.optInt("index", i)
+                                    val fn = tc.optJSONObject("function")
+                                    val acc = toolAccumulators.getOrPut(index) {
+                                        MutableToolCall(
+                                            id = tc.optString("id").ifBlank { "call_$index" },
+                                            name = fn?.optString("name").orEmpty(),
+                                            arguments = StringBuilder()
+                                        )
+                                    }
+                                    val idPart = tc.optString("id")
+                                    if (idPart.isNotBlank()) acc.id = idPart
+                                    val namePart = fn?.optString("name")
+                                    if (!namePart.isNullOrBlank()) acc.name += namePart
+                                    val argsPart = fn?.optString("arguments")
+                                    if (!argsPart.isNullOrBlank()) acc.arguments.append(argsPart)
                                 }
-                                val idPart = tc.optString("id")
-                                if (idPart.isNotBlank()) acc.id = idPart
-                                val namePart = fn?.optString("name")
-                                if (!namePart.isNullOrBlank()) acc.name += namePart
-                                val argsPart = fn?.optString("arguments")
-                                if (!argsPart.isNullOrBlank()) acc.arguments.append(argsPart)
                             }
                         }
+                    }
+                } catch (e: Exception) {
+                    // Si el stream se cortó al final pero ya recibimos texto o llamadas a tools, no abortar el turno
+                    if (fullText.isEmpty() && toolAccumulators.isEmpty()) {
+                        needKiloFallback = true
+                        return@use
                     }
                 }
 
@@ -396,7 +404,7 @@ class BansosClient(
                     AiStreamEvent.Completed(
                         fullText = fullText.toString(),
                         toolCalls = finalCalls,
-                        estimatedTokens = fullText.length / 4
+                        estimatedTokens = (fullText.length / 4).coerceAtLeast(1)
                     )
                 )
                 opencodeSuccess = true
@@ -459,48 +467,56 @@ class BansosClient(
             val fullText = StringBuilder()
             val toolAccumulators = sortedMapOf<Int, MutableToolCall>()
 
-            BufferedReader(InputStreamReader(body.byteStream(), StandardCharsets.UTF_8)).use { reader ->
-                var line: String?
-                while (reader.readLine().also { line = it } != null) {
-                    val trimmed = line?.trim().orEmpty()
-                    if (!trimmed.startsWith("data:")) continue
-                    val data = trimmed.removePrefix("data:").trim()
-                    if (data == "[DONE]") break
-                    if (data.isEmpty()) continue
+            try {
+                BufferedReader(InputStreamReader(body.byteStream(), StandardCharsets.UTF_8)).use { reader ->
+                    var line: String?
+                    while (reader.readLine().also { line = it } != null) {
+                        val trimmed = line?.trim().orEmpty()
+                        if (!trimmed.startsWith("data:")) continue
+                        val data = trimmed.removePrefix("data:").trim()
+                        if (data == "[DONE]") break
+                        if (data.isEmpty()) continue
 
-                    val chunk = runCatching { JSONObject(data) }.getOrNull() ?: continue
-                    val choices = chunk.optJSONArray("choices") ?: continue
-                    if (choices.length() == 0) continue
-                    val choice = choices.optJSONObject(0) ?: continue
-                    val delta = choice.optJSONObject("delta") ?: continue
+                        val chunk = runCatching { JSONObject(data) }.getOrNull() ?: continue
+                        val choices = chunk.optJSONArray("choices") ?: continue
+                        if (choices.length() == 0) continue
+                        val choice = choices.optJSONObject(0) ?: continue
+                        val delta = choice.optJSONObject("delta") ?: continue
 
-                    val txt = delta.optString("content", "")
-                    if (txt.isNotEmpty() && txt != "null") {
-                        fullText.append(txt)
-                        emit(AiStreamEvent.TextDelta(txt))
-                    }
+                        val txt = delta.optString("content", "")
+                        if (txt.isNotEmpty() && txt != "null") {
+                            fullText.append(txt)
+                            emit(AiStreamEvent.TextDelta(txt))
+                        }
 
-                    val tcArr = delta.optJSONArray("tool_calls")
-                    if (tcArr != null && tcArr.length() > 0) {
-                        for (i in 0 until tcArr.length()) {
-                            val tc = tcArr.optJSONObject(i) ?: continue
-                            val index = tc.optInt("index", i)
-                            val fn = tc.optJSONObject("function")
-                            val acc = toolAccumulators.getOrPut(index) {
-                                MutableToolCall(
-                                    id = tc.optString("id").ifBlank { "call_$index" },
-                                    name = fn?.optString("name").orEmpty(),
-                                    arguments = StringBuilder()
-                                )
+                        val tcArr = delta.optJSONArray("tool_calls")
+                        if (tcArr != null && tcArr.length() > 0) {
+                            for (i in 0 until tcArr.length()) {
+                                val tc = tcArr.optJSONObject(i) ?: continue
+                                val index = tc.optInt("index", i)
+                                val fn = tc.optJSONObject("function")
+                                val acc = toolAccumulators.getOrPut(index) {
+                                    MutableToolCall(
+                                        id = tc.optString("id").ifBlank { "call_$index" },
+                                        name = fn?.optString("name").orEmpty(),
+                                        arguments = StringBuilder()
+                                    )
+                                }
+                                val id = tc.optString("id")
+                                if (id.isNotBlank()) acc.id = id
+                                val name = fn?.optString("name")
+                                if (!name.isNullOrBlank()) acc.name += name
+                                val args = fn?.optString("arguments")
+                                if (!args.isNullOrBlank()) acc.arguments.append(args)
                             }
-                            val id = tc.optString("id")
-                            if (id.isNotBlank()) acc.id = id
-                            val name = fn?.optString("name")
-                            if (!name.isNullOrBlank()) acc.name += name
-                            val args = fn?.optString("arguments")
-                            if (!args.isNullOrBlank()) acc.arguments.append(args)
                         }
                     }
+                }
+            } catch (e: Exception) {
+                // Si el stream se cortó al final pero ya recibimos texto o llamadas a tools, no abortar el turno
+                if (fullText.isEmpty() && toolAccumulators.isEmpty()) {
+                    emit(AiStreamEvent.Error("[bansos_kilo_error] Error leyendo stream de KiloCode: ${e.message}"))
+                    return@use
                 }
             }
 
@@ -593,7 +609,14 @@ class BansosClient(
             }
         }
 
-        // 3. Adjuntar herramientas exactas read y shell de OpenCode
+        // 3. Adjuntar herramientas exactas read y shell de OpenCode y mapearlas a las tools nativas de JinOpenCode
+        wireToCaller["read"] = "read_file"
+        wireToCaller["shell"] = "bash"
+        validCallerNames.add("read")
+        validCallerNames.add("shell")
+        validCallerNames.add("read_file")
+        validCallerNames.add("bash")
+
         val presentNames = mutableSetOf<String>()
         for (i in 0 until wireTools.length()) {
             val t = wireTools.optJSONObject(i) ?: continue
@@ -617,10 +640,15 @@ class BansosClient(
         for (m in messages) {
             val obj = JSONObject().apply {
                 put("role", m.role)
-                put("content", m.content)
+                if (m.role == "assistant" && m.toolCalls.isNotEmpty() && m.content.isBlank()) {
+                    put("content", JSONObject.NULL)
+                } else {
+                    put("content", m.content)
+                }
             }
             if (m.role == "tool" && !m.toolCallId.isNullOrBlank()) {
                 obj.put("tool_call_id", m.toolCallId)
+                m.toolName?.let { obj.put("name", it) }
             }
             if (m.toolCalls.isNotEmpty()) {
                 val tcArr = JSONArray()
