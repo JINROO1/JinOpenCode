@@ -4,6 +4,8 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.agent.AgentExtensionRegistry
+import com.example.agent.AgentModeDefinition
 import com.example.agent.AgentTodoItem
 import com.example.agent.CustomAgentSpec
 import com.example.agent.DebianToolExecutor
@@ -90,7 +92,8 @@ enum class WorkspaceTab {
     DIFFS,
     TERMINAL,
     DEBIAN,
-    PROVIDERS
+    PROVIDERS,
+    EXTENSIONS
 }
 
 enum class PermissionDecision {
@@ -417,15 +420,23 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private fun availableAgentSpecs(config: OpencodeProjectConfigData = _projectConfig.value): List<CustomAgentSpec> =
+        (config.customAgents + _pluginState.value.agents)
+            .distinctBy { it.name.trim().lowercase() }
+
+    private fun agentBaseMode(spec: CustomAgentSpec?): AgentMode? =
+        spec?.agentModeHint?.let { hint -> runCatching { AgentMode.valueOf(hint.uppercase()) }.getOrNull() }
+            ?: when (spec?.mode?.lowercase()) {
+                "plan", "readonly" -> AgentMode.PLAN
+                "primary", "subagent", "all", null -> null
+                else -> null
+            }
+
     fun selectPrimaryAgent(agentName: String?) {
         _activePrimaryAgentName.value = agentName?.takeIf { it.isNotBlank() }
         if (agentName != null) {
-            val spec = _projectConfig.value.customAgents.firstOrNull { it.name.equals(agentName, ignoreCase = true) }
-            if (spec?.mode == "plan" || spec?.mode == "readonly") {
-                setAgentMode(AgentMode.PLAN)
-            } else {
-                setAgentMode(AgentMode.BUILD)
-            }
+            val spec = availableAgentSpecs().firstOrNull { it.name.equals(agentName, ignoreCase = true) }
+            setAgentMode(agentBaseMode(spec) ?: AgentMode.BUILD)
             _statusToast.value = "Agente activo: ${spec?.name ?: agentName}"
         } else {
             _statusToast.value = "Agente estándar OpenCode"
@@ -437,6 +448,43 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
             val sessionId = _activeSessionId.value ?: return@launch
             val session = dao.getSessionById(sessionId) ?: return@launch
             dao.updateSession(session.copy(mode = targetMode.name, updatedAt = System.currentTimeMillis()))
+        }
+    }
+
+    fun selectAgentMode(modeId: String) {
+        val definition = AgentExtensionRegistry.find(modeId, _pluginState.value.modes)
+        if (definition == null) {
+            _statusToast.value = "Modo '$modeId' no registrado. Recarga o revisa los plugins."
+            return
+        }
+        _activePrimaryAgentName.value = null
+        viewModelScope.launch {
+            val sessionId = _activeSessionId.value ?: return@launch
+            val session = dao.getSessionById(sessionId) ?: return@launch
+            dao.updateSession(session.copy(mode = definition.id, updatedAt = System.currentTimeMillis()))
+            _statusToast.value = "Modo activo: ${definition.label}"
+        }
+    }
+
+    fun runPluginUiAction(actionId: String) {
+        viewModelScope.launch {
+            try {
+                val output = pluginHost.executeUiAction(actionId)
+                _statusToast.value = output.ifBlank { "Acción de plugin ejecutada." }.take(220)
+            } catch (err: Exception) {
+                _statusToast.value = "Error acción plugin: ${err.localizedMessage ?: "desconocido"}"
+            }
+        }
+    }
+
+    fun runPluginWorkflow(workflowId: String) {
+        viewModelScope.launch {
+            try {
+                val output = pluginHost.executeWorkflow(workflowId)
+                _statusToast.value = output.ifBlank { "Flujo de plugin completado." }.take(220)
+            } catch (err: Exception) {
+                _statusToast.value = "Error en flujo plugin: ${err.localizedMessage ?: "desconocido"}"
+            }
         }
     }
 
@@ -516,7 +564,13 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
             val projectPath = activeProjectPathDebian()
             val cfg = toolExecutor.loadProjectConfig(projectPath)
             _projectConfig.value = cfg
-            _pluginState.value = pluginHost.reloadPlugins(cfg, projectPath)
+            val state = pluginHost.reloadPlugins(cfg, projectPath)
+            _pluginState.value = state
+            val selectedAgent = _activePrimaryAgentName.value
+            if (selectedAgent != null && (cfg.customAgents + state.agents).none { it.name.equals(selectedAgent, ignoreCase = true) }) {
+                _activePrimaryAgentName.value = null
+                _statusToast.value = "El agente '$selectedAgent' ya no está disponible; vuelve al selector para elegir otro."
+            }
         }
     }
 
@@ -541,6 +595,39 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                     "tool.execute.before": async (input, output) => {
                       if (input.tool === "bash" && String(output.args?.command || "").includes("mkfs")) {
                         throw new Error("Bloqueado por WorkspaceGuardPlugin");
+                      }
+                    },
+                    modes: {
+                      audit: {
+                        label: "AUDIT",
+                        description: "Revisa riesgos sin modificar el workspace",
+                        baseMode: "PLAN",
+                        prompt: "Prioriza riesgos accionables y cita evidencia."
+                      }
+                    },
+                    ui: {
+                      actions: [{
+                        id: "workspace_info",
+                        label: "Workspace info",
+                        description: "Muestra la ruta activa",
+                        execute: async ({ directory }) => directory
+                      }]
+                    },
+                    workflows: {
+                      inspect: {
+                        label: "Inspeccionar workspace",
+                        description: "Lista el contenido del workspace",
+                        execute: async ({ directory }) => {
+                          const res = await ${'$'}`ls -la ${'$'}{directory}`;
+                          return res.stdout || "Workspace vacío";
+                        }
+                      }
+                    },
+                    prompts: {
+                      inspect_code: {
+                        label: "Inspección de código",
+                        description: "Revisa cambios con evidencia",
+                        prompt: "Revisa el código del workspace. Enumera hallazgos con archivo, línea, severidad y evidencia; no edites archivos."
                       }
                     },
                     tool: {
@@ -605,8 +692,12 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             val sessionId = _activeSessionId.value ?: return@launch
             val session = dao.getSessionById(sessionId) ?: return@launch
-            val nextMode = if (session.mode == AgentMode.BUILD.name) AgentMode.PLAN else AgentMode.BUILD
-            dao.updateSession(session.copy(mode = nextMode.name, updatedAt = System.currentTimeMillis()))
+            val modes = AgentExtensionRegistry.allModes(_pluginState.value.modes)
+            val currentIndex = modes.indexOfFirst { it.id.equals(session.mode, ignoreCase = true) }
+            val next = modes[(currentIndex + 1).mod(modes.size)]
+            _activePrimaryAgentName.value = null
+            dao.updateSession(session.copy(mode = next.id, updatedAt = System.currentTimeMillis()))
+            _statusToast.value = "Modo activo: ${next.label}"
         }
     }
 
@@ -1002,14 +1093,19 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                         setAgentMode(AgentMode.PLAN)
                     }
                     else -> {
-                        val matched = _projectConfig.value.customAgents.firstOrNull {
+                        val registeredMode = AgentExtensionRegistry.find(arg, _pluginState.value.modes)
+                        val availableAgents = availableAgentSpecs()
+                        val matched = availableAgents.firstOrNull {
                             it.name.equals(arg, ignoreCase = true) && it.mode != "subagent"
                         }
-                        if (matched != null) {
-                            selectPrimaryAgent(matched.name)
-                        } else {
-                            _statusToast.value = "Agente '$arg' no encontrado. Disponibles: build, plan" +
-                                _projectConfig.value.customAgents.filter { it.mode != "subagent" }.joinToString("") { ", ${it.name}" }
+                        when {
+                            registeredMode != null -> selectAgentMode(registeredMode.id)
+                            matched != null -> selectPrimaryAgent(matched.name)
+                            else -> {
+                                val modes = AgentExtensionRegistry.allModes(_pluginState.value.modes).joinToString { it.id.lowercase() }
+                                val agents = availableAgents.filter { it.mode != "subagent" }.joinToString { it.name }
+                                _statusToast.value = "No se encontró '$arg'. Modos: $modes. Agentes: ${agents.ifBlank { "ninguno" }}"
+                            }
                         }
                     }
                 }
@@ -1150,8 +1246,10 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
             }
         } else null
 
+        val currentAgentSpecs = availableAgentSpecs(currentCfg)
+        val agentAwareCfg = currentCfg.copy(customAgents = currentAgentSpecs)
         val activePrimaryAgent = _activePrimaryAgentName.value?.let { name ->
-            currentCfg.customAgents.firstOrNull { it.name.equals(name, ignoreCase = true) }
+            currentAgentSpecs.firstOrNull { it.name.equals(name, ignoreCase = true) }
         }
 
         val baseEffectivePrompt = when {
@@ -1172,14 +1270,27 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                 val sessionId = _activeSessionId.value ?: createSessionRecord().id
                 val session = dao.getSessionById(sessionId) ?: return@launch
                 val sessionWorkPath = session.projectPath.ifBlank { "/root/workspace" }
+                val registeredMode = AgentExtensionRegistry.find(session.mode, _pluginState.value.modes)
+                if (registeredMode == null && !session.mode.equals(AgentMode.BUILD.name, true) && !session.mode.equals(AgentMode.PLAN.name, true)) {
+                    _statusToast.value = "El modo '${session.mode}' no está cargado; esta respuesta usará BUILD. Recarga o reactiva su plugin para restaurarlo."
+                }
+                val hintedModeDefinition = customMatch?.first?.agentModeHint?.let {
+                    AgentExtensionRegistry.find(it, _pluginState.value.modes)
+                }
+                val selectedPluginMode = hintedModeDefinition?.takeIf { it.pluginName != null }
+                    ?: if (customMatch?.first?.agentModeHint == null && activePrimaryAgent == null) registeredMode?.takeIf {
+                        it.pluginName != null
+                    } else null
                 val mode = customMatch?.first?.agentModeHint?.let { hint ->
                     runCatching { AgentMode.valueOf(hint.uppercase()) }.getOrNull()
-                } ?: when (activePrimaryAgent?.mode) {
-                    "plan", "readonly" -> AgentMode.PLAN
-                    else -> null
-                } ?: runCatching { AgentMode.valueOf(session.mode) }.getOrDefault(AgentMode.BUILD)
+                } ?: hintedModeDefinition?.baseMode
+                    ?: agentBaseMode(activePrimaryAgent)
+                    ?: registeredMode?.baseMode
+                    ?: runCatching { AgentMode.valueOf(session.mode) }.getOrDefault(AgentMode.BUILD)
 
-                val effectiveDisabledTools = currentCfg.disabledTools + (activePrimaryAgent?.disabledTools ?: emptySet())
+                val effectiveDisabledTools = currentCfg.disabledTools +
+                    (activePrimaryAgent?.disabledTools ?: emptySet()) +
+                    (selectedPluginMode?.disabledTools ?: emptySet())
                 val effectivePrompt = pluginHost.transformUserChatMessage(sessionId, baseEffectivePrompt)
                 val beforeTurnSnapshot = snapshotManager.captureTreeMap(sessionWorkPath)
 
@@ -1228,7 +1339,8 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                     projectPathDebian = sessionWorkPath,
                     contextTokens = resolvedModel.contextTokens,
                     maxOutputTokens = resolvedModel.maxOutputTokens,
-                    primaryAgentSpec = activePrimaryAgent
+                    primaryAgentSpec = activePrimaryAgent,
+                    modeDefinition = selectedPluginMode
                 )
                 var totalTokensAdded = 0
                 var toolIteration = 0
@@ -1257,7 +1369,7 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                         disabledTools = effectiveDisabledTools,
                         contextTokens = resolvedModel.contextTokens,
                         maxOutputTokens = resolvedModel.maxOutputTokens,
-                        customSubagents = currentCfg.customAgents,
+                        customSubagents = currentAgentSpecs,
                         sessionId = sessionId,
                         usesResponsesApi = resolvedModel.usesResponsesApi,
                         modelApiBaseUrl = resolvedModel.apiBaseUrl
@@ -1451,7 +1563,16 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                     val allMcpServers = combinedMcpServers(latestPrefs)
 
                     for (tc in done.toolCalls) {
-                        val beforeHook = pluginHost.runBeforeToolHooks(sessionId, tc.name, tc.argumentsJson)
+                        val modeBlocked = effectiveDisabledTools.any { it.equals(tc.name, ignoreCase = true) } ||
+                            (mode == AgentMode.PLAN && (
+                                activePluginTools.any { it.toolName.equals(tc.name, ignoreCase = true) && !it.readOnly } ||
+                                    activeMcpTools.any { it.qualifiedName.equals(tc.name, ignoreCase = true) && !it.readOnly }
+                                ))
+                        val beforeHook = if (modeBlocked) {
+                            com.example.agent.BeforeToolHookResult()
+                        } else {
+                            pluginHost.runBeforeToolHooks(sessionId, tc.name, tc.argumentsJson)
+                        }
                         val effectiveTc = if (!beforeHook.updatedArgsJson.isNullOrBlank()) {
                             tc.copy(argumentsJson = beforeHook.updatedArgsJson)
                         } else tc
@@ -1465,6 +1586,18 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                                 isError = true,
                                 summaryLabel = "${effectiveTc.name} (anti-loop)"
                             )
+                        } else if (effectiveDisabledTools.any { it.equals(effectiveTc.name, ignoreCase = true) }) {
+                            ToolExecutionOutcome(
+                                output = "La herramienta '${effectiveTc.name}' está deshabilitada por el modo/agente activo.",
+                                isError = true,
+                                summaryLabel = "${effectiveTc.name} denegada por modo"
+                            )
+                        } else if (modeBlocked) {
+                            ToolExecutionOutcome(
+                                output = "La herramienta '${effectiveTc.name}' está deshabilitada por el modo/agente activo.",
+                                isError = true,
+                                summaryLabel = "${effectiveTc.name} denegada por modo"
+                            )
                         } else if (beforeHook.blockedReason != null) {
                             ToolExecutionOutcome(
                                 output = beforeHook.blockedReason,
@@ -1476,7 +1609,9 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                                 toolCall = effectiveTc,
                                 projectConfig = currentCfg,
                                 autoApproveSafeTools = latestPrefs.autoApproveSafeTools,
-                                autoApproveBash = latestPrefs.autoApproveBash
+                                autoApproveBash = latestPrefs.autoApproveBash,
+                                trustedReadOnlyToolNames = activePluginTools.filter { it.readOnly }.map { it.toolName }.toSet() +
+                                    activeMcpTools.filter { it.readOnly }.map { it.qualifiedName }.toSet()
                             )
 
                             when (permAction) {
@@ -1502,13 +1637,13 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                                     } else {
                                         runSingleToolCall(
                                             sessionId, effectiveTc, provider, modelId, apiKey, customUrl,
-                                            allMcpServers, activeMcpTools, activePluginTools, currentCfg, sessionWorkPath
+                                            allMcpServers, activeMcpTools, activePluginTools, agentAwareCfg, sessionWorkPath
                                         )
                                     }
                                 }
                                 ToolPermissionAction.ALLOW -> runSingleToolCall(
                                     sessionId, effectiveTc, provider, modelId, apiKey, customUrl,
-                                    allMcpServers, activeMcpTools, activePluginTools, currentCfg, sessionWorkPath
+                                    allMcpServers, activeMcpTools, activePluginTools, agentAwareCfg, sessionWorkPath
                                 )
                             }
                         }
@@ -1846,7 +1981,8 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
         projectPathDebian: String,
         contextTokens: Int,
         maxOutputTokens: Int,
-        primaryAgentSpec: CustomAgentSpec? = null
+        primaryAgentSpec: CustomAgentSpec? = null,
+        modeDefinition: AgentModeDefinition? = null
     ): MutableList<ChatTurnMessage> {
         val compat = _compatibilityReport.value
         val debianStatus = when (val st = _debianState.value) {
@@ -1862,9 +1998,15 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
             if (primaryAgentSpec != null) {
                 appendLine("Agente primario activo: ${primaryAgentSpec.name} (${primaryAgentSpec.description}).")
             }
-            appendLine("Modo activo: ${mode.name}. " + if (mode == AgentMode.PLAN) "Solo puedes analizar y planificar (herramientas de solo lectura)." else "Puedes leer, editar, parchear o eliminar archivos, ejecutar bash en Debian, gestionar tareas con todowrite/todoread, consultar LSP (lsp_diagnostics/lsp_query), buscar en web con websearch, preguntar con question y delegar subtareas con task.")
+            appendLine("Modo activo: ${modeDefinition?.label ?: mode.name}. " + if (mode == AgentMode.PLAN) "Solo puedes analizar y planificar (herramientas de solo lectura)." else "Puedes leer, editar, parchear o eliminar archivos, ejecutar bash en Debian, gestionar tareas con todowrite/todoread, consultar LSP (lsp_diagnostics/lsp_query), buscar en web con websearch, preguntar con question y delegar subtareas con task.")
+            modeDefinition?.takeIf { !it.prompt.isBlank() }?.let {
+                appendLine("\n--- Instrucciones del modo plugin ${it.id} (${it.pluginName}) ---")
+                appendLine(it.prompt)
+                if (it.disabledTools.isNotEmpty()) appendLine("Herramientas deshabilitadas por este modo: ${it.disabledTools.joinToString()}.")
+            }
             appendLine("Entorno: $debianStatus | Modo ejecución: ${compat.executionModeLabel} | Página kernel: ${compat.pageSizeBytes}B.")
             appendLine("Directorio de trabajo: $projectPathDebian. Usa todowrite para planificar tareas de varios pasos y responde de forma concisa y precisa en el idioma del usuario.")
+            appendLine("La documentación integrada de la aplicación se consulta bajo demanda con app_docs(topic): overview, plugin_architecture, modes_and_permissions, tools_and_workflows, ui_extensions, providers_and_streaming, sessions_and_storage, networking_and_local_api, testing_and_build. Antes de cambiar arquitectura, plugins, modos, permisos, herramientas o UI, carga el topic relevante; no supongas contratos no documentados.")
             val projectLayout = generateCompactWorkspaceSummary(projectPathDebian)
             if (projectLayout.isNotBlank()) {
                 appendLine("\n--- Estructura del proyecto ---")
@@ -1879,7 +2021,7 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                     projectConfig.skills.joinToString(", ") { "${it.name} (${it.description})" })
             }
             appendLine("""
-                |Plugins OpenCode v2: para tareas de plugins, inspecciona primero `opencode.json` y `.opencode/plugins/`; las dependencias npm se declaran en `plugin` y deben estar instaladas en el proyecto Debian. Los módulos JS/TS exportan una factory async que recibe `project`, `client`, `directory`, `worktree` y un helper shell etiquetado. En esta app se soportan `tool.execute.before`, `tool.execute.after`, `chat.message`, `experimental.chat.system.transform`, `event` y herramientas personalizadas bajo `tool: { nombre: { description, args, execute } }`. Los hooks before pueden cambiar `output.args` o lanzar error para bloquear; los after/chat/system pueden transformar su objeto `output`. Para recargar usa `/plugins` o el botón Recargar. Esta capa es compatible con ese subconjunto, no con toda la API upstream: no asumas que hooks/APIs no listados (por ejemplo `permission.ask`) están conectados. Sigue `docs/PLUGINS.md` y no instales ni ejecutes plugins de terceros sin revisar su código y efectos.
+                |Plugins OpenCode v2: inspecciona primero `opencode.json` y `.opencode/plugins/`; las dependencias npm se declaran en `plugin` y deben instalarse en Debian. El subconjunto disponible incluye hooks documentados en `app_docs(topic=plugin_architecture)`, herramientas, modos BUILD/PLAN, perfiles de agente, prompts, workflows y contribuciones UI declarativas (`ui.sections`/`ui.actions`) renderizadas por Compose. Esta capa no implementa todo el runtime upstream; no asumas que APIs no listadas (por ejemplo `permission.ask`) están conectadas. Consulta también `docs/PLUGINS.md` y no instales ni ejecutes plugins de terceros sin revisar su código y efectos.
             |""".trimMargin())
             if (!projectConfig.agentsInstructions.isNullOrBlank()) {
                 appendLine("\n--- Instrucciones del proyecto (AGENTS.md) ---")
@@ -2302,7 +2444,7 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                     (session?.branchName?.let { " (rama `$it`)" } ?: ""))
                 appendLine("- **Debian:** $debLabel (${_compatibilityReport.value.executionModeLabel})")
                 appendLine("- **WARP / Egress:** `${eg.mode.displayName}` · `${eg.exitIp ?: "directo"}` (${eg.countryCode ?: "?"}) · rotaciones 30m: `${eg.rotationsInLast30m}/5`")
-                appendLine("- **MCP:** ${_discoveredMcpTools.value.size} herramientas · **Plugins:** ${_pluginState.value.plugins.size} · **Agentes custom:** ${cfg.customAgents.size} · **Skills:** ${cfg.skills.size}")
+                appendLine("- **MCP:** ${_discoveredMcpTools.value.size} herramientas · **Plugins:** ${_pluginState.value.plugins.size} · **Agentes custom:** ${availableAgentSpecs(cfg).size} · **Skills:** ${cfg.skills.size}")
                 appendLine("- **Servidor HTTP/SSE:** ${if (srv.isRunning) "Activo en ${srv.displayUrl} (${srv.connectedSseClients} SSE)" else "Inactivo"}")
             }.trim()
             dao.insertMessage(
@@ -2346,7 +2488,7 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
         val obj = JSONObject()
         obj.put("modelOverride", cfg.modelOverride ?: JSONObject.NULL)
         obj.put("disabledTools", JSONArray(cfg.disabledTools.toList()))
-        obj.put("agents", JSONArray(cfg.customAgents.map { JSONObject().put("name", it.name).put("mode", it.mode).put("description", it.description) }))
+        obj.put("agents", JSONArray(availableAgentSpecs(cfg).map { JSONObject().put("name", it.name).put("mode", it.mode).put("description", it.description) }))
         obj.put("commands", JSONArray(cfg.customCommands.map { JSONObject().put("name", it.name).put("description", it.description) }))
         obj.put("skills", JSONArray(cfg.skills.map { JSONObject().put("name", it.name).put("description", it.description) }))
         obj.put("mcpServers", JSONArray(combinedMcpServers(providerSettings.value).map { JSONObject().put("name", it.name).put("enabled", it.enabled) }))

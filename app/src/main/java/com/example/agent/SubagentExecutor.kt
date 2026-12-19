@@ -53,7 +53,9 @@ class SubagentExecutor(
         val customSpec = projectConfig.customAgents.firstOrNull {
             it.name.equals(subagentType, ignoreCase = true) && it.mode != "primary"
         }
-        val subMode = when {
+        val subMode = customSpec?.agentModeHint?.let { hint ->
+            runCatching { AgentMode.valueOf(hint.uppercase()) }.getOrNull()
+        } ?: when {
             subagentType == "explore" -> AgentMode.PLAN
             customSpec?.mode == "plan" || customSpec?.mode == "readonly" -> AgentMode.PLAN
             else -> AgentMode.BUILD

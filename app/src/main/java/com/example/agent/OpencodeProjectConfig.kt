@@ -43,7 +43,8 @@ data class CustomAgentSpec(
     val prompt: String = "",
     val maxSteps: Int = 8,
     val disabledTools: Set<String> = emptySet(),
-    val filePath: String? = null
+    val filePath: String? = null,
+    val agentModeHint: String? = null
 )
 
 data class OpencodeProjectConfigData(
@@ -170,7 +171,8 @@ object OpencodeProjectConfigLoader {
                             model = aDef.optString("model").takeIf { it.isNotBlank() },
                             prompt = promptSpec,
                             maxSteps = aDef.optInt("steps", 8).coerceIn(1, 20),
-                            disabledTools = agentDisabled
+                            disabledTools = agentDisabled,
+                            agentModeHint = aDef.optString("baseMode").trim().uppercase().takeIf { it in setOf("BUILD", "PLAN") }
                         )
                     }
                 }

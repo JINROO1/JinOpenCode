@@ -1,5 +1,6 @@
 package com.example.agent
 
+import com.example.data.AgentMode
 import com.example.proot.DebianRootfsInstaller
 import com.example.proot.ProotProcessManager
 import kotlinx.coroutines.Dispatchers
@@ -20,7 +21,8 @@ data class PluginDiscoveredTool(
     val pluginName: String,
     val toolName: String,
     val description: String,
-    val inputSchema: JSONObject
+    val inputSchema: JSONObject,
+    val readOnly: Boolean = false
 )
 
 data class LoadedPluginInfo(
@@ -32,11 +34,56 @@ data class LoadedPluginInfo(
     val error: String? = null
 )
 
+data class PluginUiAction(
+    val pluginName: String,
+    val id: String,
+    val label: String,
+    val description: String
+)
+
+data class PluginUiElement(
+    val type: String,
+    val text: String = "",
+    val label: String = "",
+    val targetId: String? = null
+)
+
+data class PluginUiSection(
+    val pluginName: String,
+    val id: String,
+    val title: String,
+    val description: String,
+    val icon: String = "extension",
+    val elements: List<PluginUiElement> = emptyList()
+)
+
+data class PluginWorkflow(
+    val pluginName: String,
+    val id: String,
+    val label: String,
+    val description: String,
+    val prompt: String? = null
+)
+
+data class PluginPrompt(
+    val pluginName: String,
+    val id: String,
+    val label: String,
+    val description: String,
+    val content: String
+)
+
 data class PluginHostState(
     val runtimeAvailable: Boolean = false,
     val runtimeLabel: String = "No detectado",
     val plugins: List<LoadedPluginInfo> = emptyList(),
     val tools: List<PluginDiscoveredTool> = emptyList(),
+    val modes: List<AgentModeDefinition> = emptyList(),
+    val uiActions: List<PluginUiAction> = emptyList(),
+    val uiSections: List<PluginUiSection> = emptyList(),
+    val workflows: List<PluginWorkflow> = emptyList(),
+    val prompts: List<PluginPrompt> = emptyList(),
+    val agents: List<CustomAgentSpec> = emptyList(),
     val statusMessage: String = "Sin plugins cargados"
 )
 
@@ -55,6 +102,12 @@ data class BeforeToolHookResult(
  * - experimental.chat.system.transform
  * - event
  * - tool (custom tool definitions)
+ * - modes (registered against BUILD/PLAN host policies)
+ * - ui.actions (user-triggered command-palette actions rendered by Compose)
+ * - ui.sections (declarative, schema-limited Compose-hosted sections)
+ * - workflows (named plugin callbacks exposed as user-triggered command-palette flows)
+ * - prompts (named user prompts offered as command-palette starters)
+ * - agents (primary/subagent profiles mapped to the host's existing agent contract)
  *
  * This is a compatibility layer, not a complete upstream OpenCode runtime: hooks such as
  * permission.ask and APIs beyond the context documented here are not currently connected.
@@ -127,6 +180,12 @@ class PluginHostManager(
                     runtimeLabel = "No instalado",
                     plugins = infos,
                     tools = declarativeResult.tools,
+                    modes = declarativeResult.modes,
+                    uiActions = declarativeResult.uiActions,
+                    uiSections = declarativeResult.uiSections,
+                    workflows = declarativeResult.workflows,
+                    prompts = declarativeResult.prompts,
+                    agents = declarativeResult.agents,
                     statusMessage = msg
                 )
                 return@withContext cachedState
@@ -138,6 +197,12 @@ class PluginHostManager(
                     runtimeLabel = runtimeCmd,
                     plugins = declarativeResult.infos,
                     tools = declarativeResult.tools,
+                    modes = declarativeResult.modes,
+                    uiActions = declarativeResult.uiActions,
+                    uiSections = declarativeResult.uiSections,
+                    workflows = declarativeResult.workflows,
+                    prompts = declarativeResult.prompts,
+                    agents = declarativeResult.agents,
                     statusMessage = "$runtimeCmd listo · ${declarativeResult.infos.size} plugins activos"
                 )
                 return@withContext cachedState
@@ -169,6 +234,12 @@ class PluginHostManager(
                     runtimeLabel = runtimeCmd,
                     plugins = declarativeResult.infos,
                     tools = declarativeResult.tools,
+                    modes = declarativeResult.modes,
+                    uiActions = declarativeResult.uiActions,
+                    uiSections = declarativeResult.uiSections,
+                    workflows = declarativeResult.workflows,
+                    prompts = declarativeResult.prompts,
+                    agents = declarativeResult.agents,
                     statusMessage = err
                 )
                 return@withContext cachedState
@@ -206,19 +277,42 @@ class PluginHostManager(
                         inputSchema = t.optJSONObject("inputSchema") ?: JSONObject().apply {
                             put("type", "object")
                             put("properties", JSONObject())
-                        }
+                        },
+                        readOnly = t.optBoolean("readOnly", false)
                     )
                 )
             }
 
+            val jsModes = parsePluginModes(resultObj.optJSONArray("modes") ?: JSONArray())
+            val jsUiActions = parsePluginUiActions(resultObj.optJSONArray("uiActions") ?: JSONArray())
+            val jsUiSections = parsePluginUiSections(resultObj.optJSONArray("uiSections") ?: JSONArray())
+            val jsWorkflows = parsePluginWorkflows(resultObj.optJSONArray("workflows") ?: JSONArray())
+            val jsPrompts = parsePluginPrompts(resultObj.optJSONArray("prompts") ?: JSONArray())
+            val jsAgents = parsePluginAgents(resultObj.optJSONArray("agents") ?: JSONArray())
             val allInfos = declarativeResult.infos + jsInfos
             val allTools = declarativeResult.tools + jsTools
+            val allModes = (declarativeResult.modes + jsModes)
+                .distinctBy { it.id.lowercase() }
+                .filterNot { mode -> AgentExtensionRegistry.builtInModes.any { it.id.equals(mode.id, true) } }
+            val allUiActions = (declarativeResult.uiActions + jsUiActions)
+                .distinctBy { "${it.pluginName}:${it.id}" }
+            val allUiSections = (declarativeResult.uiSections + jsUiSections)
+                .distinctBy { "${it.pluginName}:${it.id}" }
+            val allWorkflows = (declarativeResult.workflows + jsWorkflows).distinctBy { "${it.pluginName}:${it.id}" }
+            val allPrompts = (declarativeResult.prompts + jsPrompts).distinctBy { "${it.pluginName}:${it.id}" }
+            val allAgents = (declarativeResult.agents + jsAgents).distinctBy { it.name.lowercase() }
             cachedState = PluginHostState(
                 runtimeAvailable = true,
                 runtimeLabel = runtimeCmd,
                 plugins = allInfos,
                 tools = allTools,
-                statusMessage = "$runtimeCmd activo · ${allInfos.size} plugin(s) · ${allTools.size} tool(s)"
+                modes = allModes,
+                uiActions = allUiActions,
+                uiSections = allUiSections,
+                workflows = allWorkflows,
+                prompts = allPrompts,
+                agents = allAgents,
+                statusMessage = "$runtimeCmd activo · ${allInfos.size} plugin(s) · ${allTools.size} tool(s) · ${allModes.size} modo(s) · ${allAgents.size} agente(s) plugin · ${allUiSections.size} sección(es) UI · ${allWorkflows.size} flujo(s) · ${allPrompts.size} prompt(s)"
             )
             cachedState
         }
@@ -395,6 +489,40 @@ class PluginHostManager(
         }
     }
 
+    suspend fun executeUiAction(actionId: String): String = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            check(workerProcess?.isAlive == true) { "El host de plugins JS/TS no está activo." }
+            val params = JSONObject().apply {
+                put("id", actionId)
+                put("context", JSONObject().apply {
+                    put("directory", workerWorkspace)
+                    put("worktree", workerWorkspace)
+                })
+            }
+            val response = sendRpcLocked("execUiAction", params)
+                ?: error("No hubo respuesta del plugin para la acción '$actionId'.")
+            response.optJSONObject("error")?.let { error(it.optString("message", "Error de acción plugin")) }
+            response.optJSONObject("result")?.optString("output").orEmpty()
+        }
+    }
+
+    suspend fun executeWorkflow(workflowId: String): String = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            check(workerProcess?.isAlive == true) { "El host JS/TS de plugins no está activo." }
+            val params = JSONObject().apply {
+                put("id", workflowId)
+                put("context", JSONObject().apply {
+                    put("directory", workerWorkspace)
+                    put("worktree", workerWorkspace)
+                })
+            }
+            val response = sendRpcLocked("execWorkflow", params)
+                ?: error("No hubo respuesta del plugin para el flujo '$workflowId'.")
+            response.optJSONObject("error")?.let { error(it.optString("message", "Error de flujo plugin")) }
+            response.optJSONObject("result")?.optString("output").orEmpty()
+        }
+    }
+
     suspend fun installNodeRuntimeInDebian(): Pair<Boolean, String> {
         val aptConfDir = File(installer.rootfsBaseDir, "etc/apt/apt.conf.d")
         runCatching {
@@ -476,12 +604,159 @@ class PluginHostManager(
     private data class DeclarativeLoadResult(
         val infos: List<LoadedPluginInfo>,
         val tools: List<PluginDiscoveredTool>,
+        val modes: List<AgentModeDefinition>,
+        val uiActions: List<PluginUiAction>,
+        val uiSections: List<PluginUiSection>,
+        val workflows: List<PluginWorkflow>,
+        val prompts: List<PluginPrompt>,
+        val agents: List<CustomAgentSpec>,
         val rules: List<DeclarativeToolRule>
     )
 
     private val declarativeShellTools = mutableMapOf<String, String>()
 
     private fun findDeclarativeCommandTool(name: String): String? = declarativeShellTools[name]
+
+    private fun parsePluginModes(array: JSONArray): List<AgentModeDefinition> = buildList {
+        for (i in 0 until array.length()) {
+            val obj = array.optJSONObject(i) ?: continue
+            val id = obj.optString("id").trim().lowercase()
+            if (!id.matches(Regex("[a-z][a-z0-9_-]{1,39}"))) continue
+            val baseMode = runCatching { AgentMode.valueOf(obj.optString("baseMode", "PLAN").uppercase()) }.getOrNull()
+                ?: continue
+            add(
+                AgentModeDefinition(
+                    id = id,
+                    label = obj.optString("label").trim().ifBlank { id },
+                    description = obj.optString("description").take(240),
+                    baseMode = baseMode,
+                    prompt = obj.optString("prompt").take(8_000),
+                    disabledTools = obj.optJSONArray("disabledTools")?.let { arr ->
+                        (0 until arr.length()).mapNotNull { idx -> arr.optString(idx).trim().lowercase().takeIf { it.isNotBlank() } }.toSet()
+                    }.orEmpty(),
+                    pluginName = obj.optString("pluginName").ifBlank { "plugin" }
+                )
+            )
+        }
+    }
+
+    private fun parsePluginUiActions(array: JSONArray): List<PluginUiAction> = buildList {
+        for (i in 0 until array.length()) {
+            val obj = array.optJSONObject(i) ?: continue
+            val id = obj.optString("id").trim()
+            val pluginName = obj.optString("pluginName").trim().ifBlank { "plugin" }
+            if (id.isBlank() || id.length > 97) continue
+            add(
+                PluginUiAction(
+                    pluginName = pluginName,
+                    id = id,
+                    label = obj.optString("label").trim().ifBlank { id.substringAfter(':') }.take(48),
+                    description = obj.optString("description").take(240)
+                )
+            )
+        }
+    }
+
+    private fun parsePluginUiSections(array: JSONArray): List<PluginUiSection> = buildList {
+        for (i in 0 until minOf(array.length(), 12)) {
+            val obj = array.optJSONObject(i) ?: continue
+            val id = obj.optString("id").trim()
+            val pluginName = obj.optString("pluginName").trim().ifBlank { "plugin" }
+            if (id.isBlank() || id.length > 89) continue
+            val elementsArray = obj.optJSONArray("elements") ?: JSONArray()
+            val elements = buildList {
+                for (index in 0 until minOf(elementsArray.length(), 40)) {
+                    val element = elementsArray.optJSONObject(index) ?: continue
+                    val type = element.optString("type").trim().lowercase()
+                    when (type) {
+                        "divider" -> add(PluginUiElement(type = type))
+                        "heading", "text" -> element.optString("text").take(1_200).takeIf { it.isNotBlank() }?.let {
+                            add(PluginUiElement(type = type, text = it))
+                        }
+                        "prompt" -> element.optString("text").take(8_000).takeIf { it.isNotBlank() }?.let {
+                            add(PluginUiElement(type = type, text = it, label = element.optString("label").take(48)))
+                        }
+                        "action", "workflow" -> element.optString("targetId").take(97).takeIf { it.isNotBlank() }?.let {
+                            add(PluginUiElement(type = type, label = element.optString("label").take(48), targetId = it))
+                        }
+                    }
+                }
+            }
+            add(
+                PluginUiSection(
+                    pluginName = pluginName,
+                    id = id,
+                    title = obj.optString("title").trim().ifBlank { id.substringAfter(':') }.take(48),
+                    description = obj.optString("description").take(240),
+                    icon = obj.optString("icon", "extension").take(24),
+                    elements = elements
+                )
+            )
+        }
+    }
+
+    private fun parsePluginWorkflows(array: JSONArray): List<PluginWorkflow> = buildList {
+        for (i in 0 until minOf(array.length(), 80)) {
+            val obj = array.optJSONObject(i) ?: continue
+            val id = obj.optString("id").trim()
+            val pluginName = obj.optString("pluginName").trim().ifBlank { "plugin" }
+            if (id.isBlank() || id.length > 97) continue
+            add(
+                PluginWorkflow(
+                    pluginName = pluginName,
+                    id = id,
+                    label = obj.optString("label").trim().ifBlank { id.substringAfter(':') }.take(48),
+                    description = obj.optString("description").take(240),
+                    prompt = obj.optString("prompt").take(8_000).takeIf { it.isNotBlank() }
+                )
+            )
+        }
+    }
+
+    private fun parsePluginPrompts(array: JSONArray): List<PluginPrompt> = buildList {
+        for (i in 0 until minOf(array.length(), 80)) {
+            val obj = array.optJSONObject(i) ?: continue
+            val id = obj.optString("id").trim()
+            val pluginName = obj.optString("pluginName").trim().ifBlank { "plugin" }
+            val content = obj.optString("prompt").take(8_000)
+            if (id.isBlank() || id.length > 97 || content.isBlank()) continue
+            add(
+                PluginPrompt(
+                    pluginName = pluginName,
+                    id = id,
+                    label = obj.optString("label").trim().ifBlank { id.substringAfter(':') }.take(48),
+                    description = obj.optString("description").take(240),
+                    content = content
+                )
+            )
+        }
+    }
+
+    private fun parsePluginAgents(array: JSONArray): List<CustomAgentSpec> = buildList {
+        for (i in 0 until minOf(array.length(), 80)) {
+            val obj = array.optJSONObject(i) ?: continue
+            val name = obj.optString("name").trim()
+            if (name.isBlank() || name.length > 97) continue
+            val mode = obj.optString("mode", "all").trim().lowercase()
+            if (mode !in setOf("primary", "subagent", "all")) continue
+            add(
+                CustomAgentSpec(
+                    name = name,
+                    description = obj.optString("description").take(240),
+                    mode = mode,
+                    model = obj.optString("model").trim().takeIf { it.isNotBlank() }?.take(200),
+                    prompt = obj.optString("prompt").take(8_000),
+                    maxSteps = obj.optInt("maxSteps", 8).coerceIn(1, 20),
+                    disabledTools = obj.optJSONArray("disabledTools")?.let { tools ->
+                        (0 until minOf(tools.length(), 80)).mapNotNull { idx ->
+                            tools.optString(idx).trim().lowercase().takeIf { it.isNotBlank() }
+                        }.toSet()
+                    }.orEmpty(),
+                    agentModeHint = obj.optString("baseMode").trim().uppercase().takeIf { it in setOf("BUILD", "PLAN") }
+                )
+            )
+        }
+    }
 
     private fun interpolateDeclarativeShell(template: String, args: JSONObject): String {
         var cmd = template
@@ -497,6 +772,12 @@ class PluginHostManager(
     private fun loadDeclarativeJsonPlugins(jsonFiles: List<PluginFileSpec>): DeclarativeLoadResult {
         val infos = mutableListOf<LoadedPluginInfo>()
         val tools = mutableListOf<PluginDiscoveredTool>()
+        val modes = mutableListOf<AgentModeDefinition>()
+        val uiActions = mutableListOf<PluginUiAction>()
+        val uiSections = mutableListOf<PluginUiSection>()
+        val workflows = mutableListOf<PluginWorkflow>()
+        val prompts = mutableListOf<PluginPrompt>()
+        val agents = mutableListOf<CustomAgentSpec>()
         val rules = mutableListOf<DeclarativeToolRule>()
         declarativeShellTools.clear()
 
@@ -504,8 +785,144 @@ class PluginHostManager(
             runCatching {
                 val root = JSONObject(File(pf.filePath).readText())
                 val pName = root.optString("name").ifBlank { pf.name }
+                val pluginNamespace = pName.take(48)
                 val hookNames = mutableListOf<String>()
                 var toolCount = 0
+
+                root.optJSONObject("ui")?.let { uiObj ->
+                    var sectionCount = 0
+                    val addSection: (String, JSONObject) -> Unit = { sectionId, sectionDef ->
+                        if (sectionCount < 12 && sectionId.matches(Regex("[a-zA-Z0-9_-]{1,40}"))) {
+                            val elements = JSONArray()
+                            val rawElements = sectionDef.optJSONArray("elements") ?: JSONArray()
+                            for (index in 0 until minOf(rawElements.length(), 40)) {
+                                val element = rawElements.optJSONObject(index) ?: continue
+                                val type = element.optString("type").trim().lowercase()
+                                when (type) {
+                                    "prompt" -> elements.put(JSONObject(element.toString()).put("text", element.optString("prompt").take(8_000)))
+                                    "workflow" -> {
+                                        val target = element.optString("workflow").trim()
+                                        if (target.matches(Regex("[a-zA-Z0-9_-]{1,48}"))) {
+                                            elements.put(JSONObject(element.toString()).put("targetId", "$pluginNamespace:$target"))
+                                        }
+                                    }
+                                    "heading", "text", "divider" -> elements.put(JSONObject(element.toString()))
+                                }
+                            }
+                            val normalized = JSONObject(sectionDef.toString())
+                                .put("id", "$pluginNamespace:$sectionId")
+                                .put("pluginName", pName)
+                                .put("elements", elements)
+                            uiSections += parsePluginUiSections(JSONArray().put(normalized))
+                            sectionCount++
+                        }
+                    }
+                    uiObj.optJSONObject("sections")?.let { sectionObj ->
+                        val keys = sectionObj.keys()
+                        while (keys.hasNext() && sectionCount < 12) {
+                            val sectionId = keys.next()
+                            val sectionDef = sectionObj.optJSONObject(sectionId) ?: continue
+                            addSection(sectionId, sectionDef)
+                        }
+                    }
+                    uiObj.optJSONArray("sections")?.let { sectionArray ->
+                        for (index in 0 until minOf(sectionArray.length(), 12)) {
+                            val sectionDef = sectionArray.optJSONObject(index) ?: continue
+                            addSection(sectionDef.optString("id").trim(), sectionDef)
+                        }
+                    }
+                }
+
+                root.optJSONObject("workflows")?.let { workflowObj ->
+                    val workflowEntries = JSONArray()
+                    val keys = workflowObj.keys()
+                    var added = 0
+                    while (keys.hasNext() && added < 80) {
+                        val id = keys.next()
+                        if (!id.matches(Regex("[a-zA-Z0-9_-]{1,48}"))) continue
+                        val workflowDef = workflowObj.optJSONObject(id) ?: continue
+                        if (workflowDef.optString("prompt").isBlank()) continue
+                        workflowEntries.put(
+                            JSONObject(workflowDef.toString())
+                                .put("id", "$pluginNamespace:$id")
+                                .put("pluginName", pName)
+                        )
+                        added++
+                    }
+                    workflows += parsePluginWorkflows(workflowEntries)
+                }
+                root.optJSONArray("workflows")?.let { workflowArray ->
+                    val workflowEntries = JSONArray()
+                    for (i in 0 until minOf(workflowArray.length(), 80)) {
+                        val workflowDef = workflowArray.optJSONObject(i) ?: continue
+                        val id = workflowDef.optString("id").trim()
+                        if (!id.matches(Regex("[a-zA-Z0-9_-]{1,48}")) || workflowDef.optString("prompt").isBlank()) continue
+                        workflowEntries.put(
+                            JSONObject(workflowDef.toString())
+                                .put("id", "$pluginNamespace:$id")
+                                .put("pluginName", pName)
+                        )
+                    }
+                    workflows += parsePluginWorkflows(workflowEntries)
+                }
+
+                root.optJSONObject("prompts")?.let { promptObj ->
+                    val promptEntries = JSONArray()
+                    val keys = promptObj.keys()
+                    var added = 0
+                    while (keys.hasNext() && added < 80) {
+                        val id = keys.next()
+                        if (!id.matches(Regex("[a-zA-Z0-9_-]{1,48}"))) continue
+                        val promptDef = promptObj.optJSONObject(id) ?: continue
+                        promptEntries.put(JSONObject(promptDef.toString()).put("id", "$pluginNamespace:$id").put("pluginName", pName))
+                        added++
+                    }
+                    prompts += parsePluginPrompts(promptEntries)
+                }
+                root.optJSONArray("prompts")?.let { promptArray ->
+                    val promptEntries = JSONArray()
+                    for (i in 0 until minOf(promptArray.length(), 80)) {
+                        val promptDef = promptArray.optJSONObject(i) ?: continue
+                        val id = promptDef.optString("id").trim()
+                        if (!id.matches(Regex("[a-zA-Z0-9_-]{1,48}"))) continue
+                        promptEntries.put(JSONObject(promptDef.toString()).put("id", "$pluginNamespace:$id").put("pluginName", pName))
+                    }
+                    prompts += parsePluginPrompts(promptEntries)
+                }
+
+                root.optJSONObject("agents")?.let { agentObj ->
+                    val agentEntries = JSONArray()
+                    val keys = agentObj.keys()
+                    var added = 0
+                    while (keys.hasNext() && added < 80) {
+                        val id = keys.next()
+                        if (!id.matches(Regex("[a-zA-Z0-9_-]{1,48}"))) continue
+                        val agentDef = agentObj.optJSONObject(id) ?: continue
+                        agentEntries.put(JSONObject(agentDef.toString()).put("name", "$pluginNamespace:$id"))
+                        added++
+                    }
+                    agents += parsePluginAgents(agentEntries)
+                }
+                root.optJSONArray("agents")?.let { agentArray ->
+                    val agentEntries = JSONArray()
+                    for (i in 0 until minOf(agentArray.length(), 80)) {
+                        val agentDef = agentArray.optJSONObject(i) ?: continue
+                        val id = agentDef.optString("id").trim()
+                        if (!id.matches(Regex("[a-zA-Z0-9_-]{1,48}"))) continue
+                        agentEntries.put(JSONObject(agentDef.toString()).put("name", "$pluginNamespace:$id"))
+                    }
+                    agents += parsePluginAgents(agentEntries)
+                }
+
+                root.optJSONObject("modes")?.let { modeObj ->
+                    val keys = modeObj.keys()
+                    while (keys.hasNext()) {
+                        val modeId = keys.next()
+                        val modeDef = modeObj.optJSONObject(modeId) ?: continue
+                        val normalized = JSONObject(modeDef.toString()).put("id", modeId).put("pluginName", pName)
+                        modes += parsePluginModes(JSONArray().put(normalized))
+                    }
+                }
 
                 root.optJSONArray("beforeToolRules")?.let { arr ->
                     hookNames.add("tool.execute.before")
@@ -535,7 +952,8 @@ class PluginHostManager(
                                 inputSchema = tDef.optJSONObject("inputSchema") ?: JSONObject().apply {
                                     put("type", "object")
                                     put("properties", JSONObject())
-                                }
+                                },
+                                readOnly = tDef.optBoolean("readOnly", false) || tDef.optString("permission").equals("read", ignoreCase = true)
                             )
                         )
                         toolCount++
@@ -580,7 +998,7 @@ class PluginHostManager(
                 )
             }
         }
-        return DeclarativeLoadResult(infos, tools, rules)
+        return DeclarativeLoadResult(infos, tools, modes, uiActions, uiSections, workflows, prompts, agents, rules)
     }
 
     companion object {
@@ -594,6 +1012,8 @@ class PluginHostManager(
 
             const loadedHooks = [];
             const registeredTools = new Map();
+            const registeredUiActions = new Map();
+            const registeredWorkflows = new Map();
 
             function stripBasicTs(code) {
               return code
@@ -670,6 +1090,8 @@ class PluginHostManager(
             async function handleLoad(params) {
               loadedHooks.length = 0;
               registeredTools.clear();
+              registeredUiActions.clear();
+              registeredWorkflows.clear();
               const directory = params.directory || '/root/workspace';
               const worktree = params.worktree || directory;
               const ctx = {
@@ -682,6 +1104,14 @@ class PluginHostManager(
 
               const pluginReports = [];
               const toolReports = [];
+              const modeReports = [];
+              const uiActionReports = [];
+              const uiSectionReports = [];
+              const workflowReports = [];
+              const promptReports = [];
+              const promptIds = new Set();
+              const agentReports = [];
+              const agentIds = new Set();
               const targets = [
                 ...(params.files || []).map(f => ({ source: f, isFile: true })),
                 ...(params.specs || []).map(s => ({ source: s, isFile: false }))
@@ -702,8 +1132,129 @@ class PluginHostManager(
                   }
                   const hooks = (await fn(ctx)) || {};
                   loadedHooks.push({ name, hooks });
-                  const hookKeys = Object.keys(hooks).filter(k => k !== 'tool');
+                  const hookKeys = Object.keys(hooks).filter(k => !['tool', 'modes', 'ui', 'workflows', 'prompts', 'agents'].includes(k));
                   let toolCount = 0;
+                  const rawModes = Array.isArray(hooks.modes)
+                    ? hooks.modes.map(m => [m?.id, m])
+                    : Object.entries(hooks.modes || {});
+                  for (const [modeId, modeDef] of rawModes) {
+                    if (!modeDef || !/^[a-z][a-z0-9_-]{1,39}$/i.test(String(modeId || ''))) continue;
+                    const baseMode = String(modeDef.baseMode || 'PLAN').toUpperCase();
+                    if (!['BUILD', 'PLAN'].includes(baseMode)) continue;
+                    modeReports.push({
+                      pluginName: name,
+                      id: String(modeId),
+                      label: String(modeDef.label || modeId).slice(0, 48),
+                      description: String(modeDef.description || '').slice(0, 240),
+                      prompt: String(modeDef.prompt || '').slice(0, 8000),
+                      baseMode,
+                      disabledTools: Array.isArray(modeDef.disabledTools) ? modeDef.disabledTools.map(String).slice(0, 80) : []
+                    });
+                  }
+                  const uiActions = Array.isArray(hooks.ui?.actions) ? hooks.ui.actions.slice(0, 80) : [];
+                  for (const action of uiActions) {
+                    if (!action || typeof action.execute !== 'function' || !/^[a-z0-9_-]{1,48}$/i.test(String(action.id || ''))) continue;
+                    const actionId = name.slice(0, 48) + ':' + action.id;
+                    if (registeredUiActions.has(actionId)) continue;
+                    registeredUiActions.set(actionId, { pluginName: name, def: action });
+                    uiActionReports.push({
+                      pluginName: name,
+                      id: actionId,
+                      label: String(action.label || action.id).slice(0, 48),
+                      description: String(action.description || '').slice(0, 240)
+                    });
+                  }
+                  const rawSections = Array.isArray(hooks.ui?.sections)
+                    ? hooks.ui.sections.map(section => [section?.id, section])
+                    : Object.entries(hooks.ui?.sections || {});
+                  for (const [sectionId, section] of rawSections.slice(0, 12)) {
+                    if (!section || !/^[a-z0-9_-]{1,40}$/i.test(String(sectionId || ''))) continue;
+                    const pluginPrefix = name.slice(0, 48);
+                    const elements = [];
+                    for (const element of (Array.isArray(section.elements) ? section.elements.slice(0, 40) : [])) {
+                      if (!element || typeof element !== 'object') continue;
+                      const type = String(element.type || '').toLowerCase();
+                      if (type === 'divider') {
+                        elements.push({ type });
+                      } else if (type === 'heading' || type === 'text') {
+                        const text = String(element.text || '').slice(0, 1200);
+                        if (text) elements.push({ type, text });
+                      } else if (type === 'prompt') {
+                        const prompt = String(element.prompt || '').slice(0, 8000);
+                        if (prompt.trim()) elements.push({ type, label: String(element.label || 'Enviar prompt').slice(0, 48), text: prompt });
+                      } else if (type === 'action' || type === 'workflow') {
+                        const ref = String(element[type] || '');
+                        if (!/^[a-z0-9_:-]{1,97}$/i.test(ref)) continue;
+                        elements.push({
+                          type,
+                          label: String(element.label || ref).slice(0, 48),
+                          targetId: ref.includes(':') ? ref : pluginPrefix + ':' + ref
+                        });
+                      }
+                    }
+                    uiSectionReports.push({
+                      pluginName: name,
+                      id: pluginPrefix + ':' + sectionId,
+                      title: String(section.title || sectionId).slice(0, 48),
+                      description: String(section.description || '').slice(0, 240),
+                      icon: String(section.icon || 'extension').slice(0, 24),
+                      elements
+                    });
+                  }
+                  const rawWorkflows = Array.isArray(hooks.workflows)
+                    ? hooks.workflows.map(w => [w?.id, w])
+                    : Object.entries(hooks.workflows || {});
+                  for (const [workflowId, workflowDef] of rawWorkflows.slice(0, 80)) {
+                    if (!workflowDef || typeof workflowDef.execute !== 'function' || !/^[a-z0-9_-]{1,48}$/i.test(String(workflowId || ''))) continue;
+                    const id = name.slice(0, 48) + ':' + workflowId;
+                    if (registeredWorkflows.has(id)) continue;
+                    registeredWorkflows.set(id, { pluginName: name, def: workflowDef });
+                    workflowReports.push({
+                      pluginName: name,
+                      id,
+                      label: String(workflowDef.label || workflowId).slice(0, 48),
+                      description: String(workflowDef.description || '').slice(0, 240)
+                    });
+                  }
+                  const rawPrompts = Array.isArray(hooks.prompts)
+                    ? hooks.prompts.map(p => [p?.id, p])
+                    : Object.entries(hooks.prompts || {});
+                  for (const [promptId, promptDef] of rawPrompts.slice(0, 80)) {
+                    if (!promptDef || typeof promptDef.prompt !== 'string' || !promptDef.prompt.trim() || !/^[a-z0-9_-]{1,48}$/i.test(String(promptId || ''))) continue;
+                    const id = name.slice(0, 48) + ':' + promptId;
+                    if (promptIds.has(id)) continue;
+                    promptIds.add(id);
+                    promptReports.push({
+                      pluginName: name,
+                      id,
+                      label: String(promptDef.label || promptId).slice(0, 48),
+                      description: String(promptDef.description || '').slice(0, 240),
+                      prompt: promptDef.prompt.slice(0, 8000)
+                    });
+                  }
+                  const rawAgents = Array.isArray(hooks.agents)
+                    ? hooks.agents.map(a => [a?.id, a])
+                    : Object.entries(hooks.agents || {});
+                  for (const [agentId, agentDef] of rawAgents.slice(0, 80)) {
+                    if (!agentDef || !/^[a-z0-9_-]{1,48}$/i.test(String(agentId || ''))) continue;
+                    const mode = String(agentDef.mode || 'all').toLowerCase();
+                    if (!['primary', 'subagent', 'all'].includes(mode)) continue;
+                    const baseMode = String(agentDef.baseMode || '').toUpperCase();
+                    if (baseMode && !['BUILD', 'PLAN'].includes(baseMode)) continue;
+                    const nameId = name.slice(0, 48) + ':' + agentId;
+                    if (agentIds.has(nameId)) continue;
+                    agentIds.add(nameId);
+                    agentReports.push({
+                      name: nameId,
+                      description: String(agentDef.description || '').slice(0, 240),
+                      mode,
+                      baseMode,
+                      model: String(agentDef.model || '').slice(0, 200),
+                      prompt: String(agentDef.prompt || '').slice(0, 8000),
+                      maxSteps: Number.isFinite(Number(agentDef.maxSteps)) ? Math.max(1, Math.min(20, Number(agentDef.maxSteps))) : 8,
+                      disabledTools: Array.isArray(agentDef.disabledTools) ? agentDef.disabledTools.map(String).slice(0, 80) : []
+                    });
+                  }
                   if (hooks.tool && typeof hooks.tool === 'object') {
                     for (const [toolName, toolDef] of Object.entries(hooks.tool)) {
                       if (!toolDef || typeof toolDef.execute !== 'function') continue;
@@ -712,7 +1263,8 @@ class PluginHostManager(
                         pluginName: name,
                         name: toolName,
                         description: toolDef.description || ('Plugin tool ' + toolName),
-                        inputSchema: normalizeSchema(toolDef.args || toolDef.parameters)
+                        inputSchema: normalizeSchema(toolDef.args || toolDef.parameters),
+                        readOnly: toolDef.readOnly === true || toolDef.permission === 'read'
                       });
                       toolCount++;
                     }
@@ -722,7 +1274,14 @@ class PluginHostManager(
                   pluginReports.push({ name, source: target.source, hooks: [], toolCount: 0, error: String(err?.message || err) });
                 }
               }
-              return { plugins: pluginReports, tools: toolReports };
+              for (const section of uiSectionReports) {
+                section.elements = section.elements.filter(element => {
+                  if (element.type === 'action') return registeredUiActions.has(element.targetId);
+                  if (element.type === 'workflow') return registeredWorkflows.has(element.targetId);
+                  return true;
+                });
+              }
+              return { plugins: pluginReports, tools: toolReports, modes: modeReports, uiActions: uiActionReports, uiSections: uiSectionReports, workflows: workflowReports, prompts: promptReports, agents: agentReports };
             }
 
             async function handleHook(params) {
@@ -750,6 +1309,22 @@ class PluginHostManager(
               return { output };
             }
 
+            async function handleUiAction(params) {
+              const entry = registeredUiActions.get(params.id);
+              if (!entry) throw new Error('Acción de plugin no encontrada: ' + params.id);
+              const res = await entry.def.execute(params.context || {});
+              const output = typeof res === 'string' ? res : JSON.stringify(res ?? '', null, 2);
+              return { output: String(output).slice(0, 4000) };
+            }
+
+            async function handleWorkflow(params) {
+              const entry = registeredWorkflows.get(params.id);
+              if (!entry) throw new Error('Flujo de plugin no encontrado: ' + params.id);
+              const res = await entry.def.execute(params.context || {});
+              const output = typeof res === 'string' ? res : JSON.stringify(res ?? '', null, 2);
+              return { output: String(output).slice(0, 4000) };
+            }
+
             const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
             rl.on('line', async (line) => {
               const trimmed = line.trim();
@@ -762,6 +1337,8 @@ class PluginHostManager(
                 if (req.method === 'load') result = await handleLoad(req.params || {});
                 else if (req.method === 'hook') result = await handleHook(req.params || {});
                 else if (req.method === 'execTool') result = await handleExecTool(req.params || {});
+                else if (req.method === 'execUiAction') result = await handleUiAction(req.params || {});
+                else if (req.method === 'execWorkflow') result = await handleWorkflow(req.params || {});
                 process.stdout.write(JSON.stringify({ id, result }) + '\n');
               } catch (err) {
                 process.stdout.write(JSON.stringify({ id, error: { message: String(err?.message || err) } }) + '\n');

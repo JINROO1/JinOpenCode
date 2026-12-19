@@ -54,6 +54,27 @@ class DebianRootfsInstaller(
         .followRedirects(true)
         .build()
 ) {
+    private val agentDocAssets = mapOf(
+        "overview" to "agent_docs/overview.md",
+        "plugin_architecture" to "agent_docs/plugin_architecture.md",
+        "modes_and_permissions" to "agent_docs/modes_and_permissions.md",
+        "tools_and_workflows" to "agent_docs/tools_and_workflows.md",
+        "ui_extensions" to "agent_docs/ui_extensions.md",
+        "providers_and_streaming" to "agent_docs/providers_and_streaming.md",
+        "sessions_and_storage" to "agent_docs/sessions_and_storage.md",
+        "networking_and_local_api" to "agent_docs/networking_and_local_api.md",
+        "testing_and_build" to "agent_docs/testing_and_build.md"
+    )
+
+    fun readAgentDocumentation(topic: String): String? {
+        val assetPath = agentDocAssets[topic.trim().lowercase()] ?: return null
+        return runCatching {
+            context.assets.open(assetPath).bufferedReader().use { it.readText().take(24_000) }
+        }.getOrNull()
+    }
+
+    fun availableAgentDocumentation(): Set<String> = agentDocAssets.keys
+
     val rootfsBaseDir: File
         get() = File(context.filesDir, "rootfs/debian")
 

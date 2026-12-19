@@ -45,6 +45,7 @@ import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Difference
 import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.ModelTraining
 import androidx.compose.material.icons.filled.MoreVert
@@ -95,7 +96,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.agent.AgentExtensionRegistry
+import com.example.agent.AgentModeDefinition
+import com.example.agent.CustomAgentSpec
 import com.example.agent.OpenCodeServerState
+import com.example.agent.PluginUiAction
+import com.example.agent.PluginWorkflow
+import com.example.agent.PluginPrompt
+import com.example.agent.PluginUiSection
 import com.example.ai.ProviderCatalog
 import com.example.data.AgentMode
 import com.example.data.SessionEntity
@@ -160,9 +168,13 @@ fun OpenCodeWorkspaceShell(
 
     val palette = LocalOpenCodePalette.current
     val activeSession = sessions.firstOrNull { it.id == activeSessionId }
-    val activeMode = runCatching {
-        AgentMode.valueOf(activeSession?.mode ?: AgentMode.BUILD.name)
-    }.getOrDefault(AgentMode.BUILD)
+    val modeOptions = remember(pluginState.modes) { AgentExtensionRegistry.allModes(pluginState.modes) }
+    val availableAgents = remember(projectConfig.customAgents, pluginState.agents) {
+        (projectConfig.customAgents + pluginState.agents).distinctBy { it.name.trim().lowercase() }
+    }
+    val activeModeDefinition = AgentExtensionRegistry.find(activeSession?.mode, pluginState.modes)
+        ?: AgentExtensionRegistry.builtInModes.first()
+    val activeMode = activeModeDefinition.baseMode
 
     val activeModel = ProviderCatalog.resolveModel(
         providerId = providerSettings.activeProviderId,
@@ -181,6 +193,13 @@ fun OpenCodeWorkspaceShell(
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { _ -> }
+
+    fun dispatchPluginWorkflow(workflowId: String) {
+        val workflow = pluginState.workflows.firstOrNull { it.id == workflowId }
+        val staticPrompt = workflow?.prompt
+        if (!staticPrompt.isNullOrBlank()) viewModel.sendPrompt(staticPrompt)
+        else viewModel.runPluginWorkflow(workflowId)
+    }
 
     fun ensureNotificationPermissionIfNeeded() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -277,6 +296,11 @@ fun OpenCodeWorkspaceShell(
             query = paletteQuery,
             onQueryChange = { paletteQuery = it },
             projectConfig = projectConfig,
+            agentOptions = availableAgents,
+            modeOptions = modeOptions,
+            pluginUiActions = pluginState.uiActions,
+            pluginWorkflows = pluginState.workflows,
+            pluginPrompts = pluginState.prompts,
             onDismiss = {
                 showCommandPalette = false
                 paletteQuery = ""
@@ -290,6 +314,31 @@ fun OpenCodeWorkspaceShell(
                 showCommandPalette = false
                 paletteQuery = ""
                 viewModel.selectPrimaryAgent(agentName)
+            },
+            onSelectMode = { modeId ->
+                showCommandPalette = false
+                paletteQuery = ""
+                viewModel.selectAgentMode(modeId)
+            },
+            onRunPluginUiAction = { actionId ->
+                showCommandPalette = false
+                paletteQuery = ""
+                viewModel.runPluginUiAction(actionId)
+            },
+            onRunPluginWorkflow = { workflowId ->
+                showCommandPalette = false
+                paletteQuery = ""
+                dispatchPluginWorkflow(workflowId)
+            },
+            onUsePluginPrompt = { prompt ->
+                showCommandPalette = false
+                paletteQuery = ""
+                viewModel.sendPrompt(prompt)
+            },
+            onOpenPluginSections = {
+                showCommandPalette = false
+                paletteQuery = ""
+                viewModel.selectTab(WorkspaceTab.EXTENSIONS)
             },
             onSelectTheme = { presetId ->
                 showCommandPalette = false
@@ -357,6 +406,9 @@ fun OpenCodeWorkspaceShell(
                         sessionTitle = activeSession?.title ?: "Sesión OpenCode",
                         branchName = activeSession?.branchName,
                         mode = activeMode,
+                        modeId = activeModeDefinition.id,
+                        modeLabel = activeModeDefinition.label,
+                        modeOptions = modeOptions,
                         activePrimaryAgentName = activePrimaryAgentName,
                         modelLabel = activeModel.displayName,
                         contextWindow = activeModel.contextWindow,
@@ -368,10 +420,7 @@ fun OpenCodeWorkspaceShell(
                         showDesktopTabs = isWideDesktopLayout,
                         onMenuClick = { scope.launch { drawerState.open() } },
                         onOpenPaletteClick = { showCommandPalette = true },
-                        onToggleMode = {
-                            if (activePrimaryAgentName != null) viewModel.selectPrimaryAgent(null)
-                            else viewModel.toggleAgentMode()
-                        },
+                        onSelectMode = { viewModel.selectAgentMode(it) },
                         onModelChipClick = { viewModel.selectTab(WorkspaceTab.PROVIDERS) },
                         onUndoClick = { viewModel.undoLastChange() },
                         onRedoClick = { viewModel.redoLastChange() },
@@ -398,7 +447,8 @@ fun OpenCodeWorkspaceShell(
                                 Triple(WorkspaceTab.DIFFS, "Diffs", Icons.Default.Difference),
                                 Triple(WorkspaceTab.TERMINAL, "Terminal", Icons.Default.Terminal),
                                 Triple(WorkspaceTab.DEBIAN, "Debian", Icons.Default.Dns),
-                                Triple(WorkspaceTab.PROVIDERS, "Ajustes", Icons.Default.ModelTraining)
+                                Triple(WorkspaceTab.PROVIDERS, "Ajustes", Icons.Default.ModelTraining),
+                                Triple(WorkspaceTab.EXTENSIONS, "Extensiones", Icons.Default.Extension)
                             )
                             navItems.forEach { (tab, label, icon) ->
                                 val selected = selectedTab == tab
@@ -437,11 +487,12 @@ fun OpenCodeWorkspaceShell(
                             messages = messages,
                             todos = activeTodos,
                             customCommands = projectConfig.customCommands,
-                            customAgents = projectConfig.customAgents,
+                            customAgents = availableAgents,
                             activePrimaryAgentName = activePrimaryAgentName,
                             workspaceFiles = workspaceFiles,
                             attachedImagesBase64 = attachedImages,
                             mode = activeMode,
+                            modeLabel = activePrimaryAgentName ?: activeModeDefinition.label,
                             activeModelLabel = activeModel.displayName,
                             isGenerating = isGenerating,
                             streamingText = streamingText,
@@ -542,6 +593,12 @@ fun OpenCodeWorkspaceShell(
                             onToggleMcpServer = { name -> viewModel.toggleMcpServer(name) },
                             onRemoveMcpServer = { name -> viewModel.removeMcpServer(name) },
                             onRefreshMcpTools = { viewModel.refreshMcpTools() }
+                        )
+                        WorkspaceTab.EXTENSIONS -> PluginSectionsPane(
+                            sections = pluginState.uiSections,
+                            onSendPrompt = { viewModel.sendPrompt(it) },
+                            onRunUiAction = { viewModel.runPluginUiAction(it) },
+                            onRunWorkflow = { dispatchPluginWorkflow(it) }
                         )
                     }
                 }
@@ -807,11 +864,88 @@ private fun OpenCodeDesktopSidebar(
 }
 
 @Composable
+private fun PluginSectionsPane(
+    sections: List<PluginUiSection>,
+    onSendPrompt: (String) -> Unit,
+    onRunUiAction: (String) -> Unit,
+    onRunWorkflow: (String) -> Unit
+) {
+    val palette = LocalOpenCodePalette.current
+    if (sections.isEmpty()) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Icon(Icons.Default.Extension, contentDescription = null, tint = TextMuted, modifier = Modifier.size(32.dp))
+                Spacer(Modifier.height(10.dp))
+                Text("No hay secciones de plugin cargadas", color = TextSecondary)
+                Text("Los plugins pueden aportar pantallas declarativas en ui.sections.", color = TextMuted, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        return
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        items(sections, key = { "${it.pluginName}:${it.id}" }) { section ->
+            Surface(
+                color = palette.surface,
+                border = BorderStroke(1.dp, palette.border),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        val sectionIcon = when (section.icon.lowercase()) {
+                            "code" -> Icons.Default.Code
+                            "search" -> Icons.Default.Search
+                            "terminal" -> Icons.Default.Terminal
+                            "database" -> Icons.Default.Dns
+                            else -> Icons.Default.Extension
+                        }
+                        Icon(sectionIcon, contentDescription = null, tint = palette.primaryAccent, modifier = Modifier.size(24.dp))
+                        Column {
+                            Text(section.title, color = TextPrimary, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                            Text("${section.pluginName} · ${section.description}", color = TextSecondary, style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                    section.elements.forEach { element ->
+                        when (element.type) {
+                            "heading" -> Text(element.text, color = TextPrimary, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            "text" -> Text(element.text, color = TextSecondary, style = MaterialTheme.typography.bodyMedium)
+                            "divider" -> HorizontalDivider(color = palette.border)
+                            "prompt" -> OutlinedButton(onClick = { onSendPrompt(element.text) }, modifier = Modifier.fillMaxWidth()) {
+                                Text(element.label.ifBlank { "Enviar prompt" }, maxLines = 2)
+                            }
+                            "action" -> OutlinedButton(
+                                onClick = { element.targetId?.let(onRunUiAction) },
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text(element.label.ifBlank { "Ejecutar acción" }, maxLines = 2) }
+                            "workflow" -> OutlinedButton(
+                                onClick = { element.targetId?.let(onRunWorkflow) },
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text(element.label.ifBlank { "Iniciar flujo" }, maxLines = 2) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun OpenCodeTopHeader(
     showMenuButton: Boolean,
     sessionTitle: String,
     branchName: String?,
     mode: AgentMode,
+    modeId: String,
+    modeLabel: String,
+    modeOptions: List<AgentModeDefinition>,
     activePrimaryAgentName: String?,
     modelLabel: String,
     contextWindow: String,
@@ -823,7 +957,7 @@ private fun OpenCodeTopHeader(
     showDesktopTabs: Boolean,
     onMenuClick: () -> Unit,
     onOpenPaletteClick: () -> Unit,
-    onToggleMode: () -> Unit,
+    onSelectMode: (String) -> Unit,
     onModelChipClick: () -> Unit,
     onUndoClick: () -> Unit,
     onRedoClick: () -> Unit,
@@ -832,6 +966,7 @@ private fun OpenCodeTopHeader(
     onSelectTab: (WorkspaceTab) -> Unit
 ) {
     val palette = LocalOpenCodePalette.current
+    var modeMenuExpanded by rememberSaveable { mutableStateOf(false) }
     Surface(
         color = palette.sidebar,
         border = BorderStroke(1.dp, palette.border),
@@ -960,28 +1095,55 @@ private fun OpenCodeTopHeader(
                     )
                 }
 
-                // BUILD / PLAN / Custom Primary Agent toggle chip (48dp touch target safe)
-                Surface(
-                    color = if (mode == AgentMode.BUILD) palette.primaryContainer else palette.secondaryContainer,
-                    border = BorderStroke(
-                        1.dp,
-                        if (mode == AgentMode.BUILD) palette.primaryAccent else palette.secondaryAccent
-                    ),
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .clickable { onToggleMode() }
-                        .testTag("mode_toggle_button")
-                ) {
-                    Text(
-                        text = activePrimaryAgentName?.uppercase() ?: mode.name,
-                        fontFamily = JetBrainsMonoFamily,
-                        fontWeight = FontWeight.Bold,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (mode == AgentMode.BUILD) palette.primaryAccent else palette.secondaryAccent,
-                        maxLines = 1,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp)
-                    )
+                // Registry-driven mode selector: native and plugin-contributed definitions share one UI.
+                Box {
+                    Surface(
+                        color = if (mode == AgentMode.BUILD) palette.primaryContainer else palette.secondaryContainer,
+                        border = BorderStroke(
+                            1.dp,
+                            if (mode == AgentMode.BUILD) palette.primaryAccent else palette.secondaryAccent
+                        ),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clickable { modeMenuExpanded = true }
+                            .testTag("mode_toggle_button")
+                    ) {
+                        Text(
+                            text = activePrimaryAgentName?.uppercase() ?: modeLabel,
+                            fontFamily = JetBrainsMonoFamily,
+                            fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (mode == AgentMode.BUILD) palette.primaryAccent else palette.secondaryAccent,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp)
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = modeMenuExpanded,
+                        onDismissRequest = { modeMenuExpanded = false }
+                    ) {
+                        modeOptions.forEach { option ->
+                            DropdownMenuItem(
+                                text = {
+                                    Column {
+                                        Text(option.label, fontWeight = if (option.id.equals(modeId, true)) FontWeight.Bold else FontWeight.SemiBold)
+                                        if (option.description.isNotBlank()) {
+                                            Text(option.description, style = MaterialTheme.typography.labelSmall, maxLines = 2)
+                                        }
+                                        if (!option.pluginName.isNullOrBlank()) {
+                                            Text("Plugin: ${option.pluginName}", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
+                                },
+                                onClick = {
+                                    modeMenuExpanded = false
+                                    onSelectMode(option.id)
+                                },
+                                modifier = Modifier.testTag("mode_option_${option.id}")
+                            )
+                        }
+                    }
                 }
 
                 if (showDesktopTabs) {
@@ -1109,7 +1271,8 @@ private fun OpenCodeTopHeader(
                         WorkspaceTab.DIFFS to "Diffs & Archivos",
                         WorkspaceTab.TERMINAL to "Terminal Debian",
                         WorkspaceTab.DEBIAN to "Entorno PRoot",
-                        WorkspaceTab.PROVIDERS to "Modelos, Plugins & Temas"
+                        WorkspaceTab.PROVIDERS to "Modelos, Plugins & Temas",
+                        WorkspaceTab.EXTENSIONS to "Extensiones"
                     )
                     tabs.forEach { (tab, title) ->
                         val active = selectedTab == tab
@@ -1146,13 +1309,23 @@ private fun OpenCodeCommandPaletteDialog(
     query: String,
     onQueryChange: (String) -> Unit,
     projectConfig: com.example.agent.OpencodeProjectConfigData,
+    agentOptions: List<CustomAgentSpec>,
+    modeOptions: List<AgentModeDefinition>,
+    pluginUiActions: List<PluginUiAction>,
+    pluginWorkflows: List<PluginWorkflow>,
+    pluginPrompts: List<PluginPrompt>,
     onDismiss: () -> Unit,
     onExecuteSlash: (String) -> Unit,
     onSelectPrimaryAgent: (String?) -> Unit,
+    onSelectMode: (String) -> Unit,
+    onRunPluginUiAction: (String) -> Unit,
+    onRunPluginWorkflow: (String) -> Unit,
+    onUsePluginPrompt: (String) -> Unit,
+    onOpenPluginSections: () -> Unit,
     onSelectTheme: (String) -> Unit
 ) {
     val palette = LocalOpenCodePalette.current
-    val items = remember(projectConfig) {
+    val items = remember(projectConfig, agentOptions, modeOptions, pluginUiActions, pluginWorkflows, pluginPrompts) {
         buildList {
             add(PaletteActionItem("/new", "Crear nueva sesión de chat") { onExecuteSlash("/new") })
             add(PaletteActionItem("/status", "Ver proveedor, modelo, contexto, MCP y Debian") { onExecuteSlash("/status") })
@@ -1174,11 +1347,22 @@ private fun OpenCodeCommandPaletteDialog(
             add(PaletteActionItem("/models", "Seleccionar proveedor y modelo IA") { onExecuteSlash("/models") })
             add(PaletteActionItem("/mcp", "Gestionar y descubrir servidores MCP") { onExecuteSlash("/mcp") })
             add(PaletteActionItem("/plugins", "Recargar plugins OpenCode") { onExecuteSlash("/plugins") })
+            add(PaletteActionItem("Extensiones de plugins", "Abrir secciones de UI aportadas por plugins") { onOpenPluginSections() })
             add(PaletteActionItem("/debian", "Configurar entorno Debian PRoot") { onExecuteSlash("/debian") })
             add(PaletteActionItem("/clear", "Limpiar mensajes de la sesión") { onExecuteSlash("/clear") })
-            add(PaletteActionItem("Agente: BUILD", "Modo edición completa estándar") { onExecuteSlash("/agent build") })
-            add(PaletteActionItem("Agente: PLAN", "Modo análisis solo lectura") { onExecuteSlash("/agent plan") })
-            projectConfig.customAgents.filter { it.mode != "subagent" }.forEach { ag ->
+            modeOptions.forEach { mode ->
+                add(PaletteActionItem("Modo: ${mode.label}", mode.description) { onSelectMode(mode.id) })
+            }
+            pluginUiActions.forEach { action ->
+                add(PaletteActionItem("Plugin: ${action.label}", action.description) { onRunPluginUiAction(action.id) })
+            }
+            pluginWorkflows.forEach { workflow ->
+                add(PaletteActionItem("Flujo: ${workflow.label}", "${workflow.pluginName} · ${workflow.description}") { onRunPluginWorkflow(workflow.id) })
+            }
+            pluginPrompts.forEach { prompt ->
+                add(PaletteActionItem("Prompt: ${prompt.label}", "${prompt.pluginName} · ${prompt.description}") { onUsePluginPrompt(prompt.content) })
+            }
+            agentOptions.filter { it.mode != "subagent" }.forEach { ag ->
                 add(PaletteActionItem("Agente: ${ag.name}", ag.description) { onSelectPrimaryAgent(ag.name) })
             }
             projectConfig.customCommands.forEach { cmd ->
