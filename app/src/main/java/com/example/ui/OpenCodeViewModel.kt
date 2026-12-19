@@ -1878,6 +1878,9 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                 appendLine("Skills disponibles (cárgalos con la herramienta `skill` cuando apliquen): " +
                     projectConfig.skills.joinToString(", ") { "${it.name} (${it.description})" })
             }
+            appendLine("""
+                |Plugins OpenCode v2: para tareas de plugins, inspecciona primero `opencode.json` y `.opencode/plugins/`; las dependencias npm se declaran en `plugin` y deben estar instaladas en el proyecto Debian. Los módulos JS/TS exportan una factory async que recibe `project`, `client`, `directory`, `worktree` y un helper shell etiquetado. En esta app se soportan `tool.execute.before`, `tool.execute.after`, `chat.message`, `experimental.chat.system.transform`, `event` y herramientas personalizadas bajo `tool: { nombre: { description, args, execute } }`. Los hooks before pueden cambiar `output.args` o lanzar error para bloquear; los after/chat/system pueden transformar su objeto `output`. Para recargar usa `/plugins` o el botón Recargar. Esta capa es compatible con ese subconjunto, no con toda la API upstream: no asumas que hooks/APIs no listados (por ejemplo `permission.ask`) están conectados. Sigue `docs/PLUGINS.md` y no instales ni ejecutes plugins de terceros sin revisar su código y efectos.
+            |""".trimMargin())
             if (!projectConfig.agentsInstructions.isNullOrBlank()) {
                 appendLine("\n--- Instrucciones del proyecto (AGENTS.md) ---")
                 appendLine(projectConfig.agentsInstructions)
