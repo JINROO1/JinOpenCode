@@ -1045,6 +1045,27 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun retryLastPrompt() {
+        if (_isGenerating.value) return
+        viewModelScope.launch {
+            if (_isGenerating.value || activeGenerationJob?.isActive == true) return@launch
+            val sessionId = _activeSessionId.value ?: return@launch
+            val lastUserMessage = dao.getMessagesOnce(sessionId)
+                .lastOrNull { it.role == MessageRole.USER.name }
+            if (lastUserMessage == null) {
+                _statusToast.value = "No hay una solicitud anterior para reintentar"
+                return@launch
+            }
+            if (_attachedImagesBase64.value.isNotEmpty()) {
+                _statusToast.value = "Quita o envía primero los adjuntos preparados para no sustituirlos al reintentar"
+                return@launch
+            }
+            _attachedImagesBase64.value = ToolCallSerialization.decodeAttachments(lastUserMessage.attachmentsJson)
+            val prompt = lastUserMessage.content.takeUnless { it == "(Imagen adjunta)" }.orEmpty()
+            sendPrompt(prompt)
+        }
+    }
+
     fun stopGeneration() {
         activeGenerationJob?.cancel()
         activeGenerationJob = null
