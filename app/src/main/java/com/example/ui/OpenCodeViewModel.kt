@@ -1949,7 +1949,8 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
         fun estimateStoredMessageTokens(message: MessageEntity): Int {
             val contentTokens = (message.content.length / 4) + 24
             val toolOutputTokens = if (message.role == MessageRole.ASSISTANT.name && message.toolCallsJson.isNotBlank()) {
-                ToolCallSerialization.decode(message.toolCallsJson).sumOf { (it.output.length / 4) + 16 }
+                ToolCallSerialization.decode(message.toolCallsJson)
+                    .sumOf { ToolCallSerialization.estimateOutputContextTokens(it.output) }
             } else 0
             return contentTokens + toolOutputTokens
         }
@@ -2195,11 +2196,7 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                         )
                     }
                     val formattedToolMessages = toolRecords.map { rec ->
-                        val safeOutput = if (rec.output.length > 3000) {
-                            rec.output.take(2800) + "\n... [salida truncada en historial previo]"
-                        } else {
-                            rec.output.ifBlank { "(sin salida)" }
-                        }
+                        val safeOutput = ToolCallSerialization.outputForContext(rec.output)
                         ChatTurnMessage(
                             role = "tool",
                             content = safeOutput,
