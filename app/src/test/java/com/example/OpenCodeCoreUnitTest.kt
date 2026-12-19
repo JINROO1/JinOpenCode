@@ -1035,6 +1035,17 @@ class OpenCodeCoreUnitTest {
     }
 
     @Test
+    fun testToolOutputContextEstimateMatchesHistoryTruncation() {
+        val largeOutput = "x".repeat(100_000)
+        val historyOutput = ToolCallSerialization.outputForContext(largeOutput)
+
+        assertEquals(2_800 + "\n... [salida truncada en historial previo]".length, historyOutput.length)
+        assertEquals((historyOutput.length / 4) + 16, ToolCallSerialization.estimateOutputContextTokens(largeOutput))
+        assertTrue(ToolCallSerialization.estimateOutputContextTokens(largeOutput) < (largeOutput.length / 4) + 16)
+        assertEquals("(sin salida)", ToolCallSerialization.outputForContext(""))
+    }
+
+    @Test
     fun testMultiTurnToolCallsSerializationAndDecoding() {
         val toolRecs = listOf(
             com.example.agent.ToolCallUiRecord(
@@ -1262,4 +1273,3 @@ class OpenCodeCoreUnitTest {
         assertEquals("Hola Mundo", extractedFile.readText())
     }
 }
-

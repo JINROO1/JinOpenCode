@@ -19,6 +19,14 @@ data class AgentTodoItem(
 )
 
 object ToolCallSerialization {
+    fun outputForContext(output: String): String = if (output.length > 3_000) {
+        output.take(2_800) + "\n... [salida truncada en historial previo]"
+    } else {
+        output.ifBlank { "(sin salida)" }
+    }
+
+    fun estimateOutputContextTokens(output: String): Int = (outputForContext(output).length / 4) + 16
+
     fun encode(records: List<ToolCallUiRecord>): String {
         val arr = JSONArray()
         records.forEach { rec ->
