@@ -130,7 +130,7 @@ class SubagentExecutor(
                 modelApiBaseUrl = effectiveResolved.apiBaseUrl
             ).collect { event ->
                 when (event) {
-                    is AiStreamEvent.TextDelta -> Unit
+                    is AiStreamEvent.TextDelta, is AiStreamEvent.ReasoningSummaryDelta -> Unit
                     is AiStreamEvent.Completed -> completed = event
                     is AiStreamEvent.Error -> errorMsg = event.message
                 }

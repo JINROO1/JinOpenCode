@@ -52,6 +52,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -105,6 +106,7 @@ import com.example.agent.PluginWorkflow
 import com.example.agent.PluginPrompt
 import com.example.agent.PluginUiSection
 import com.example.ai.ProviderCatalog
+import com.example.ai.ModelReasoningEffort
 import com.example.data.AgentMode
 import com.example.data.SessionEntity
 import com.example.egress.EgressMode
@@ -155,6 +157,7 @@ fun OpenCodeWorkspaceShell(
     val attachedImages by viewModel.attachedImagesBase64.collectAsStateWithLifecycle()
     val isGenerating by viewModel.isGenerating.collectAsStateWithLifecycle()
     val streamingText by viewModel.streamingText.collectAsStateWithLifecycle()
+    val streamingReasoningSummary by viewModel.streamingReasoningSummary.collectAsStateWithLifecycle()
     val activeToolBanner by viewModel.activeToolBanner.collectAsStateWithLifecycle()
     val pendingPermission by viewModel.pendingPermission.collectAsStateWithLifecycle()
     val pendingQuestion by viewModel.pendingQuestion.collectAsStateWithLifecycle()
@@ -411,6 +414,9 @@ fun OpenCodeWorkspaceShell(
                         modeOptions = modeOptions,
                         activePrimaryAgentName = activePrimaryAgentName,
                         modelLabel = activeModel.displayName,
+                        showReasoningEffort = activeModel.supportsReasoningEffort,
+                        reasoningEffort = providerSettings.reasoningEffortFor(activeModel.providerId, activeModel.id),
+                        onSelectReasoningEffort = { viewModel.setModelReasoningEffort(activeModel.providerId, activeModel.id, it) },
                         contextWindow = activeModel.contextWindow,
                         contextTokens = activeModel.contextTokens,
                         isFreeModel = activeModel.isFree,
@@ -496,6 +502,7 @@ fun OpenCodeWorkspaceShell(
                             activeModelLabel = activeModel.displayName,
                             isGenerating = isGenerating,
                             streamingText = streamingText,
+                            streamingReasoningSummary = streamingReasoningSummary,
                             activeToolBanner = activeToolBanner,
                             pendingPermission = pendingPermission,
                             pendingQuestion = pendingQuestion,
@@ -948,6 +955,9 @@ private fun OpenCodeTopHeader(
     modeOptions: List<AgentModeDefinition>,
     activePrimaryAgentName: String?,
     modelLabel: String,
+    showReasoningEffort: Boolean,
+    reasoningEffort: String,
+    onSelectReasoningEffort: (String) -> Unit,
     contextWindow: String,
     contextTokens: Int,
     isFreeModel: Boolean,
@@ -967,6 +977,7 @@ private fun OpenCodeTopHeader(
 ) {
     val palette = LocalOpenCodePalette.current
     var modeMenuExpanded by rememberSaveable { mutableStateOf(false) }
+    var effortMenuExpanded by rememberSaveable { mutableStateOf(false) }
     Surface(
         color = palette.sidebar,
         border = BorderStroke(1.dp, palette.border),
@@ -1142,6 +1153,41 @@ private fun OpenCodeTopHeader(
                                 },
                                 modifier = Modifier.testTag("mode_option_${option.id}")
                             )
+                        }
+                    }
+                }
+
+                if (showReasoningEffort) {
+                    Box {
+                        TextButton(
+                            onClick = { effortMenuExpanded = true },
+                            modifier = Modifier.testTag("reasoning_effort_button")
+                        ) {
+                            Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(3.dp))
+                            Text(reasoningEffort.uppercase(), style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                        }
+                        DropdownMenu(
+                            expanded = effortMenuExpanded,
+                            onDismissRequest = { effortMenuExpanded = false }
+                        ) {
+                            ModelReasoningEffort.options.forEach { effort ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Column {
+                                            Text(effort.replaceFirstChar { it.uppercase() }, fontWeight = if (effort == reasoningEffort) FontWeight.Bold else FontWeight.Normal)
+                                            if (effort == ModelReasoningEffort.AUTO) {
+                                                Text("Deja que el proveedor elija", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                                            }
+                                        }
+                                    },
+                                    onClick = {
+                                        effortMenuExpanded = false
+                                        onSelectReasoningEffort(effort)
+                                    },
+                                    modifier = Modifier.testTag("reasoning_effort_$effort")
+                                )
+                            }
                         }
                     }
                 }

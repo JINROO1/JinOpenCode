@@ -1,5 +1,6 @@
 package com.example.data
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
@@ -52,6 +53,7 @@ data class MessageEntity(
     val content: String,
     val toolCallsJson: String = "[]",
     val attachmentsJson: String = "[]",
+    @ColumnInfo(defaultValue = "''") val reasoningSummary: String = "",
     val isNotice: Boolean = false,
     val createdAt: Long = System.currentTimeMillis()
 )

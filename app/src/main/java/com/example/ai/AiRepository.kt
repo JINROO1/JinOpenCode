@@ -25,11 +25,14 @@ data class ToolCallRequest(
 
 sealed interface AiStreamEvent {
     data class TextDelta(val delta: String) : AiStreamEvent
+    /** Provider-authored reasoning summary only; raw/private reasoning traces are never surfaced. */
+    data class ReasoningSummaryDelta(val delta: String) : AiStreamEvent
     data class Completed(
         val fullText: String,
         val toolCalls: List<ToolCallRequest>,
         val estimatedTokens: Int = 0,
-        val isPlaceholderNotice: Boolean = false
+        val isPlaceholderNotice: Boolean = false,
+        val reasoningSummary: String = ""
     ) : AiStreamEvent
 
     data class Error(val message: String) : AiStreamEvent
@@ -52,7 +55,9 @@ interface AiRepository {
         customSubagents: List<CustomAgentSpec> = emptyList(),
         sessionId: String? = null,
         usesResponsesApi: Boolean = false,
-        modelApiBaseUrl: String? = null
+        modelApiBaseUrl: String? = null,
+        reasoningEffort: String = ModelReasoningEffort.AUTO,
+        allowTools: Boolean = true
     ): Flow<AiStreamEvent>
 }
 
@@ -63,8 +68,10 @@ object OpenCodeToolSchemas {
         pluginTools: List<PluginDiscoveredTool> = emptyList(),
         allowSubagents: Boolean = true,
         disabledTools: Set<String> = emptySet(),
-        customSubagents: List<CustomAgentSpec> = emptyList()
+        customSubagents: List<CustomAgentSpec> = emptyList(),
+        allowTools: Boolean = true
     ): JSONArray {
+        if (!allowTools) return JSONArray()
         val rawTools = mutableListOf<Pair<String, JSONObject>>()
         fun addTool(name: String, def: JSONObject) {
             if (name !in disabledTools) {
@@ -584,7 +591,9 @@ class CompositeAiRepository(
         customSubagents: List<CustomAgentSpec>,
         sessionId: String?,
         usesResponsesApi: Boolean,
-        modelApiBaseUrl: String?
+        modelApiBaseUrl: String?,
+        reasoningEffort: String,
+        allowTools: Boolean
     ): Flow<AiStreamEvent> {
         if (provider.id == "bansos" || provider.id == "opencode-free" || provider.protocol == ProviderProtocol.BANSOS || provider.protocol == ProviderProtocol.OPENCODE_FREE) {
             return bansosClient.streamChat(
@@ -598,7 +607,8 @@ class CompositeAiRepository(
                 disabledTools = disabledTools,
                 contextTokens = contextTokens,
                 customSubagents = customSubagents,
-                sessionId = sessionId
+                sessionId = sessionId,
+                allowTools = allowTools
             )
         }
         return when (provider.protocol) {
@@ -618,7 +628,9 @@ class CompositeAiRepository(
                 customSubagents = customSubagents,
                 sessionId = sessionId,
                 usesResponsesApi = usesResponsesApi,
-                modelApiBaseUrl = modelApiBaseUrl
+                modelApiBaseUrl = modelApiBaseUrl,
+                reasoningEffort = reasoningEffort,
+                allowTools = allowTools
             )
             ProviderProtocol.ANTHROPIC -> anthropicClient.streamChat(
                 provider = provider,
@@ -632,7 +644,8 @@ class CompositeAiRepository(
                 allowSubagents = allowSubagents,
                 disabledTools = disabledTools,
                 maxOutputTokens = maxOutputTokens,
-                customSubagents = customSubagents
+                customSubagents = customSubagents,
+                allowTools = allowTools
             )
             ProviderProtocol.FIREBASE_PLACEHOLDER -> firebasePlaceholderClient.streamPlaceholder(
                 modelId = modelId,

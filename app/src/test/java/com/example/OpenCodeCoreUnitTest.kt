@@ -19,6 +19,9 @@ import com.example.ai.McpClientManager
 import com.example.ai.McpDiscoveredTool
 import com.example.ai.McpServerConfig
 import com.example.ai.McpTransport
+import com.example.ai.ModelReasoningEffort
+import com.example.ai.OpenAiCompatibleClient
+import com.example.ai.ChatTurnMessage
 import com.example.ai.OpenCodeToolSchemas
 import com.example.ai.ProviderCatalog
 import com.example.ai.ProviderProtocol
@@ -43,6 +46,7 @@ import com.example.proot.ProotProcessManager
 import com.example.ui.theme.OpenCodeThemePreset
 import com.example.ui.theme.paletteForPreset
 import kotlinx.coroutines.test.runTest
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -194,6 +198,41 @@ class OpenCodeCoreUnitTest {
         val restored = buf.snapshotLines()
         assertEquals(1, restored.size)
         assertTrue(restored.first().plainText.contains("paso 2"))
+    }
+
+    @Test
+    fun reasoningEffortIsNormalizedAndSentUsingProtocolSpecificFields() {
+        assertEquals(ModelReasoningEffort.AUTO, ModelReasoningEffort.normalize("unsupported"))
+        assertEquals(ModelReasoningEffort.HIGH, ModelReasoningEffort.normalize(" HIGH "))
+        assertTrue(ProviderCatalog.findModel("openai", "gpt-5").supportsReasoningEffort)
+        assertFalse(ProviderCatalog.findModel("openai", "gpt-4.1").supportsReasoningEffort)
+
+        val client = OpenAiCompatibleClient()
+        val provider = ProviderCatalog.findProvider("openai")
+        val chatPayload = client.buildChatCompletionsPayload(
+            provider = provider,
+            modelId = "gpt-5",
+            messages = listOf(ChatTurnMessage(role = "user", content = "hello")),
+            openAiTools = JSONArray(),
+            contextTokens = 128_000,
+            reasoningEffort = ModelReasoningEffort.HIGH
+        )
+        assertEquals("high", chatPayload.optString("reasoning_effort"))
+
+        val responsesPayload = client.buildResponsesPayload(
+            modelId = "gpt-5",
+            messages = listOf(ChatTurnMessage(role = "user", content = "hello")),
+            openAiTools = JSONArray(),
+            reasoningEffort = ModelReasoningEffort.MEDIUM
+        )
+        assertEquals("medium", responsesPayload.getJSONObject("reasoning").optString("effort"))
+        assertEquals("auto", responsesPayload.getJSONObject("reasoning").optString("summary"))
+        val providerSummary = client.parseReasoningSummary(
+            JSONArray()
+                .put(JSONObject().put("type", "summary_text").put("text", "Resumen conciso para mostrar"))
+                .put(JSONObject().put("type", "reasoning_text").put("text", "No mostrar la traza privada"))
+        )
+        assertEquals("Resumen conciso para mostrar", providerSummary)
     }
 
     @Test
@@ -840,6 +879,48 @@ class OpenCodeCoreUnitTest {
         assertEquals("read", wire.wireToCallerMap["read_pi"])
         assertTrue(wire.validCallerToolNames.contains("read"))
         assertTrue(wire.validCallerToolNames.contains("custom_tool"))
+
+        // El modo de finalización debe suprimir también las herramientas exactas de OpenCode.
+        val noTools = client.prepareOpencodeWire(msgs, callerTools, "test_conv", allowTools = false)
+        assertEquals(0, noTools.wireTools.length())
+        assertTrue(noTools.wireToCallerMap.isEmpty())
+        assertTrue(noTools.validCallerToolNames.isEmpty())
+
+        val generatedSchemas = com.example.ai.OpenCodeToolSchemas.openAiToolsJson(
+            mode = AgentMode.BUILD,
+            allowTools = false
+        )
+        assertEquals(0, generatedSchemas.length())
+
+        val openAiProvider = com.example.ai.OpenCodeProvider(
+            id = "test",
+            name = "Test",
+            subtitle = "Test provider",
+            defaultBaseUrl = "https://example.invalid/v1",
+            protocol = ProviderProtocol.OPENAI_COMPATIBLE,
+            requiresApiKey = false,
+            hasFreeModels = false,
+            models = emptyList()
+        )
+        val openAiClient = com.example.ai.OpenAiCompatibleClient()
+        val emptyToolPayload = openAiClient.buildChatCompletionsPayload(
+            provider = openAiProvider,
+            modelId = "test-model",
+            messages = msgs,
+            openAiTools = generatedSchemas,
+            contextTokens = 32_000,
+            reasoningEffort = ModelReasoningEffort.AUTO
+        )
+        assertFalse(emptyToolPayload.has("tools"))
+        assertFalse(emptyToolPayload.has("tool_choice"))
+        val responsesPayload = openAiClient.buildResponsesPayload(
+            modelId = "test-model",
+            messages = msgs,
+            openAiTools = generatedSchemas,
+            reasoningEffort = ModelReasoningEffort.AUTO
+        )
+        assertFalse(responsesPayload.has("tools"))
+        assertFalse(responsesPayload.has("tool_choice"))
     }
 
     @Test

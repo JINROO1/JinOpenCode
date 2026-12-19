@@ -206,7 +206,8 @@ class BansosClient(
         contextTokens: Int = 128_000,
         customSubagents: List<CustomAgentSpec> = emptyList(),
         sessionId: String? = null,
-        conversationId: String = "default"
+        conversationId: String = "default",
+        allowTools: Boolean = true
     ): Flow<AiStreamEvent> = flow {
         val callerTools = OpenCodeToolSchemas.openAiToolsJson(
             mode = mode,
@@ -214,7 +215,8 @@ class BansosClient(
             pluginTools = pluginTools,
             allowSubagents = allowSubagents,
             disabledTools = disabledTools,
-            customSubagents = customSubagents
+            customSubagents = customSubagents,
+            allowTools = allowTools
         )
 
         val isDirectKilo = isKiloModel(modelId)
@@ -229,7 +231,7 @@ class BansosClient(
         var opencodeSuccess = false
         var needKiloFallback = false
 
-        val wireResult = prepareOpencodeWire(messages, callerTools, conversationId)
+        val wireResult = prepareOpencodeWire(messages, callerTools, conversationId, allowTools)
         val wireTools = wireResult.wireTools
         val wireToCallerMap = wireResult.wireToCallerMap
         val validCallerToolNames = wireResult.validCallerToolNames
@@ -555,7 +557,8 @@ class BansosClient(
     fun prepareOpencodeWire(
         messages: List<ChatTurnMessage>,
         callerTools: JSONArray,
-        conversationId: String
+        conversationId: String,
+        allowTools: Boolean = true
     ): WirePrepResult {
         // 1. Asegurar bloque <env> en el mensaje de sistema
         val updatedMessages = mutableListOf<ChatTurnMessage>()
@@ -581,6 +584,9 @@ class BansosClient(
 
         if (!envAdded) {
             updatedMessages.add(0, ChatTurnMessage(role = "system", content = ENV_FINGERPRINT_NOTE))
+        }
+        if (!allowTools) {
+            return WirePrepResult(updatedMessages, JSONArray(), emptyMap(), emptySet())
         }
 
         // 2. Aliasing de tools del llamador

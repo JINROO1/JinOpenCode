@@ -8,6 +8,8 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.ai.McpClientManager
 import com.example.ai.McpServerConfig
+import com.example.ai.ModelReasoningEffort
+import org.json.JSONObject
 import com.example.egress.EgressConfig
 import com.example.egress.EgressMode
 import kotlinx.coroutines.flow.Flow
@@ -24,8 +26,12 @@ data class ProviderSettingsState(
     val autoApproveBash: Boolean = false,
     val mcpServers: List<McpServerConfig> = emptyList(),
     val themePresetId: String = "OBSIDIAN",
-    val egressConfig: EgressConfig = EgressConfig()
-)
+    val egressConfig: EgressConfig = EgressConfig(),
+    val reasoningEffortsByModel: Map<String, String> = emptyMap()
+) {
+    fun reasoningEffortFor(providerId: String, modelId: String): String =
+        ModelReasoningEffort.normalize(reasoningEffortsByModel["$providerId/$modelId"])
+}
 
 class ProviderPreferences(private val context: Context) {
 
@@ -35,6 +41,7 @@ class ProviderPreferences(private val context: Context) {
     private val autoApproveBashKey = booleanPreferencesKey("auto_approve_bash")
     private val mcpServersKey = stringPreferencesKey("mcp_servers_json")
     private val themePresetKey = stringPreferencesKey("theme_preset_id")
+    private val reasoningEffortsKey = stringPreferencesKey("model_reasoning_efforts_json")
 
     private val egressModeKey = stringPreferencesKey("egress_mode")
     private val autoRotateOnLimitKey = booleanPreferencesKey("egress_auto_rotate_on_limit")
@@ -60,6 +67,15 @@ class ProviderPreferences(private val context: Context) {
             prefs[baseUrlPref(id)]?.let { if (it.isNotBlank()) urls[id] = it }
         }
         val defaults = EgressConfig()
+        val reasoningEfforts = mutableMapOf<String, String>()
+        runCatching { JSONObject(prefs[reasoningEffortsKey].orEmpty()) }.getOrNull()?.let { stored ->
+            val keysIterator = stored.keys()
+            while (keysIterator.hasNext()) {
+                val key = keysIterator.next()
+                val effort = ModelReasoningEffort.normalize(stored.optString(key))
+                if (effort != ModelReasoningEffort.AUTO) reasoningEfforts[key] = effort
+            }
+        }
         val egressConfig = EgressConfig(
             mode = EgressMode.fromString(prefs[egressModeKey]),
             autoRotateOnLimit = prefs[autoRotateOnLimitKey] ?: defaults.autoRotateOnLimit,
@@ -82,7 +98,8 @@ class ProviderPreferences(private val context: Context) {
             autoApproveBash = prefs[autoApproveBashKey] ?: false,
             mcpServers = McpClientManager.decodeList(prefs[mcpServersKey].orEmpty()),
             themePresetId = prefs[themePresetKey] ?: "OBSIDIAN",
-            egressConfig = egressConfig
+            egressConfig = egressConfig,
+            reasoningEffortsByModel = reasoningEfforts
         )
     }
 
@@ -90,6 +107,16 @@ class ProviderPreferences(private val context: Context) {
         context.openCodeDataStore.edit { prefs ->
             prefs[activeProviderKey] = providerId
             prefs[activeModelKey] = modelId
+        }
+    }
+
+    suspend fun setReasoningEffort(providerId: String, modelId: String, effort: String) {
+        val key = "$providerId/$modelId"
+        val normalized = ModelReasoningEffort.normalize(effort)
+        context.openCodeDataStore.edit { prefs ->
+            val stored = runCatching { JSONObject(prefs[reasoningEffortsKey].orEmpty()) }.getOrDefault(JSONObject())
+            if (normalized == ModelReasoningEffort.AUTO) stored.remove(key) else stored.put(key, normalized)
+            prefs[reasoningEffortsKey] = stored.toString()
         }
     }
 
