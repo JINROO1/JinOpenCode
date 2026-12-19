@@ -690,6 +690,49 @@ private fun PluginsManagerCard(
                 }
             }
 
+            if (pluginState.modes.isNotEmpty()) {
+                Text(
+                    text = "Modos añadidos al selector: ${pluginState.modes.joinToString { it.label }}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = OpenCodePlanBlue
+                )
+            }
+            if (pluginState.agents.isNotEmpty()) {
+                Text(
+                    text = "Agentes aportados por plugins: ${pluginState.agents.joinToString { it.name }}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = OpenCodePlanBlue
+                )
+            }
+            if (pluginState.uiSections.isNotEmpty()) {
+                Text(
+                    text = "Secciones nuevas en Extensiones: ${pluginState.uiSections.joinToString { it.title }}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = OpenCodePlanBlue
+                )
+            }
+            if (pluginState.uiActions.isNotEmpty()) {
+                Text(
+                    text = "Acciones UI en la paleta: ${pluginState.uiActions.joinToString { it.label }}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = OpenCodePlanBlue
+                )
+            }
+            if (pluginState.workflows.isNotEmpty()) {
+                Text(
+                    text = "Flujos en la paleta: ${pluginState.workflows.joinToString { it.label }}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = OpenCodePlanBlue
+                )
+            }
+            if (pluginState.prompts.isNotEmpty()) {
+                Text(
+                    text = "Prompts reutilizables: ${pluginState.prompts.joinToString { it.label }}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = OpenCodePlanBlue
+                )
+            }
+
             Row(
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)

@@ -37,7 +37,8 @@ data class McpDiscoveredTool(
     val originalName: String,
     val qualifiedName: String,
     val description: String,
-    val inputSchema: JSONObject
+    val inputSchema: JSONObject,
+    val readOnly: Boolean = false
 )
 
 class McpClientManager(
@@ -81,7 +82,8 @@ class McpClientManager(
                                     ?: JSONObject().apply {
                                         put("type", "object")
                                         put("properties", JSONObject())
-                                    }
+                                    },
+                                readOnly = toolObj.optJSONObject("annotations")?.optBoolean("readOnlyHint", false) == true
                             )
                         )
                         count++

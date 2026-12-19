@@ -77,11 +77,11 @@ La factory recibe `project` (`worktree`, `name`), `directory`, `worktree`, `clie
 - `event({ event })`: recibe el evento emitido y sus propiedades; es observacional.
 - `tool`: cada tool debe definir `description`, `args` y `execute(args, context)`. El contexto de ejecución contiene `sessionID`, `directory` y `worktree`. El resultado puede ser una cadena o un valor serializable a JSON.
 
-Para `args`, usa JSON Schema (`{ type: "object", properties: {...}, required: [...] }`) o descriptores simples (`{ field: { type: "string", description: "...", isOptional: true } }`). No dependas de Zod ni de transformaciones complejas de tipos sin probarlas con el runtime instalado.
+Para `args`, usa JSON Schema (`{ type: "object", properties: {...}, required: [...] }`) o descriptores simples (`{ field: { type: "string", description: "...", isOptional: true } }`). Marca una tool como `readOnly: true` (o `permission: "read"`) solo si no ejecuta mutaciones ni efectos; PLAN solo incluye tools de plugin con esa marca. No dependas de Zod ni de transformaciones complejas de tipos sin probarlas con el runtime instalado.
 
 ## 3. Plugins JSON declarativos
 
-Para una regla sencilla o una tool de shell sin Node, crea `.opencode/plugins/safety.plugin.json` (también se aceptan archivos `.json` en esa carpeta):
+Para reglas sencillas, prompts estáticos, perfiles de agente, modos, workflows de prompt, secciones UI y tools de shell sin Node, crea `.opencode/plugins/safety.plugin.json` (también se aceptan archivos `.json` en esa carpeta):
 
 ```json
 {
@@ -94,6 +94,45 @@ Para una regla sencilla o una tool de shell sin Node, crea `.opencode/plugins/sa
       "message": "El plugin bloqueó la eliminación de la raíz."
     }
   ],
+  "prompts": {
+    "review_request": {
+      "label": "Revisión con evidencia",
+      "description": "Prompt reutilizable",
+      "prompt": "Inspecciona cambios y reporta hallazgos; no edites."
+    }
+  },
+  "workflows": {
+    "audit_workspace": {
+      "label": "Auditar workspace",
+      "description": "Revisión multi-paso con herramientas aprobadas",
+      "prompt": "Audita el workspace paso a paso. Usa solo herramientas disponibles y pide aprobación cuando corresponda."
+    }
+  },
+  "ui": {
+    "sections": {
+      "audit_dashboard": {
+        "title": "Auditoría",
+        "description": "Panel de revisión",
+        "icon": "code",
+        "elements": [
+          { "type": "heading", "text": "Estado" },
+          { "type": "text", "text": "Resumen de revisión." },
+          { "type": "prompt", "label": "Analizar", "prompt": "Analiza cambios sin editar archivos." },
+          { "type": "workflow", "label": "Auditoría completa", "workflow": "audit_workspace" }
+        ]
+      }
+    }
+  },
+  "agents": {
+    "readonly_auditor": {
+      "mode": "primary",
+      "baseMode": "PLAN",
+      "description": "Auditor de solo lectura",
+      "prompt": "Prioriza defectos verificables.",
+      "maxSteps": 5,
+      "disabledTools": ["websearch"]
+    }
+  },
   "tools": {
     "show_workspace": {
       "description": "Muestra las primeras líneas del listado del workspace",
@@ -109,7 +148,7 @@ Para una regla sencilla o una tool de shell sin Node, crea `.opencode/plugins/sa
 }
 ```
 
-`beforeToolRules` acepta `tool` (nombre exacto o `*`), `argRegex`, `action: "deny"` y `message`. Las tools declarativas requieren `command`; sus argumentos se sustituyen mediante `{{nombre}}`. Como la sustitución se ejecuta en shell, no uses este mecanismo con valores no confiables. Para lógica compleja, validación rigurosa o llamadas API, prefiere una tool JS que valide cada argumento.
+`beforeToolRules` acepta `tool` (nombre exacto o `*`), `argRegex`, `action: "deny"` y `message`. Las tools declarativas requieren `command`; sus argumentos se sustituyen mediante `{{nombre}}`. Como la sustitución se ejecuta en shell, no uses este mecanismo con valores no confiables. `agents`, `prompts` y `workflows` aceptan objetos por ID o listas; la app los namespacia con el nombre del plugin, limita prompts/workflow prompts a 8000 caracteres y cada contribución a 80 por plugin. `ui.sections` también acepta objeto/lista, hasta 12 secciones por plugin y 40 elementos por sección. JSON admite headings, texto, divisores y botones para prompts/workflows; JS/TS también puede incluir botones que invoquen `ui.actions` registradas. Referencias inválidas se ignoran. Los workflows JSON se envían como petición del usuario al ciclo del agente, por lo que las herramientas siguen sujetas a los permisos del host. Para lógica compleja, validación rigurosa o llamadas API, prefiere una tool JS que valide cada argumento.
 
 ## 4. Ciclo de trabajo recomendado para el agente
 
@@ -141,7 +180,81 @@ Para una regla sencilla o una tool de shell sin Node, crea `.opencode/plugins/sa
 | `tool.execute.before`, `tool.execute.after` | Compatible; before puede transformar args o bloquear lanzando error |
 | `chat.message`, `experimental.chat.system.transform`, `event` | Compatible de forma básica, según las estructuras documentadas arriba |
 | Tool declarativa `tool` | Compatible con `description`, `args`/`parameters` y `execute` |
-| `.plugin.json` | Extensión propia simplificada: `beforeToolRules` y tools de shell |
+| `workflows` de extensión JinOpenCode | JS/TS: callback manual desde la paleta, output de 4000 caracteres; JSON: workflow declarativo con prompt estático que pasa por el loop de permisos |
+| `prompts` de extensión JinOpenCode | Compatible como objeto o lista de prompts estáticos (hasta 8000 caracteres), enviados como solicitud del usuario al seleccionarlos |
+| `ui.sections` de extensión JinOpenCode | Secciones nuevas declarativas en destino Extensiones; Compose renderiza solo elementos allowlist, no código/HTML del plugin |
+| `.plugin.json` | Extensión propia simplificada: `beforeToolRules`, modos/agentes, prompts, workflows de prompt, `ui.sections` y tools de shell |
 | `permission.ask`, auth providers, TUI/UI APIs, servicios del cliente SDK, hooks de otros ciclos y APIs experimentales no listadas | No conectados/no garantizados |
 
 Un plugin upstream que use APIs no listadas puede no funcionar aunque su sintaxis sea válida. Los plugins son código ejecutable y no están aislados en un sandbox; instala solo código de confianza y revísalo antes de recargarlo.
+
+## Modos y acciones de interfaz aportados por plugins
+
+La app permite que un plugin agregue modos seleccionables, acciones de interfaz y flujos nombrados en la paleta Compose. Los flujos se exponen como objeto por ID o como lista de definiciones y se ejecutan solo por selección explícita del usuario:
+
+```js
+export default async () => ({
+  modes: {
+    review: {
+      label: "REVIEW",
+      description: "Auditoría de código sin editar",
+      baseMode: "PLAN",
+      prompt: "Busca defectos y reporta ubicación y evidencia.",
+      disabledTools: ["websearch"]
+    }
+  },
+  ui: {
+    actions: [{
+      id: "summary",
+      label: "Resumen del workspace",
+      description: "Muestra un resumen desde el plugin",
+      execute: async ({ directory }) => `Workspace: ${directory}`
+    }],
+    sections: [{
+      id: "dashboard",
+      title: "Panel de auditoría",
+      description: "Resumen y acciones de revisión",
+      icon: "code",
+      elements: [
+        { type: "heading", text: "Estado del workspace" },
+        { type: "text", text: "El agente puede revisar cambios y reportar riesgos." },
+        { type: "prompt", label: "Revisar cambios", prompt: "Revisa los cambios sin editar archivos." },
+        { type: "workflow", label: "Auditoría completa", workflow: "audit" },
+        { type: "action", label: "Información", action: "summary" }
+      ]
+    }]
+  },
+  workflows: {
+    audit: {
+      label: "Auditar workspace",
+      description: "Inicia una revisión manual",
+      execute: async ({ directory, worktree }) => `Revisión: ${directory} (${worktree})`
+    }
+  },
+  agents: {
+    reviewer: {
+      description: "Revisa riesgos y evidencia sin editar",
+      mode: "primary",
+      baseMode: "PLAN",
+      prompt: "Prioriza hallazgos verificables y cita rutas.",
+      disabledTools: ["bash", "write_file", "edit_file", "patch_file", "delete_file", "git_commit"]
+    },
+    explorer: {
+      description: "Agente de exploración para tareas delegadas",
+      mode: "subagent",
+      maxSteps: 5
+    }
+  },
+  prompts: {
+    inspect: {
+      label: "Inspección segura",
+      description: "Revisa cambios sin editar",
+      prompt: "Inspecciona los cambios y reporta hallazgos con evidencia. No edites archivos."
+    }
+  }
+});
+```
+
+`modes` se presenta en el selector de modo y en la paleta; se activa también con `/mode review`. Cada modo hereda el conjunto seguro de `BUILD` o `PLAN`, añade `prompt` y puede restringir herramientas con `disabledTools`; los plugins nunca amplían permisos mediante esta propiedad. `ui.actions` aparece como acción bajo demanda en la paleta. `workflows` permite publicar ejecuciones nombradas con `execute(context)`, donde el contexto incluye `directory` y `worktree`; las acciones y flujos solo se invocan al seleccionarlos y su salida se limita. Los callbacks se ejecutan como código confiable del plugin y no pasan por el permiso granular del executor. Para operaciones que requieran confirmación granular, declara tools y deja que el agente las invoque por el flujo de permisos de la app. `prompts` ofrece textos estáticos reutilizables: al seleccionarlos, se envían como solicitud del usuario por la ruta normal del chat. `agents` acepta definiciones como objeto o lista con `description`, `mode` (`primary`, `subagent` o `all`), `baseMode` (`BUILD`/`PLAN`), `prompt`, `model`, `maxSteps` y `disabledTools`: `primary`/`all` aparecen como agentes seleccionables y `subagent` se ofrece al tool de delegación. Limita `maxSteps` (1–20); `disabledTools` solo restringe capabilities y no concede permisos. `ui.sections` declara secciones visibles en el destino Extensiones de la app: el host renderiza texto/títulos/divisores y botones de prompt/tool-action/workflow como componentes Compose controlados; no se cargan composables, HTML ni clases Android del plugin.
+
+La documentación que el agente lee dentro de la aplicación está empaquetada en `app/src/main/assets/agent_docs/` y se consulta mediante la herramienta `app_docs(topic)`. Mantén esos topics alineados con cambios en APIs y permisos.

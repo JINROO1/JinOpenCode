@@ -51,7 +51,8 @@ class DebianToolExecutor(
         toolCall: ToolCallRequest,
         projectConfig: OpencodeProjectConfigData,
         autoApproveSafeTools: Boolean,
-        autoApproveBash: Boolean
+        autoApproveBash: Boolean,
+        trustedReadOnlyToolNames: Set<String> = emptySet()
     ): ToolPermissionAction {
         val args = runCatching { JSONObject(toolCall.argumentsJson) }.getOrDefault(JSONObject())
         val target = when (toolCall.name) {
@@ -69,12 +70,17 @@ class DebianToolExecutor(
         }
         return when (toolCall.name) {
             "read_file", "list_files", "glob", "grep_search", "find_symbol", "todoread", "todowrite",
-            "lsp_diagnostics", "lsp_query", "webfetch", "websearch", "skill", "question", "task",
+            "lsp_diagnostics", "lsp_query", "webfetch", "websearch", "skill", "app_docs", "question", "task",
             "job_manager", "list_ports", "git_status", "git_diff", "file_tree", "create_checkpoint", "archive_tool" ->
                 if (autoApproveSafeTools) ToolPermissionAction.ALLOW else ToolPermissionAction.ASK
             "write_file", "edit_file", "patch_file", "delete_file", "batch_replace", "restore_checkpoint", "git_commit" -> ToolPermissionAction.ALLOW
             "bash" -> if (autoApproveBash) ToolPermissionAction.ALLOW else ToolPermissionAction.ASK
-            else -> if (autoApproveBash) ToolPermissionAction.ALLOW else ToolPermissionAction.ASK
+            else -> when {
+                trustedReadOnlyToolNames.any { it.equals(toolCall.name, ignoreCase = true) } ->
+                    if (autoApproveSafeTools) ToolPermissionAction.ALLOW else ToolPermissionAction.ASK
+                autoApproveBash -> ToolPermissionAction.ALLOW
+                else -> ToolPermissionAction.ASK
+            }
         }
     }
 
@@ -108,6 +114,7 @@ class DebianToolExecutor(
             "webfetch" -> executeWebFetch(args)
             "websearch" -> executeWebSearch(args)
             "skill" -> executeSkill(args, projectConfig)
+            "app_docs" -> executeAppDocs(args)
             "todoread" -> executeTodoRead(sessionId)
             "todowrite" -> executeTodoWrite(sessionId, args)
             "lsp_diagnostics" -> executeLspDiagnostics(args, projectPathDebian)
@@ -624,6 +631,28 @@ class DebianToolExecutor(
             output = "# Skill: ${matched.name}\n${matched.description}\n\n${matched.content}",
             isError = false,
             summaryLabel = "skill ${matched.name}"
+        )
+    }
+
+    private fun executeAppDocs(args: JSONObject): ToolExecutionOutcome {
+        val topic = args.optString("topic").trim().lowercase()
+        if (topic.isBlank()) {
+            return ToolExecutionOutcome(
+                output = "Indica un topic. Disponibles: ${installer.availableAgentDocumentation().sorted().joinToString()}",
+                isError = true,
+                summaryLabel = "app_docs error"
+            )
+        }
+        val content = installer.readAgentDocumentation(topic)
+            ?: return ToolExecutionOutcome(
+                output = "Topic de documentación desconocido: '$topic'. Disponibles: ${installer.availableAgentDocumentation().sorted().joinToString()}",
+                isError = true,
+                summaryLabel = "app_docs $topic (404)"
+            )
+        return ToolExecutionOutcome(
+            output = content,
+            isError = false,
+            summaryLabel = "app_docs $topic"
         )
     }
 

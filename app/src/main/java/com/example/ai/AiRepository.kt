@@ -176,6 +176,17 @@ object OpenCodeToolSchemas {
             )
         )
         addTool(
+            "app_docs",
+            toolDef(
+                name = "app_docs",
+                description = "Lee documentación oficial integrada de JinOpenCode. Topics: overview, plugin_architecture, modes_and_permissions, tools_and_workflows, ui_extensions, providers_and_streaming, sessions_and_storage, networking_and_local_api, testing_and_build.",
+                props = JSONObject().apply {
+                    put("topic", prop("string", "Topic: overview | plugin_architecture | modes_and_permissions | tools_and_workflows | ui_extensions | providers_and_streaming | sessions_and_storage | networking_and_local_api | testing_and_build"))
+                },
+                required = listOf("topic")
+            )
+        )
+        addTool(
             "question",
             toolDef(
                 name = "question",
@@ -482,7 +493,7 @@ object OpenCodeToolSchemas {
             )
         }
 
-        mcpTools.forEach { mcp ->
+        mcpTools.filter { mode == AgentMode.BUILD || it.readOnly }.forEach { mcp ->
             addTool(
                 mcp.qualifiedName,
                 JSONObject().apply {
@@ -499,7 +510,7 @@ object OpenCodeToolSchemas {
             )
         }
 
-        pluginTools.forEach { pt ->
+        pluginTools.filter { mode == AgentMode.BUILD || it.readOnly }.forEach { pt ->
             addTool(
                 pt.toolName,
                 JSONObject().apply {

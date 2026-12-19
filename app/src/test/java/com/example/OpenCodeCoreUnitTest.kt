@@ -2,11 +2,13 @@ package com.example
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import com.example.agent.AgentExtensionRegistry
 import com.example.agent.AgentTodoItem
 import com.example.agent.CustomAgentSpec
 import com.example.agent.DebianToolExecutor
 import com.example.agent.DiffLineType
 import com.example.agent.OpencodeProjectConfigLoader
+import com.example.agent.PluginDiscoveredTool
 import com.example.agent.PluginHostManager
 import com.example.agent.SessionShareExporter
 import com.example.agent.ToolCallSerialization
@@ -95,6 +97,7 @@ class OpenCodeCoreUnitTest {
                 inputSchema = JSONObject().put("type", "object").put("properties", JSONObject())
             )
         )
+        val readOnlyMcpSample = mcpSample.map { it.copy(qualifiedName = "mcp_github_read_info", readOnly = true) }
         val buildTools = OpenCodeToolSchemas.openAiToolsJson(
             mode = AgentMode.BUILD,
             mcpTools = mcpSample,
@@ -119,7 +122,16 @@ class OpenCodeCoreUnitTest {
         assertTrue("task" in buildNames)
         assertTrue("mcp_github_search_issues" in buildNames)
 
-        val planTools = OpenCodeToolSchemas.openAiToolsJson(AgentMode.PLAN, allowSubagents = false)
+        val pluginSample = listOf(
+            PluginDiscoveredTool("audit", "audit_read", "Read-only audit", JSONObject().put("type", "object").put("properties", JSONObject()), readOnly = true),
+            PluginDiscoveredTool("unsafe", "unsafe_write", "Mutating tool", JSONObject().put("type", "object").put("properties", JSONObject()))
+        )
+        val planTools = OpenCodeToolSchemas.openAiToolsJson(
+            AgentMode.PLAN,
+            mcpTools = mcpSample + readOnlyMcpSample,
+            pluginTools = pluginSample,
+            allowSubagents = false
+        )
         val planNames = (0 until planTools.length()).map {
             planTools.getJSONObject(it).getJSONObject("function").getString("name")
         }
@@ -129,6 +141,11 @@ class OpenCodeCoreUnitTest {
         assertFalse("task" in planNames)
         assertTrue("read_file" in planNames)
         assertTrue("glob" in planNames)
+        assertTrue("app_docs" in planNames)
+        assertFalse("mcp_github_search_issues" in planNames)
+        assertTrue("mcp_github_read_info" in planNames)
+        assertTrue("audit_read" in planNames)
+        assertFalse("unsafe_write" in planNames)
         assertTrue("websearch" in planNames)
     }
 
@@ -320,11 +337,60 @@ class OpenCodeCoreUnitTest {
                   "message": "Bloqueado por plugin safety-guard"
                 }
               ],
+              "ui": {
+                "sections": {
+                  "audit_dashboard": {
+                    "title": "Auditoría",
+                    "description": "Resumen y acciones declarativas",
+                    "icon": "bug",
+                    "elements": [
+                      { "type": "heading", "text": "Estado de revisión" },
+                      { "type": "text", "text": "Usa las acciones de abajo." },
+                      { "type": "prompt", "label": "Revisar", "prompt": "Revisa el código sin editar." },
+                      { "type": "workflow", "label": "Auditar", "workflow": "audit_workspace" }
+                    ]
+                  }
+                }
+              },
+              "prompts": {
+                "review_request": {
+                  "label": "Revisión con evidencia",
+                  "description": "Prompt del plugin JSON",
+                  "prompt": "Inspecciona y reporta hallazgos sin editar."
+                }
+              },
+              "workflows": {
+                "audit_workspace": {
+                  "label": "Auditar workspace",
+                  "description": "Auditoría paso a paso",
+                  "prompt": "Revisa el workspace con herramientas aprobadas y devuelve hallazgos."
+                }
+              },
+              "agents": {
+                "readonly_auditor": {
+                  "description": "Agente auditor read-only",
+                  "mode": "primary",
+                  "baseMode": "PLAN",
+                  "prompt": "Prioriza defectos verificables.",
+                  "maxSteps": 4,
+                  "disabledTools": ["websearch"]
+                }
+              },
+              "modes": {
+                "review": {
+                  "label": "REVIEW",
+                  "description": "Revisión de solo lectura",
+                  "baseMode": "PLAN",
+                  "prompt": "Busca bugs y evidencia.",
+                  "disabledTools": ["websearch"]
+                }
+              },
               "tools": [
                 {
                   "name": "env_check",
                   "description": "Verifica entorno Debian",
-                  "command": "uname -a"
+                  "command": "uname -a",
+                  "permission": "read"
                 }
               ]
             }
@@ -367,7 +433,40 @@ class OpenCodeCoreUnitTest {
 
         val pluginState = pluginHost.reloadPlugins(cfg, "/root/workspace")
         assertTrue(pluginState.tools.any { it.toolName == "env_check" })
-        val blockedByPlugin = pluginHost.runBeforeToolHooks(sessionId, "bash", """{"command":"dd if=/dev/zero"}""")
+        val reviewMode = pluginState.modes.single { it.id == "review" }
+        assertEquals("REVIEW", reviewMode.label)
+        assertEquals(AgentMode.PLAN, reviewMode.baseMode)
+        assertTrue("websearch" in reviewMode.disabledTools)
+        assertTrue(pluginState.tools.single { it.toolName == "env_check" }.readOnly)
+        assertTrue(AgentExtensionRegistry.allModes(pluginState.modes).any { it.id == "review" })
+        assertTrue(pluginState.prompts.any { it.id == "safety-guard:review_request" && it.content.contains("sin editar") })
+        assertTrue(pluginState.workflows.any { it.id == "safety-guard:audit_workspace" && it.prompt?.contains("herramientas aprobadas") == true })
+        val uiSection = pluginState.uiSections.single { it.id == "safety-guard:audit_dashboard" }
+        assertEquals("Auditoría", uiSection.title)
+        assertEquals(listOf("heading", "text", "prompt", "workflow"), uiSection.elements.map { it.type })
+        assertEquals("safety-guard:audit_workspace", uiSection.elements.last().targetId)
+        val pluginAgent = pluginState.agents.single { it.name == "safety-guard:readonly_auditor" }
+        assertEquals("primary", pluginAgent.mode)
+        assertEquals("PLAN", pluginAgent.agentModeHint)
+        assertEquals(4, pluginAgent.maxSteps)
+        assertTrue("websearch" in pluginAgent.disabledTools)
+        assertEquals(
+            ToolPermissionAction.ALLOW,
+            executor.evaluateToolPermission(
+                ToolCallRequest("plugin_read_1", "env_check", "{}"),
+                cfg,
+                autoApproveSafeTools = true,
+                autoApproveBash = false,
+                trustedReadOnlyToolNames = setOf("env_check")
+            )
+        )
+        val docsOutcome = executor.executeTool(
+            sessionId,
+            ToolCallRequest("docs_1", "app_docs", JSONObject().put("topic", "plugin_architecture").toString())
+        )
+        assertFalse(docsOutcome.isError)
+        assertTrue(docsOutcome.output.contains("AgentModeDefinition"))
+        val blockedByPlugin = pluginHost.runBeforeToolHooks(sessionId, "bash",  """{"command":"dd if=/dev/zero"}""")
         assertNotNull(blockedByPlugin.blockedReason)
 
         // Snapshots: capture -> modify + delete -> /undo -> /redo

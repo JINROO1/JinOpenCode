@@ -125,6 +125,7 @@ fun AgentChatPane(
     workspaceFiles: List<WorkspaceFileEntry> = emptyList(),
     attachedImagesBase64: List<String> = emptyList(),
     mode: AgentMode,
+    modeLabel: String = mode.name,
     activeModelLabel: String,
     isGenerating: Boolean,
     streamingText: String,
@@ -532,7 +533,7 @@ fun AgentChatPane(
                             text = if (mode == AgentMode.BUILD) {
                                 "Instrucción, !shell, @archivo o /comando..."
                             } else {
-                                "Modo PLAN (solo lectura): pregunta, !shell o @archivo..."
+                                "Modo $modeLabel (solo lectura): pregunta, !shell o @archivo..."
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = TextMuted
