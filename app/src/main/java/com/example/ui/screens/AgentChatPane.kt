@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -33,12 +34,15 @@ import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -50,17 +54,22 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Base64
@@ -73,6 +82,7 @@ import androidx.compose.material.icons.automirrored.filled.PlaylistAddCheck
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.automirrored.filled.CallSplit
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.ContentCopy
@@ -127,6 +137,9 @@ fun AgentChatPane(
     mode: AgentMode,
     modeLabel: String = mode.name,
     activeModelLabel: String,
+    reasoningEffort: String = "auto",
+    contextWindowTokens: Int = 128_000,
+    maxOutputTokens: Int = 16_384,
     isGenerating: Boolean,
     streamingText: String,
     streamingReasoningSummary: String = "",
@@ -143,6 +156,8 @@ fun AgentChatPane(
     onAttachImageUri: (Uri) -> Unit = {},
     onRemoveAttachedImage: (Int) -> Unit = {},
     onForkUpToMessage: (String) -> Unit = {},
+    onRetryLastPrompt: () -> Unit = {},
+    onOpenDiffs: () -> Unit = {},
     onSelectPrimaryAgent: (String?) -> Unit = {},
     onDismissError: () -> Unit,
     onResetAntiLoopAndRotate: () -> Unit = {},
@@ -153,6 +168,7 @@ fun AgentChatPane(
 ) {
     var inputText by rememberSaveable { mutableStateOf("") }
     val listState = rememberLazyListState()
+    val listCoroutineScope = rememberCoroutineScope()
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
@@ -161,55 +177,136 @@ fun AgentChatPane(
         }
     }
 
-    LaunchedEffect(messages.size, streamingText.length, streamingReasoningSummary.length) {
-        val total = messages.size + if (streamingText.isNotEmpty()) 1 else 0
-        if (total > 0) {
-            listState.animateScrollToItem((total - 1).coerceAtLeast(0))
+    var followLatest by rememberSaveable { mutableStateOf(true) }
+    val isNearBottom by remember {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            info.totalItemsCount == 0 || lastVisible >= info.totalItemsCount - 2
+        }
+    }
+    LaunchedEffect(messages.firstOrNull()?.id) {
+        followLatest = true
+        val lastIndex = (messages.size + (if (isGenerating) 1 else 0) - 1).coerceAtLeast(0)
+        listState.scrollToItem(lastIndex)
+    }
+    LaunchedEffect(isNearBottom) {
+        if (listState.isScrollInProgress) followLatest = isNearBottom
+    }
+    LaunchedEffect(messages.size, isGenerating) {
+        if (followLatest) {
+            val lastIndex = (messages.size + (if (isGenerating) 1 else 0) - 1).coerceAtLeast(0)
+            listState.scrollToItem(lastIndex)
+        }
+    }
+    LaunchedEffect(streamingText.length / 48, streamingReasoningSummary.length / 64) {
+        if (isGenerating && followLatest) {
+            val lastIndex = (messages.size + 1 - 1).coerceAtLeast(0)
+            listState.scrollToItem(lastIndex)
         }
     }
 
     val palette = LocalOpenCodePalette.current
+    val persistedHistoryTokens = remember(messages) {
+        messages.sumOf { message ->
+            val contentTokens = (message.content.length / 4) + 24
+            val imageTokens = ToolCallSerialization.decodeAttachments(message.attachmentsJson).size * 512
+            val toolTokens = if (message.role == MessageRole.ASSISTANT.name && message.toolCallsJson.isNotBlank()) {
+                ToolCallSerialization.decode(message.toolCallsJson)
+                    .sumOf { ToolCallSerialization.estimateOutputContextTokens(it.output) }
+            } else 0
+            contentTokens + imageTokens + toolTokens
+        }
+    }
+    val estimatedHistoryTokens = persistedHistoryTokens + (streamingText.length / 4)
+    val usableContextTokens = (contextWindowTokens - maxOutputTokens).coerceAtLeast(16_000)
+    val contextUsagePercent = ((estimatedHistoryTokens.toFloat() / usableContextTokens) * 100)
+        .toInt().coerceIn(0, 100)
+    val latestConversationMessageId = messages.lastOrNull { it.role != MessageRole.SYSTEM.name }?.id
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(palette.bg)
     ) {
-        LazyColumn(
-            state = listState,
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            if (messages.isEmpty() && !isGenerating) {
-                item {
-                    AgentEmptyWelcomeCard(
+        AgentContextStatusBar(
+            modelLabel = activeModelLabel,
+            modeLabel = modeLabel,
+            reasoningEffort = reasoningEffort,
+            contextUsagePercent = contextUsagePercent,
+            estimatedHistoryTokens = estimatedHistoryTokens,
+            isGenerating = isGenerating,
+            onOpenProviders = onOpenProvidersTab
+        )
+
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                if (messages.isEmpty() && !isGenerating) {
+                    item {
+                        AgentEmptyWelcomeCard(
+                            mode = mode,
+                            activeModelLabel = activeModelLabel,
+                            onQuickPrompt = { onSendPrompt(it) },
+                            onOpenDebianTab = onOpenDebianTab,
+                            onOpenProvidersTab = onOpenProvidersTab
+                        )
+                    }
+                }
+
+                items(messages, key = { it.id }) { msg ->
+                    val isLatestAssistant = msg.id == latestConversationMessageId &&
+                        msg.role == MessageRole.ASSISTANT.name
+                    MessageCard(
+                        msg = msg,
                         mode = mode,
-                        activeModelLabel = activeModelLabel,
-                        onQuickPrompt = { onSendPrompt(it) },
-                        onOpenDebianTab = onOpenDebianTab,
-                        onOpenProvidersTab = onOpenProvidersTab
+                        onForkHere = { onForkUpToMessage(msg.id) },
+                        onRetry = if (isLatestAssistant) onRetryLastPrompt else null,
+                        onOpenDiffs = onOpenDiffs
                     )
+                }
+
+                if (isGenerating) {
+                    item {
+                        StreamingAssistantCard(
+                            streamingText = streamingText,
+                            reasoningSummary = streamingReasoningSummary,
+                            activeToolBanner = activeToolBanner,
+                            mode = mode
+                        )
+                    }
                 }
             }
 
-            items(messages, key = { it.id }) { msg ->
-                MessageCard(
-                    msg = msg,
-                    mode = mode,
-                    onForkHere = { onForkUpToMessage(msg.id) }
-                )
-            }
-
-            if (isGenerating) {
-                item {
-                    StreamingAssistantCard(
-                        streamingText = streamingText,
-                        reasoningSummary = streamingReasoningSummary,
-                        activeToolBanner = activeToolBanner,
-                        mode = mode
-                    )
+            if (!followLatest) {
+                Surface(
+                    color = palette.surfaceElevated,
+                    contentColor = palette.primaryAccent,
+                    shape = CircleShape,
+                    shadowElevation = 6.dp,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(18.dp)
+                        .clickable {
+                            followLatest = true
+                            val lastIndex = (messages.size + (if (isGenerating) 1 else 0) - 1).coerceAtLeast(0)
+                            listCoroutineScope.launch {
+                                listState.animateScrollToItem(lastIndex)
+                            }
+                        }
+                        .testTag("chat_jump_to_latest")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.ExpandMore, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Ir al último", style = MaterialTheme.typography.labelMedium)
+                    }
                 }
             }
         }
@@ -422,23 +519,39 @@ fun AgentChatPane(
             }
         }
 
-        // Quick slash-command strip (built-in + custom .opencode/commands/*.md)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            val builtIns = listOf(
-                "/help", "/status", "/warp", "/rotate", "/new", "/compact", "/undo", "/redo", "/fork",
-                "/share", "/agent ", "/rename ", "/theme", "/worktree ", "/serve",
-                "/mcp", "/plugins", "/init", "/clear"
-            )
-            val slashPrefix = if (inputText.startsWith("/") && !inputText.contains(' ')) inputText.lowercase() else ""
-            builtIns
-                .filter { slashPrefix.isEmpty() || it.lowercase().startsWith(slashPrefix) }
-                .forEach { cmd ->
+        val builtIns = listOf(
+            "/help", "/status", "/warp", "/rotate", "/new", "/compact", "/undo", "/redo", "/fork",
+            "/share", "/agent ", "/rename ", "/theme", "/worktree ", "/serve",
+            "/mcp", "/plugins", "/init", "/clear"
+        )
+        val quickCommands = setOf("/help", "/compact", "/undo", "/fork")
+        val slashPrefix = inputText.takeIf { it.startsWith("/") }
+            ?.substringBefore(' ')?.lowercase().orEmpty()
+        val commandSuggestions = when {
+            slashPrefix.isNotEmpty() -> builtIns.filter { it.trim().lowercase().startsWith(slashPrefix) }
+            inputText.isBlank() -> builtIns.filter { it in quickCommands }
+            else -> emptyList()
+        }
+        val customSuggestions = if (slashPrefix.isNotEmpty()) {
+            customCommands.filter { "/${it.name}".startsWith(slashPrefix, ignoreCase = true) }
+        } else emptyList()
+
+        if (commandSuggestions.isNotEmpty() || customSuggestions.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .testTag("chat_command_suggestions"),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (slashPrefix.isNotEmpty()) "COMANDOS" else "RÁPIDO",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextMuted
+                )
+                commandSuggestions.forEach { cmd ->
                     Surface(
                         color = palette.surface,
                         border = BorderStroke(1.dp, palette.border),
@@ -447,6 +560,7 @@ fun AgentChatPane(
                             if (cmd.endsWith(" ")) {
                                 inputText = cmd
                             } else {
+                                inputText = ""
                                 onSendPrompt(cmd)
                             }
                         }
@@ -455,13 +569,11 @@ fun AgentChatPane(
                             text = cmd.trim(),
                             style = MaterialTheme.typography.labelMedium,
                             color = TextSecondary,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp)
                         )
                     }
                 }
-            customCommands
-                .filter { slashPrefix.isEmpty() || "/${it.name}".startsWith(slashPrefix) }
-                .forEach { custom ->
+                customSuggestions.forEach { custom ->
                     Surface(
                         color = palette.secondaryContainer.copy(alpha = 0.55f),
                         border = BorderStroke(1.dp, palette.secondaryAccent.copy(alpha = 0.6f)),
@@ -472,10 +584,11 @@ fun AgentChatPane(
                             text = "/${custom.name}",
                             style = MaterialTheme.typography.labelMedium,
                             color = palette.secondaryAccent,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp)
                         )
                     }
                 }
+            }
         }
 
         if (attachedImagesBase64.isNotEmpty()) {
@@ -602,6 +715,127 @@ fun AgentChatPane(
 }
 
 @Composable
+private fun AgentContextStatusBar(
+    modelLabel: String,
+    modeLabel: String,
+    reasoningEffort: String,
+    contextUsagePercent: Int,
+    estimatedHistoryTokens: Int,
+    isGenerating: Boolean,
+    onOpenProviders: () -> Unit
+) {
+    val palette = LocalOpenCodePalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 14.dp, vertical = 6.dp)
+            .testTag("agent_context_status"),
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        ContextStatusPill(
+            modelLabel,
+            palette.primaryAccent,
+            palette.primaryContainer,
+            maxWidth = 190.dp,
+            onClick = onOpenProviders
+        )
+        ContextStatusPill(modeLabel, palette.secondaryAccent, palette.secondaryContainer, maxWidth = 140.dp)
+        ContextStatusPill(
+            "Esfuerzo ${reasoningEffort.uppercase()}",
+            TextSecondary,
+            palette.surfaceElevated,
+            onClick = onOpenProviders
+        )
+        ContextUsageMeter(estimatedHistoryTokens, contextUsagePercent)
+        if (isGenerating) {
+            ContextStatusPill("EN VIVO", StatusSuccess, StatusSuccess.copy(alpha = 0.12f))
+        }
+    }
+}
+
+@Composable
+private fun ContextUsageMeter(estimatedTokens: Int, usagePercent: Int) {
+    val palette = LocalOpenCodePalette.current
+    val meterColor = if (usagePercent >= 85) StatusWarning else palette.secondaryAccent
+    Surface(
+        color = palette.surfaceElevated,
+        border = BorderStroke(1.dp, meterColor.copy(alpha = 0.35f)),
+        shape = RoundedCornerShape(8.dp),
+        modifier = Modifier
+            .semantics {
+                contentDescription = "Historial estimado: $usagePercent por ciento, $estimatedTokens tokens. No incluye el prompt del sistema."
+            }
+            .testTag("context_usage_meter")
+    ) {
+        Column(modifier = Modifier.width(150.dp).padding(horizontal = 9.dp, vertical = 5.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "Historial ~${usagePercent}%",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = meterColor,
+                    maxLines = 1
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = formatCompactTokenCount(estimatedTokens),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextMuted,
+                    maxLines = 1
+                )
+            }
+            Spacer(Modifier.height(3.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(3.dp)
+                    .clip(CircleShape)
+                    .background(palette.bg)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(usagePercent / 100f)
+                        .fillMaxSize()
+                        .background(meterColor)
+                )
+            }
+        }
+    }
+}
+
+private fun formatCompactTokenCount(tokens: Int): String = when {
+    tokens >= 1_000_000 -> "${tokens / 1_000_000}M"
+    tokens >= 1_000 -> "${tokens / 1_000}k"
+    else -> tokens.toString()
+}
+
+@Composable
+private fun ContextStatusPill(
+    label: String,
+    tint: androidx.compose.ui.graphics.Color,
+    container: androidx.compose.ui.graphics.Color,
+    maxWidth: androidx.compose.ui.unit.Dp = 220.dp,
+    onClick: (() -> Unit)? = null
+) {
+    Surface(
+        color = container,
+        border = BorderStroke(1.dp, tint.copy(alpha = 0.32f)),
+        shape = CircleShape,
+        modifier = if (onClick == null) Modifier else Modifier.clickable { onClick() }
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = tint,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = maxWidth).padding(horizontal = 10.dp, vertical = 6.dp)
+        )
+    }
+}
+
+@Composable
 private fun AgentEmptyWelcomeCard(
     mode: AgentMode,
     activeModelLabel: String,
@@ -715,13 +949,16 @@ private fun AgentEmptyWelcomeCard(
 private fun MessageCard(
     msg: MessageEntity,
     mode: AgentMode,
-    onForkHere: () -> Unit = {}
+    onForkHere: () -> Unit = {},
+    onRetry: (() -> Unit)? = null,
+    onOpenDiffs: () -> Unit = {}
 ) {
     val palette = LocalOpenCodePalette.current
     val clipboard = LocalClipboardManager.current
     val role = runCatching { MessageRole.valueOf(msg.role) }.getOrDefault(MessageRole.ASSISTANT)
     val toolCalls = remember(msg.toolCallsJson) { ToolCallSerialization.decode(msg.toolCallsJson) }
     val attachments = remember(msg.attachmentsJson) { ToolCallSerialization.decodeAttachments(msg.attachmentsJson) }
+    var actionsExpanded by rememberSaveable(msg.id) { mutableStateOf(false) }
 
     val borderColor = when {
         msg.isNotice -> StatusWarning.copy(alpha = 0.6f)
@@ -767,6 +1004,8 @@ private fun MessageCard(
                     style = MaterialTheme.typography.labelMedium,
                     color = TextSecondary,
                     fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
                 if (msg.content.isNotBlank()) {
@@ -779,14 +1018,56 @@ private fun MessageCard(
                         )
                     }
                 }
-                if (role != MessageRole.SYSTEM) {
-                    IconButton(onClick = onForkHere) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.CallSplit,
-                            contentDescription = "Bifurcar sesión aquí (/fork)",
-                            tint = TextMuted,
-                            modifier = Modifier.size(16.dp)
-                        )
+                if (onRetry != null || (role == MessageRole.ASSISTANT && toolCalls.isNotEmpty()) || role != MessageRole.SYSTEM) {
+                    Box {
+                        IconButton(
+                            onClick = { actionsExpanded = true },
+                            modifier = Modifier.testTag("message_actions_menu")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.MoreVert,
+                                contentDescription = "Más acciones del mensaje",
+                                tint = TextMuted,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = actionsExpanded,
+                            onDismissRequest = { actionsExpanded = false }
+                        ) {
+                            if (onRetry != null) {
+                                DropdownMenuItem(
+                                    text = { Text("Reintentar última solicitud") },
+                                    leadingIcon = { Icon(Icons.Default.Refresh, contentDescription = null) },
+                                    onClick = {
+                                        actionsExpanded = false
+                                        onRetry?.invoke()
+                                    },
+                                    modifier = Modifier.testTag("retry_last_prompt")
+                                )
+                            }
+                            if (role == MessageRole.ASSISTANT && toolCalls.isNotEmpty()) {
+                                DropdownMenuItem(
+                                    text = { Text("Revisar actividad y cambios") },
+                                    leadingIcon = { Icon(Icons.Default.Code, contentDescription = null) },
+                                    onClick = {
+                                        actionsExpanded = false
+                                        onOpenDiffs()
+                                    },
+                                    modifier = Modifier.testTag("review_agent_changes")
+                                )
+                            }
+                            if (role != MessageRole.SYSTEM) {
+                                DropdownMenuItem(
+                                    text = { Text("Bifurcar desde aquí") },
+                                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.CallSplit, contentDescription = null) },
+                                    onClick = {
+                                        actionsExpanded = false
+                                        onForkHere()
+                                    }
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -850,11 +1131,7 @@ private fun MessageCard(
 
             if (toolCalls.isNotEmpty()) {
                 Spacer(Modifier.height(10.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    toolCalls.forEach { tc ->
-                        ToolExecutionCard(tc)
-                    }
-                }
+                AgentActivityTimeline(records = toolCalls)
             }
         }
     }
@@ -908,16 +1185,42 @@ private fun MarkdownMessageBody(text: String) {
                                     )
                                 }
                             }
-                            Text(
-                                text = seg.code,
-                                fontFamily = JetBrainsMonoFamily,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = TextPrimary,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState())
-                                    .padding(10.dp)
-                            )
+                            val isDiffBlock = seg.language.lowercase() in setOf("diff", "patch", "udiff", "git-diff") ||
+                                seg.code.lineSequence().any { it.startsWith("@@") || it.startsWith("diff --git ") }
+                            if (isDiffBlock) {
+                                Column(
+                                    modifier = Modifier
+                                        .horizontalScroll(rememberScrollState())
+                                        .padding(10.dp)
+                                ) {
+                                    seg.code.lines().forEach { line ->
+                                        val lineColor = when {
+                                            line.startsWith("+") && !line.startsWith("+++") -> StatusSuccess
+                                            line.startsWith("-") && !line.startsWith("---") -> StatusError
+                                            line.startsWith("@@") -> palette.secondaryAccent
+                                            else -> TextSecondary
+                                        }
+                                        Text(
+                                            text = line.ifEmpty { " " },
+                                            fontFamily = JetBrainsMonoFamily,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = lineColor,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            } else {
+                                Text(
+                                    text = seg.code,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = TextPrimary,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState())
+                                        .padding(10.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -1063,7 +1366,100 @@ private fun parseInlineMarkdown(
 }
 
 @Composable
-private fun ToolExecutionCard(record: ToolCallUiRecord) {
+private fun AgentActivityTimeline(records: List<ToolCallUiRecord>) {
+    val palette = LocalOpenCodePalette.current
+    val errorCount = records.count { it.isError }
+    val stepLabel = "${records.size} ${if (records.size == 1) "paso" else "pasos"}"
+    var expanded by rememberSaveable(records.firstOrNull()?.id) { mutableStateOf(false) }
+    Surface(
+        color = palette.surfaceElevated.copy(alpha = 0.72f),
+        border = BorderStroke(
+            1.dp,
+            if (errorCount > 0) StatusError.copy(alpha = 0.42f) else palette.border
+        ),
+        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier.fillMaxWidth().testTag("agent_activity_timeline")
+    ) {
+        Column(modifier = Modifier.padding(8.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(7.dp))
+                    .clickable { expanded = !expanded }
+                    .padding(horizontal = 4.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = if (errorCount > 0) Icons.Default.Warning else Icons.Default.Build,
+                    contentDescription = null,
+                    tint = if (errorCount > 0) StatusWarning else palette.primaryAccent,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "Actividad del agente",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = if (errorCount == 0) "$stepLabel · completados" else "$errorCount con error · $stepLabel",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (errorCount > 0) StatusError else TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 150.dp)
+                )
+                Spacer(Modifier.width(4.dp))
+                Icon(
+                    imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = if (expanded) "Contraer actividad" else "Expandir actividad",
+                    tint = TextSecondary,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            AnimatedVisibility(visible = expanded) {
+                Column(
+                    modifier = Modifier.padding(top = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    records.forEachIndexed { index, record ->
+                        Row(verticalAlignment = Alignment.Top) {
+                            Column(
+                                modifier = Modifier.width(18.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Box(
+                                    Modifier
+                                        .padding(top = 8.dp)
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(if (record.isError) StatusError else StatusSuccess)
+                                )
+                                if (index < records.lastIndex) {
+                                    Spacer(
+                                        Modifier
+                                            .padding(top = 3.dp)
+                                            .width(1.dp)
+                                            .height(10.dp)
+                                            .background(palette.border)
+                                    )
+                                }
+                            }
+                            ToolExecutionCard(record = record, modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Suppress("DEPRECATION")
+@Composable
+private fun ToolExecutionCard(record: ToolCallUiRecord, modifier: Modifier = Modifier) {
+    val clipboard = LocalClipboardManager.current
     var expanded by rememberSaveable(record.id) { mutableStateOf(false) }
 
     Surface(
@@ -1073,7 +1469,7 @@ private fun ToolExecutionCard(record: ToolCallUiRecord) {
             if (record.isError) StatusError.copy(alpha = 0.5f) else ObsidianBorder
         ),
         shape = RoundedCornerShape(8.dp),
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .clickable { expanded = !expanded }
     ) {
@@ -1093,8 +1489,16 @@ private fun ToolExecutionCard(record: ToolCallUiRecord) {
                     text = record.summary,
                     style = MaterialTheme.typography.labelMedium,
                     color = TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
+                IconButton(
+                    onClick = { clipboard.setText(AnnotatedString(record.output)) },
+                    modifier = Modifier.size(30.dp).testTag("copy_tool_output_${record.id}")
+                ) {
+                    Icon(Icons.Default.ContentCopy, contentDescription = "Copiar salida de ${record.name}", tint = TextMuted, modifier = Modifier.size(15.dp))
+                }
                 Icon(
                     imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
                     contentDescription = if (expanded) "Contraer herramienta" else "Expandir herramienta",
@@ -1181,10 +1585,26 @@ private fun StreamingAssistantCard(
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(StatusSuccess)
+                )
+                Spacer(Modifier.width(8.dp))
                 Text(
-                    text = activeToolBanner ?: "OPENCODE GENERANDO...",
+                    text = activeToolBanner ?: "Preparando respuesta…",
                     style = MaterialTheme.typography.labelMedium,
-                    color = accent
+                    color = accent,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "EN VIVO",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = StatusSuccess
                 )
             }
             Spacer(Modifier.height(6.dp))
@@ -1198,7 +1618,7 @@ private fun StreamingAssistantCard(
             if (streamingText.isNotBlank()) {
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    text = streamingText,
+                    text = "$streamingText ▍",
                     style = MaterialTheme.typography.bodyLarge,
                     color = TextPrimary
                 )

@@ -500,6 +500,11 @@ fun OpenCodeWorkspaceShell(
                             mode = activeMode,
                             modeLabel = activePrimaryAgentName ?: activeModeDefinition.label,
                             activeModelLabel = activeModel.displayName,
+                            reasoningEffort = if (activeModel.supportsReasoningEffort) {
+                                providerSettings.reasoningEffortFor(activeModel.providerId, activeModel.id)
+                            } else ModelReasoningEffort.AUTO,
+                            contextWindowTokens = activeModel.contextTokens,
+                            maxOutputTokens = activeModel.maxOutputTokens,
                             isGenerating = isGenerating,
                             streamingText = streamingText,
                             streamingReasoningSummary = streamingReasoningSummary,
@@ -516,6 +521,8 @@ fun OpenCodeWorkspaceShell(
                             onAttachImageUri = { viewModel.attachImageUri(it) },
                             onRemoveAttachedImage = { viewModel.removeAttachedImage(it) },
                             onForkUpToMessage = { viewModel.forkSession(it) },
+                            onRetryLastPrompt = { viewModel.retryLastPrompt() },
+                            onOpenDiffs = { viewModel.selectTab(WorkspaceTab.DIFFS) },
                             onSelectPrimaryAgent = { viewModel.selectPrimaryAgent(it) },
                             onDismissError = { viewModel.clearError() },
                             onResetAntiLoopAndRotate = { viewModel.resetAntiLoopAndRotate() },
