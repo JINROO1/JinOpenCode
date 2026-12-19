@@ -1877,6 +1877,7 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
             ).collect { ev ->
                 when (ev) {
                     is AiStreamEvent.TextDelta -> probeText += ev.delta
+                    is AiStreamEvent.ReasoningSummaryDelta -> Unit
                     is AiStreamEvent.Completed -> if (ev.fullText.isNotBlank()) probeText = ev.fullText
                     is AiStreamEvent.Error -> probeErr = ev.message
                 }
