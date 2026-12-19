@@ -40,7 +40,9 @@ class OpenAiCompatibleClient(
         customSubagents: List<CustomAgentSpec> = emptyList(),
         sessionId: String? = null,
         usesResponsesApi: Boolean = false,
-        modelApiBaseUrl: String? = null
+        modelApiBaseUrl: String? = null,
+        reasoningEffort: String = ModelReasoningEffort.AUTO,
+        allowTools: Boolean = true
     ): Flow<AiStreamEvent> = flow {
         if (provider.requiresApiKey && apiKey.isNullOrBlank()) {
             emit(
@@ -67,13 +69,15 @@ class OpenAiCompatibleClient(
             pluginTools = pluginTools,
             allowSubagents = allowSubagents,
             disabledTools = disabledTools,
-            customSubagents = customSubagents
+            customSubagents = customSubagents,
+            allowTools = allowTools
         )
 
+        val normalizedEffort = ModelReasoningEffort.normalize(reasoningEffort)
         val payload = if (effectiveUsesResponses) {
-            buildResponsesPayload(modelId, messages, openAiTools)
+            buildResponsesPayload(modelId, messages, openAiTools, normalizedEffort)
         } else {
-            buildChatCompletionsPayload(provider, modelId, messages, openAiTools, contextTokens)
+            buildChatCompletionsPayload(provider, modelId, messages, openAiTools, contextTokens, normalizedEffort)
         }
 
         val resolvedAuthToken = when {
@@ -111,6 +115,7 @@ class OpenAiCompatibleClient(
         }
 
         val fullText = StringBuilder()
+        val reasoningSummary = StringBuilder()
         val toolAccumulators = sortedMapOf<Int, MutableToolCall>()
         val responsesToolCallsById = linkedMapOf<String, MutableToolCall>()
 
@@ -150,6 +155,9 @@ class OpenAiCompatibleClient(
                         for (i in 0 until outputArr.length()) {
                             val item = outputArr.optJSONObject(i) ?: continue
                             when (item.optString("type")) {
+                                "reasoning" -> {
+                                    appendReasoningSummary(reasoningSummary, item.optJSONArray("summary"))
+                                }
                                 "message" -> {
                                     val contents = item.optJSONArray("content") ?: continue
                                     for (j in 0 until contents.length()) {
@@ -176,7 +184,7 @@ class OpenAiCompatibleClient(
                             }
                         }
                         val tokens = json.optJSONObject("usage")?.optInt("total_tokens", 0) ?: 0
-                        emit(AiStreamEvent.Completed(fullText.toString(), parsedCalls, tokens))
+                        emit(AiStreamEvent.Completed(fullText.toString(), parsedCalls, tokens, reasoningSummary = reasoningSummary.toString()))
                         return@flow
                     } else {
                         val choice = json.optJSONArray("choices")?.optJSONObject(0)
@@ -187,8 +195,9 @@ class OpenAiCompatibleClient(
                             emit(AiStreamEvent.TextDelta(text))
                         }
                         val parsedCalls = parseNonStreamingToolCalls(msgObj?.optJSONArray("tool_calls"))
+                        val summary = msgObj?.optString("reasoning_summary").orEmpty()
                         val tokens = json.optJSONObject("usage")?.optInt("total_tokens", 0) ?: 0
-                        emit(AiStreamEvent.Completed(fullText.toString(), parsedCalls, tokens))
+                        emit(AiStreamEvent.Completed(fullText.toString(), parsedCalls, tokens, reasoningSummary = summary))
                         return@flow
                     }
                 }
@@ -214,6 +223,13 @@ class OpenAiCompatibleClient(
 
                         if (effectiveUsesResponses) {
                             when (parsedChunk.optString("type")) {
+                                "response.reasoning_summary_text.delta" -> {
+                                    val delta = parsedChunk.optString("delta", "")
+                                    if (delta.isNotBlank() && delta != "null") {
+                                        reasoningSummary.append(delta)
+                                        emit(AiStreamEvent.ReasoningSummaryDelta(delta))
+                                    }
+                                }
                                 "response.output_text.delta" -> {
                                     val delta = parsedChunk.optString("delta", "")
                                     if (delta.isNotEmpty() && delta != "null") {
@@ -245,6 +261,12 @@ class OpenAiCompatibleClient(
                                 }
                                 "response.output_item.done" -> {
                                     val item = parsedChunk.optJSONObject("item")
+                                    if (item?.optString("type") == "reasoning" && reasoningSummary.isEmpty()) {
+                                        appendReasoningSummary(reasoningSummary, item.optJSONArray("summary"))
+                                        if (reasoningSummary.isNotEmpty()) {
+                                            emit(AiStreamEvent.ReasoningSummaryDelta(reasoningSummary.toString()))
+                                        }
+                                    }
                                     if (item?.optString("type") == "function_call") {
                                         val itemKey = item.optString("id").ifBlank {
                                             "idx_${parsedChunk.optInt("output_index", responsesToolCallsById.size)}"
@@ -277,6 +299,11 @@ class OpenAiCompatibleClient(
                             if (contentDelta.isNotEmpty() && contentDelta != "null") {
                                 fullText.append(contentDelta)
                                 emit(AiStreamEvent.TextDelta(contentDelta))
+                            }
+                            val summaryDelta = delta.optString("reasoning_summary", "")
+                            if (summaryDelta.isNotBlank() && summaryDelta != "null") {
+                                reasoningSummary.append(summaryDelta)
+                                emit(AiStreamEvent.ReasoningSummaryDelta(summaryDelta))
                             }
 
                             val tcDeltas = delta.optJSONArray("tool_calls")
@@ -321,7 +348,8 @@ class OpenAiCompatibleClient(
                 AiStreamEvent.Completed(
                     fullText = fullText.toString(),
                     toolCalls = toolCalls,
-                    estimatedTokens = (fullText.length / 4)
+                    estimatedTokens = (fullText.length / 4),
+                    reasoningSummary = reasoningSummary.toString()
                 )
             )
         } catch (ioe: IOException) {
@@ -329,12 +357,13 @@ class OpenAiCompatibleClient(
         }
     }.flowOn(Dispatchers.IO)
 
-    private fun buildChatCompletionsPayload(
+    internal fun buildChatCompletionsPayload(
         provider: OpenCodeProvider,
         modelId: String,
         messages: List<ChatTurnMessage>,
         openAiTools: JSONArray,
-        contextTokens: Int
+        contextTokens: Int,
+        reasoningEffort: String
     ): JSONObject {
         val messagesJson = JSONArray()
         for (msg in messages) {
@@ -386,18 +415,24 @@ class OpenAiCompatibleClient(
             put("model", modelId)
             put("messages", messagesJson)
             put("stream", true)
-            put("tools", openAiTools)
-            put("tool_choice", "auto")
+            if (openAiTools.length() > 0) {
+                put("tools", openAiTools)
+                put("tool_choice", "auto")
+            }
+            if (reasoningEffort != ModelReasoningEffort.AUTO && provider.id != "ollama") {
+                put("reasoning_effort", reasoningEffort)
+            }
             if (provider.id == "ollama") {
                 put("options", JSONObject().put("num_ctx", contextTokens.coerceIn(4_096, 262_144)))
             }
         }
     }
 
-    private fun buildResponsesPayload(
+    internal fun buildResponsesPayload(
         modelId: String,
         messages: List<ChatTurnMessage>,
-        openAiTools: JSONArray
+        openAiTools: JSONArray,
+        reasoningEffort: String
     ): JSONObject {
         val systemInstructions = messages.filter { it.role == "system" }.joinToString("\n") { it.content }
         val inputItems = JSONArray()
@@ -479,8 +514,28 @@ class OpenAiCompatibleClient(
                 put("tools", responseTools)
                 put("tool_choice", "auto")
             }
+            if (reasoningEffort != ModelReasoningEffort.AUTO) {
+                put("reasoning", JSONObject().put("effort", reasoningEffort).put("summary", "auto"))
+            }
             put("stream", true)
         }
+    }
+
+    private fun appendReasoningSummary(target: StringBuilder, summaryParts: JSONArray?) {
+        val summary = parseReasoningSummary(summaryParts)
+        if (summary.isNotBlank()) {
+            if (target.isNotEmpty()) target.append('\n')
+            target.append(summary)
+        }
+    }
+
+    internal fun parseReasoningSummary(summaryParts: JSONArray?): String {
+        if (summaryParts == null) return ""
+        return (0 until summaryParts.length()).mapNotNull { index ->
+            val part = summaryParts.optJSONObject(index) ?: return@mapNotNull null
+            if (part.optString("type") != "summary_text") return@mapNotNull null
+            part.optString("text").takeIf { it.isNotBlank() }
+        }.joinToString("\n")
     }
 
     private fun parseNonStreamingToolCalls(array: JSONArray?): List<ToolCallRequest> {

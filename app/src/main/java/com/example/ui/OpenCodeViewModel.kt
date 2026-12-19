@@ -39,6 +39,7 @@ import com.example.ai.McpTransport
 import com.example.ai.OpenCodeModel
 import com.example.ai.OpenCodeProvider
 import com.example.ai.ProviderCatalog
+import com.example.ai.ModelReasoningEffort
 import com.example.ai.ProviderProtocol
 import com.example.ai.ToolCallRequest
 import com.example.data.AgentMode
@@ -80,6 +81,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
@@ -252,6 +254,8 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
 
     private val _streamingText = MutableStateFlow("")
     val streamingText: StateFlow<String> = _streamingText.asStateFlow()
+    private val _streamingReasoningSummary = MutableStateFlow("")
+    val streamingReasoningSummary: StateFlow<String> = _streamingReasoningSummary.asStateFlow()
 
     private val _activeToolBanner = MutableStateFlow<String?>(null)
     val activeToolBanner: StateFlow<String?> = _activeToolBanner.asStateFlow()
@@ -714,6 +718,13 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                 )
             )
             _statusToast.value = "Modelo activo: $modelId"
+        }
+    }
+
+    fun setModelReasoningEffort(providerId: String, modelId: String, effort: String) {
+        viewModelScope.launch {
+            preferences.setReasoningEffort(providerId, modelId, effort)
+            _statusToast.value = "Esfuerzo del modelo: ${ModelReasoningEffort.normalize(effort).uppercase()}"
         }
     }
 
@@ -1265,6 +1276,7 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
             _agentError.value = null
             _isGenerating.value = true
             _streamingText.value = ""
+            _streamingReasoningSummary.value = ""
 
             try {
                 val sessionId = _activeSessionId.value ?: createSessionRecord().id
@@ -1343,45 +1355,76 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                     modeDefinition = selectedPluginMode
                 )
                 var totalTokensAdded = 0
-                var toolIteration = 0
+                var emptyResponses = 0
                 var turnRotationCount = 0
-                val maxToolIterations = 12
                 val maxTurnRotations = 4
                 val repeatedFailingCalls = mutableMapOf<String, Int>()
 
-                while (toolIteration < maxToolIterations) {
+                while (true) {
+                    val allowToolsThisTurn = true
                     var completedEvent: AiStreamEvent.Completed? = null
                     var streamError: String? = null
-                    _streamingText.value = ""
+                    var streamRetryCount = 0
                     val activeMcpTools = _discoveredMcpTools.value
                     val activePluginTools = _pluginState.value.tools
 
-                    aiRepository.streamTurn(
-                        provider = provider,
-                        modelId = modelId,
-                        apiKey = apiKey,
-                        customBaseUrl = customUrl,
-                        mode = mode,
-                        messages = history,
-                        mcpTools = activeMcpTools,
-                        pluginTools = activePluginTools,
-                        allowSubagents = true,
-                        disabledTools = effectiveDisabledTools,
-                        contextTokens = resolvedModel.contextTokens,
-                        maxOutputTokens = resolvedModel.maxOutputTokens,
-                        customSubagents = currentAgentSpecs,
-                        sessionId = sessionId,
-                        usesResponsesApi = resolvedModel.usesResponsesApi,
-                        modelApiBaseUrl = resolvedModel.apiBaseUrl
-                    ).collect { event ->
-                        when (event) {
-                            is AiStreamEvent.TextDelta -> {
-                                _streamingText.value += event.delta
-                                localServer.broadcastEvent("message.part.updated", JSONObject().put("delta", event.delta))
+                    while (true) {
+                        completedEvent = null
+                        streamError = null
+                        _streamingText.value = ""
+                        _streamingReasoningSummary.value = ""
+                        try {
+                            aiRepository.streamTurn(
+                                provider = provider,
+                                modelId = modelId,
+                                apiKey = apiKey,
+                                customBaseUrl = customUrl,
+                                mode = mode,
+                                messages = history,
+                                mcpTools = activeMcpTools,
+                                pluginTools = activePluginTools,
+                                allowSubagents = true,
+                                disabledTools = effectiveDisabledTools,
+                                contextTokens = resolvedModel.contextTokens,
+                                maxOutputTokens = resolvedModel.maxOutputTokens,
+                                customSubagents = currentAgentSpecs,
+                                sessionId = sessionId,
+                                usesResponsesApi = resolvedModel.usesResponsesApi,
+                                modelApiBaseUrl = resolvedModel.apiBaseUrl,
+                                reasoningEffort = if (resolvedModel.supportsReasoningEffort) {
+                                    prefs.reasoningEffortFor(provider.id, modelId)
+                                } else ModelReasoningEffort.AUTO,
+                                allowTools = allowToolsThisTurn
+                            ).collect { event ->
+                                when (event) {
+                                    is AiStreamEvent.TextDelta -> {
+                                        _streamingText.value += event.delta
+                                        localServer.broadcastEvent("message.part.updated", JSONObject().put("delta", event.delta))
+                                    }
+                                    is AiStreamEvent.ReasoningSummaryDelta -> _streamingReasoningSummary.value += event.delta
+                                    is AiStreamEvent.Completed -> {
+                                        completedEvent = event
+                                        if (event.reasoningSummary.isNotBlank()) _streamingReasoningSummary.value = event.reasoningSummary
+                                    }
+                                    is AiStreamEvent.Error -> streamError = event.message
+                                }
                             }
-                            is AiStreamEvent.Completed -> completedEvent = event
-                            is AiStreamEvent.Error -> streamError = event.message
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (err: Exception) {
+                            streamError = err.localizedMessage ?: err.javaClass.simpleName
                         }
+
+                        val error = streamError
+                        if (error != null && streamRetryCount < 2 && isRetryableAgentStreamError(error)) {
+                            streamRetryCount++
+                            _streamingText.value = ""
+                            _streamingReasoningSummary.value = ""
+                            _activeToolBanner.value = "Fallo temporal del proveedor; reintentando (${streamRetryCount}/2)..."
+                            delay(700L * streamRetryCount)
+                            continue
+                        }
+                        break
                     }
 
                     if (streamError != null) {
@@ -1416,13 +1459,14 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
 
                         if (!shouldRotateAndContinue) {
                             val partial = _streamingText.value.trim()
-                            if (partial.isNotBlank()) {
+                            if (partial.isNotBlank() || _streamingReasoningSummary.value.isNotBlank()) {
                                 dao.insertMessage(
                                     MessageEntity(
                                         id = UUID.randomUUID().toString(),
                                         sessionId = sessionId,
                                         role = MessageRole.ASSISTANT.name,
-                                        content = partial
+                                        content = partial,
+                                        reasoningSummary = _streamingReasoningSummary.value
                                     )
                                 )
                             }
@@ -1486,16 +1530,19 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                         }
                         egressManager.refreshDetection(rotationCfg.mode)
 
-                        if (partialOutput.isNotBlank()) {
+                        if (partialOutput.isNotBlank() || _streamingReasoningSummary.value.isNotBlank()) {
                             dao.insertMessage(
                                 MessageEntity(
                                     id = UUID.randomUUID().toString(),
                                     sessionId = sessionId,
                                     role = MessageRole.ASSISTANT.name,
-                                    content = partialOutput
+                                    content = partialOutput,
+                                    reasoningSummary = _streamingReasoningSummary.value
                                 )
                             )
-                            history.add(ChatTurnMessage(role = "assistant", content = partialOutput))
+                            if (partialOutput.isNotBlank()) {
+                                history.add(ChatTurnMessage(role = "assistant", content = partialOutput))
+                            }
                             val resumePrompt = rotationCfg.resumeMsg.ifBlank { "continue" }
                             dao.insertMessage(
                                 MessageEntity(
@@ -1521,21 +1568,42 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                         )
                         _agentError.value = null
                         _streamingText.value = ""
+                        _streamingReasoningSummary.value = ""
                         _activeToolBanner.value = "Reanudando en esta sesión con IP ${outcome.newIp ?: ""}..."
                         continue
                     }
 
-                    toolIteration++
                     val effectiveDone = completedEvent ?: if (_streamingText.value.isNotBlank()) {
                         AiStreamEvent.Completed(
                             fullText = _streamingText.value.trim(),
                             toolCalls = emptyList(),
-                            estimatedTokens = (_streamingText.value.length / 4).coerceAtLeast(1)
+                            estimatedTokens = (_streamingText.value.length / 4).coerceAtLeast(1),
+                            reasoningSummary = _streamingReasoningSummary.value
                         )
                     } else null
 
-                    val done = effectiveDone ?: break
+                    if (effectiveDone == null) {
+                        emptyResponses = (emptyResponses + 1).coerceAtMost(10)
+                        if (emptyResponses == 1) {
+                            history.add(ChatTurnMessage(role = "user", content = "La solicitud anterior no produjo texto ni herramientas. Continúa la tarea y devuelve una respuesta final; si necesitas actuar, usa las herramientas disponibles."))
+                        }
+                        _activeToolBanner.value = "El proveedor no devolvió contenido; reintentando (${emptyResponses})..."
+                        delay((1_000L * emptyResponses.coerceAtMost(10)).coerceAtMost(10_000L))
+                        continue
+                    }
+                    val done = effectiveDone
                     totalTokensAdded += done.estimatedTokens
+
+                    if (done.toolCalls.isEmpty() && done.fullText.isBlank()) {
+                        emptyResponses = (emptyResponses + 1).coerceAtMost(10)
+                        if (emptyResponses == 1) {
+                            history.add(ChatTurnMessage(role = "user", content = "La respuesta quedó vacía después de procesar el turno anterior. Continúa desde los resultados ya disponibles y entrega un resumen final."))
+                        }
+                        _activeToolBanner.value = "Respuesta vacía; reintentando (${emptyResponses})..."
+                        delay((1_000L * emptyResponses.coerceAtMost(10)).coerceAtMost(10_000L))
+                        continue
+                    }
+                    emptyResponses = 0
 
                     if (done.toolCalls.isEmpty()) {
                         dao.insertMessage(
@@ -1544,6 +1612,7 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                                 sessionId = sessionId,
                                 role = MessageRole.ASSISTANT.name,
                                 content = done.fullText.ifBlank { "(respuesta vacía)" },
+                                reasoningSummary = done.reasoningSummary,
                                 isNotice = done.isPlaceholderNotice
                             )
                         )
@@ -1571,7 +1640,15 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                         val beforeHook = if (modeBlocked) {
                             com.example.agent.BeforeToolHookResult()
                         } else {
-                            pluginHost.runBeforeToolHooks(sessionId, tc.name, tc.argumentsJson)
+                            try {
+                                pluginHost.runBeforeToolHooks(sessionId, tc.name, tc.argumentsJson)
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (error: Exception) {
+                                com.example.agent.BeforeToolHookResult(
+                                    blockedReason = "Error en hook plugin antes de ${tc.name}: ${error.localizedMessage ?: error.javaClass.simpleName}. La herramienta no se ejecutó."
+                                )
+                            }
                         }
                         val effectiveTc = if (!beforeHook.updatedArgsJson.isNullOrBlank()) {
                             tc.copy(argumentsJson = beforeHook.updatedArgsJson)
@@ -1635,20 +1712,30 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                                             summaryLabel = "${effectiveTc.name} denegado"
                                         )
                                     } else {
-                                        runSingleToolCall(
-                                            sessionId, effectiveTc, provider, modelId, apiKey, customUrl,
-                                            allMcpServers, activeMcpTools, activePluginTools, agentAwareCfg, sessionWorkPath
-                                        )
+                                        runToolSafely {
+                                            runSingleToolCall(
+                                                sessionId, effectiveTc, provider, modelId, apiKey, customUrl,
+                                                allMcpServers, activeMcpTools, activePluginTools, agentAwareCfg, sessionWorkPath
+                                            )
+                                        }
                                     }
                                 }
-                                ToolPermissionAction.ALLOW -> runSingleToolCall(
-                                    sessionId, effectiveTc, provider, modelId, apiKey, customUrl,
-                                    allMcpServers, activeMcpTools, activePluginTools, agentAwareCfg, sessionWorkPath
-                                )
+                                ToolPermissionAction.ALLOW -> runToolSafely {
+                                    runSingleToolCall(
+                                        sessionId, effectiveTc, provider, modelId, apiKey, customUrl,
+                                        allMcpServers, activeMcpTools, activePluginTools, agentAwareCfg, sessionWorkPath
+                                    )
+                                }
                             }
                         }
 
-                        var afterOutput = pluginHost.runAfterToolHooks(sessionId, effectiveTc.name, outcome.output)
+                        var afterOutput = try {
+                            pluginHost.runAfterToolHooks(sessionId, effectiveTc.name, outcome.output)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (error: Exception) {
+                            "${outcome.output}\n\n[Plugin hook error] ${error.localizedMessage ?: error.javaClass.simpleName}"
+                        }
                         if (outcome.isError) {
                             val newCount = prevFailures + 1
                             repeatedFailingCalls[callFingerprint] = newCount
@@ -1689,9 +1776,25 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                             sessionId = sessionId,
                             role = MessageRole.ASSISTANT.name,
                             content = done.fullText,
-                            toolCallsJson = ToolCallSerialization.encode(uiToolRecords)
+                            toolCallsJson = ToolCallSerialization.encode(uiToolRecords),
+                            reasoningSummary = done.reasoningSummary
                         )
                     )
+                    maybeAutoCompactHistory(sessionId, provider, resolvedModel, apiKey, customUrl)
+                    val refreshedHistory = buildInitialConversation(
+                        sessionId = sessionId,
+                        mode = mode,
+                        latestPrompt = effectivePrompt,
+                        latestImages = imagesToSend,
+                        projectConfig = currentCfg,
+                        projectPathDebian = sessionWorkPath,
+                        contextTokens = resolvedModel.contextTokens,
+                        maxOutputTokens = resolvedModel.maxOutputTokens,
+                        primaryAgentSpec = activePrimaryAgent,
+                        modeDefinition = selectedPluginMode
+                    )
+                    history.clear()
+                    history.addAll(refreshedHistory)
                     refreshWorkspaceFiles()
                     _activeToolBanner.value = null
                 }
@@ -1723,6 +1826,7 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
             } finally {
                 _isGenerating.value = false
                 _streamingText.value = ""
+                _streamingReasoningSummary.value = ""
                 _activeToolBanner.value = null
                 _pendingPermission.value = null
                 _pendingQuestion.value = null
@@ -1841,9 +1945,17 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
         val allMsgs = dao.getMessagesOnce(sessionId)
         if (allMsgs.size < 4) return
 
+        fun estimateStoredMessageTokens(message: MessageEntity): Int {
+            val contentTokens = (message.content.length / 4) + 24
+            val toolOutputTokens = if (message.role == MessageRole.ASSISTANT.name && message.toolCallsJson.isNotBlank()) {
+                ToolCallSerialization.decode(message.toolCallsJson).sumOf { (it.output.length / 4) + 16 }
+            } else 0
+            return contentTokens + toolOutputTokens
+        }
+
         val usableContextTokens = (resolvedModel.contextTokens - resolvedModel.maxOutputTokens).coerceAtLeast(16_000)
         val compactionTriggerTokens = (usableContextTokens * 0.85).toInt()
-        val totalEstimatedTokens = allMsgs.sumOf { (it.content.length / 4) + 24 }
+        val totalEstimatedTokens = allMsgs.sumOf(::estimateStoredMessageTokens)
         if (!force && totalEstimatedTokens < compactionTriggerTokens) return
 
         // OpenCode default compaction keep buffer: ~15,000 recent tokens
@@ -1851,7 +1963,7 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
         var keptTokens = 0
         var splitIndex = allMsgs.size
         for (i in allMsgs.indices.reversed()) {
-            val est = (allMsgs[i].content.length / 4) + 24
+            val est = estimateStoredMessageTokens(allMsgs[i])
             if (keptTokens + est > keepRecentTokenBudget && (allMsgs.size - i) >= 2) break
             keptTokens += est
             splitIndex = i
@@ -1861,7 +1973,12 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
         val recentKeep = allMsgs.drop(safeSplit)
 
         val transcript = toSummarize.joinToString("\n") { m ->
-            "${m.role}: ${m.content.take(900)}"
+            val toolOutput = if (m.role == MessageRole.ASSISTANT.name && m.toolCallsJson.isNotBlank()) {
+                ToolCallSerialization.decode(m.toolCallsJson).joinToString("\n") { tool ->
+                    "tool ${tool.name} (${if (tool.isError) "error" else "ok"}): ${tool.output.take(900)}"
+                }
+            } else ""
+            "${m.role}: ${m.content.take(900)}\n$toolOutput"
         }.take(24_000)
 
         var summary = ""
@@ -1908,6 +2025,29 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
             )
         )
         recentKeep.forEach { dao.insertMessage(it) }
+    }
+
+    private suspend fun runToolSafely(block: suspend () -> ToolExecutionOutcome): ToolExecutionOutcome {
+        return try {
+            block()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            ToolExecutionOutcome(
+                output = "La herramienta falló con una excepción: ${error.localizedMessage ?: error.javaClass.simpleName}. Revisa el error y cambia de estrategia.",
+                isError = true,
+                summaryLabel = "herramienta falló"
+            )
+        }
+    }
+
+    private fun isRetryableAgentStreamError(message: String): Boolean {
+        val normalized = message.lowercase()
+        return listOf(
+            "timeout", "timed out", "connection reset", "connection refused", "unexpected end",
+            "eof", "socket", "network", "temporarily unavailable", "http 500", "http 502",
+            "http 503", "http 504", "bad gateway", "gateway timeout"
+        ).any(normalized::contains)
     }
 
     private suspend fun runSingleToolCall(

@@ -14,7 +14,10 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import com.example.egress.ProxyRouterHolder
+import java.io.BufferedReader
 import java.io.IOException
+import java.io.InputStreamReader
+import java.nio.charset.StandardCharsets
 
 class AnthropicClient(
     private val httpClient: OkHttpClient = ProxyRouterHolder.buildDynamicClient(
@@ -34,7 +37,8 @@ class AnthropicClient(
         allowSubagents: Boolean = true,
         disabledTools: Set<String> = emptySet(),
         maxOutputTokens: Int = 16_384,
-        customSubagents: List<CustomAgentSpec> = emptyList()
+        customSubagents: List<CustomAgentSpec> = emptyList(),
+        allowTools: Boolean = true
     ): Flow<AiStreamEvent> = flow {
         if (apiKey.isNullOrBlank()) {
             emit(AiStreamEvent.Error("Anthropic requiere una API key. Configúrala en Modelos."))
@@ -119,7 +123,8 @@ class AnthropicClient(
             pluginTools = pluginTools,
             allowSubagents = allowSubagents,
             disabledTools = disabledTools,
-            customSubagents = customSubagents
+            customSubagents = customSubagents,
+            allowTools = allowTools
         )
         val anthropicTools = JSONArray()
         for (i in 0 until openAiTools.length()) {
@@ -149,14 +154,16 @@ class AnthropicClient(
         val payload = JSONObject().apply {
             put("model", modelId)
             put("max_tokens", maxOutputTokens.coerceIn(4_096, 64_000))
+            put("stream", true)
             if (systemBlocks.length() > 0) put("system", systemBlocks)
             put("messages", anthropicMessages)
-            put("tools", anthropicTools)
+            if (anthropicTools.length() > 0) put("tools", anthropicTools)
         }
 
         val request = Request.Builder()
             .url("$baseUrl/messages")
             .header("Content-Type", "application/json")
+            .header("Accept", "text/event-stream")
             .header("x-api-key", apiKey.trim())
             .header("anthropic-version", "2023-06-01")
             .header("anthropic-beta", "prompt-caching-2024-07-31")
@@ -165,45 +172,114 @@ class AnthropicClient(
 
         try {
             httpClient.newCall(request).execute().use { resp ->
-                val raw = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
+                    val raw = resp.body?.string().orEmpty()
                     emit(AiStreamEvent.Error("HTTP ${resp.code} desde Anthropic: ${raw.take(220)}"))
                     return@flow
                 }
-                val json = JSONObject(raw)
-                val content = json.optJSONArray("content") ?: JSONArray()
-                val textBuilder = StringBuilder()
-                val toolCalls = mutableListOf<ToolCallRequest>()
+                val body = resp.body
+                if (body == null) {
+                    emit(AiStreamEvent.Error("Anthropic devolvió un stream vacío"))
+                    return@flow
+                }
 
-                for (i in 0 until content.length()) {
-                    val block = content.optJSONObject(i) ?: continue
-                    when (block.optString("type")) {
-                        "text" -> {
-                            val t = block.optString("text")
-                            if (t.isNotEmpty()) {
-                                textBuilder.append(t)
-                                emit(AiStreamEvent.TextDelta(t))
+                val textBuilder = StringBuilder()
+                val toolBlocks = sortedMapOf<Int, AnthropicToolAccumulator>()
+                var inputTokens = 0
+                var outputTokens = 0
+                var completed = false
+                var streamFailure: String? = null
+
+                BufferedReader(InputStreamReader(body.byteStream(), StandardCharsets.UTF_8)).use { reader ->
+                    var line: String?
+                    while (reader.readLine().also { line = it } != null) {
+                        val trimmed = line?.trim().orEmpty()
+                        if (!trimmed.startsWith("data:")) continue
+                        val data = trimmed.removePrefix("data:").trim()
+                        if (data.isEmpty() || data == "[DONE]") continue
+                        val event = runCatching { JSONObject(data) }.getOrNull() ?: continue
+
+                        when (event.optString("type")) {
+                            "message_start" -> {
+                                inputTokens = event.optJSONObject("message")
+                                    ?.optJSONObject("usage")?.optInt("input_tokens", 0) ?: 0
                             }
-                        }
-                        "tool_use" -> {
-                            toolCalls.add(
-                                ToolCallRequest(
-                                    id = block.optString("id"),
-                                    name = block.optString("name"),
-                                    argumentsJson = block.optJSONObject("input")?.toString() ?: "{}"
+                            "content_block_start" -> {
+                                val block = event.optJSONObject("content_block") ?: continue
+                                if (block.optString("type") == "tool_use") {
+                                    val index = event.optInt("index", toolBlocks.size)
+                                    val accumulator = toolBlocks.getOrPut(index) { AnthropicToolAccumulator() }
+                                    accumulator.id = block.optString("id")
+                                    accumulator.name = block.optString("name")
+                                    block.optJSONObject("input")?.takeIf { it.length() > 0 }?.let {
+                                        accumulator.initialInput = it.toString()
+                                    }
+                                }
+                            }
+                            "content_block_delta" -> {
+                                val delta = event.optJSONObject("delta") ?: continue
+                                when (delta.optString("type")) {
+                                    "text_delta" -> {
+                                        val text = delta.optString("text")
+                                        if (text.isNotEmpty()) {
+                                            textBuilder.append(text)
+                                            emit(AiStreamEvent.TextDelta(text))
+                                        }
+                                    }
+                                    "input_json_delta" -> {
+                                        val index = event.optInt("index", 0)
+                                        val accumulator = toolBlocks.getOrPut(index) { AnthropicToolAccumulator() }
+                                        accumulator.arguments.append(delta.optString("partial_json"))
+                                    }
+                                }
+                            }
+                            "message_delta" -> {
+                                outputTokens = event.optJSONObject("usage")?.optInt("output_tokens", outputTokens)
+                                    ?: outputTokens
+                            }
+                            "error" -> {
+                                val error = event.optJSONObject("error")
+                                streamFailure = "Anthropic stream error: ${error?.optString("message").orEmpty().ifBlank { data.take(220) }}"
+                                break
+                            }
+                            "message_stop" -> {
+                                val calls = toolBlocks.mapNotNull { (_, block) ->
+                                    if (block.id.isBlank() || block.name.isBlank()) return@mapNotNull null
+                                    ToolCallRequest(
+                                        id = block.id,
+                                        name = block.name,
+                                        argumentsJson = block.arguments.toString().ifBlank { block.initialInput }
+                                    )
+                                }
+                                emit(
+                                    AiStreamEvent.Completed(
+                                        fullText = textBuilder.toString(),
+                                        toolCalls = calls,
+                                        estimatedTokens = inputTokens + outputTokens
+                                    )
                                 )
-                            )
+                                completed = true
+                                break
+                            }
                         }
                     }
                 }
 
-                val usage = json.optJSONObject("usage")
-                val totalTokens = (usage?.optInt("input_tokens", 0) ?: 0) +
-                    (usage?.optInt("output_tokens", 0) ?: 0)
-                emit(AiStreamEvent.Completed(textBuilder.toString(), toolCalls, totalTokens))
+                if (streamFailure != null) {
+                    emit(AiStreamEvent.Error(streamFailure!!))
+                } else if (!completed) {
+                    emit(AiStreamEvent.Error("Anthropic stream terminó antes del evento message_stop (unexpected end of stream)"))
+                }
             }
         } catch (ioe: IOException) {
             emit(AiStreamEvent.Error("${ioe.javaClass.simpleName}: ${ioe.message ?: ioe.localizedMessage ?: "error de red/TLS"}"))
         }
     }.flowOn(Dispatchers.IO)
+}
+
+private class AnthropicToolAccumulator {
+    var id: String = ""
+    var name: String = ""
+    var initialInput: String = "{}"
+    val arguments = StringBuilder()
 }

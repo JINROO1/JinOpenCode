@@ -5,7 +5,9 @@
 ## Contratos
 
 - Mensajes: `ChatTurnMessage` conserva roles, IDs de herramientas, tool calls e imágenes.
-- Eventos de stream: `TextDelta`, `Completed` y `Error`; el ViewModel acumula texto y tool calls y continúa el loop.
+- Eventos de stream: `TextDelta`, `ReasoningSummaryDelta`, `Completed` y `Error`; el ViewModel acumula texto, resumen público del proveedor y tool calls y continúa el loop. Las rondas de herramientas no tienen un tope fijo: cada resultado vuelve al modelo hasta que emite una respuesta final o el usuario cancela. Se mantienen permisos y protección anti-loop para llamadas idénticas que fallan repetidamente. Nunca mostrar `reasoning_content` ni trazas privadas; las tarjetas plegables solo aceptan campos explícitos de resumen.
+- El texto visible debe emitirse incrementalmente mientras llegan los eventos SSE. OpenAI-compatible/Responses y Bansos ya procesan deltas; Anthropic Messages usa `stream: true` y procesa `content_block_delta`. No acumular el cuerpo completo de una respuesta SSE antes de notificar `TextDelta`.
+- El esfuerzo (`auto`, `low`, `medium`, `high`) se guarda por proveedor/modelo y solo se envía si el catálogo marca ese modelo como compatible: `reasoning_effort` en Chat Completions y `reasoning.effort` en Responses.
 - Schemas: `OpenCodeToolSchemas`; pasar herramientas plugin/MCP y `disabledTools` al provider, sin omitir los controles del executor.
 - Credenciales/configuración pertenecen al estado de preferencias/provider; no escribir tokens en logs, URLs, documentación o mensajes.
 

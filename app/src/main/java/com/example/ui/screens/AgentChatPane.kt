@@ -129,6 +129,7 @@ fun AgentChatPane(
     activeModelLabel: String,
     isGenerating: Boolean,
     streamingText: String,
+    streamingReasoningSummary: String = "",
     activeToolBanner: String?,
     pendingPermission: PendingPermissionPrompt?,
     pendingQuestion: PendingAgentQuestion? = null,
@@ -160,7 +161,7 @@ fun AgentChatPane(
         }
     }
 
-    LaunchedEffect(messages.size, streamingText.length) {
+    LaunchedEffect(messages.size, streamingText.length, streamingReasoningSummary.length) {
         val total = messages.size + if (streamingText.isNotEmpty()) 1 else 0
         if (total > 0) {
             listState.animateScrollToItem((total - 1).coerceAtLeast(0))
@@ -205,6 +206,7 @@ fun AgentChatPane(
                 item {
                     StreamingAssistantCard(
                         streamingText = streamingText,
+                        reasoningSummary = streamingReasoningSummary,
                         activeToolBanner = activeToolBanner,
                         mode = mode
                     )
@@ -841,6 +843,11 @@ private fun MessageCard(
                 }
             }
 
+            if (role == MessageRole.ASSISTANT && msg.reasoningSummary.isNotBlank()) {
+                Spacer(Modifier.height(8.dp))
+                ReasoningSummaryCard(summary = msg.reasoningSummary)
+            }
+
             if (toolCalls.isNotEmpty()) {
                 Spacer(Modifier.height(10.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1120,8 +1127,48 @@ private fun ToolExecutionCard(record: ToolCallUiRecord) {
 }
 
 @Composable
+private fun ReasoningSummaryCard(summary: String, testTag: String = "reasoning_summary_card") {
+    val palette = LocalOpenCodePalette.current
+    var expanded by rememberSaveable(testTag) { mutableStateOf(false) }
+    Surface(
+        color = ObsidianBg,
+        border = BorderStroke(1.dp, palette.border),
+        shape = RoundedCornerShape(8.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { expanded = !expanded }
+            .testTag(testTag)
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.Description, contentDescription = null, tint = palette.secondaryAccent, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(7.dp))
+                Text("Resumen de razonamiento", style = MaterialTheme.typography.labelMedium, color = TextSecondary, modifier = Modifier.weight(1f))
+                Icon(
+                    imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = if (expanded) "Contraer resumen de razonamiento" else "Expandir resumen de razonamiento",
+                    tint = TextMuted,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            AnimatedVisibility(visible = expanded) {
+                SelectionContainer {
+                    Text(
+                        text = summary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary,
+                        modifier = Modifier.padding(top = 8.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun StreamingAssistantCard(
     streamingText: String,
+    reasoningSummary: String,
     activeToolBanner: String?,
     mode: AgentMode
 ) {
@@ -1155,6 +1202,10 @@ private fun StreamingAssistantCard(
                     style = MaterialTheme.typography.bodyLarge,
                     color = TextPrimary
                 )
+            }
+            if (reasoningSummary.isNotBlank()) {
+                Spacer(Modifier.height(8.dp))
+                ReasoningSummaryCard(reasoningSummary, testTag = "streaming_reasoning_summary_card")
             }
         }
     }

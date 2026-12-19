@@ -34,8 +34,20 @@ data class OpenCodeModel(
     val contextWindow: String = ProviderCatalog.formatContextWindow(contextTokens),
     val badge: String = if (isFree) "FREE" else "API",
     val usesResponsesApi: Boolean = false,
-    val apiBaseUrl: String? = null
+    val apiBaseUrl: String? = null,
+    val supportsReasoningEffort: Boolean = false
 )
+
+object ModelReasoningEffort {
+    const val AUTO = "auto"
+    const val LOW = "low"
+    const val MEDIUM = "medium"
+    const val HIGH = "high"
+    val options = listOf(AUTO, LOW, MEDIUM, HIGH)
+
+    fun normalize(value: String?): String = value?.trim()?.lowercase()
+        ?.takeIf { it in options } ?: AUTO
+}
 
 data class OpenCodeProvider(
     val id: String,
@@ -359,7 +371,8 @@ object ProviderCatalog {
                     contextTokens = 131_072,
                     maxOutputTokens = 32_768,
                     usesResponsesApi = true,
-                    apiBaseUrl = "https://opencode.ai/inference/openai/v1"
+                    apiBaseUrl = "https://opencode.ai/inference/openai/v1",
+                    supportsReasoningEffort = true
                 ),
                 OpenCodeModel(
                     id = "subq-savant-1.4-free",
@@ -369,7 +382,8 @@ object ProviderCatalog {
                     contextTokens = 131_072,
                     maxOutputTokens = 32_768,
                     usesResponsesApi = true,
-                    apiBaseUrl = "https://opencode.ai/inference/openai/v1"
+                    apiBaseUrl = "https://opencode.ai/inference/openai/v1",
+                    supportsReasoningEffort = true
                 ),
                 OpenCodeModel(
                     id = "nemotron-3-ultra-free",
@@ -385,7 +399,8 @@ object ProviderCatalog {
                     providerId = "opencode_zen",
                     isFree = true,
                     contextTokens = 400_000,
-                    maxOutputTokens = 128_000
+                    maxOutputTokens = 128_000,
+                    supportsReasoningEffort = true
                 ),
                 OpenCodeModel(
                     id = "kimi-k2.5-free",
@@ -620,7 +635,8 @@ object ProviderCatalog {
                     providerId = "openai",
                     isFree = false,
                     contextTokens = 400_000,
-                    maxOutputTokens = 128_000
+                    maxOutputTokens = 128_000,
+                    supportsReasoningEffort = true
                 ),
                 OpenCodeModel(
                     id = "gpt-4.1",
@@ -636,7 +652,8 @@ object ProviderCatalog {
                     providerId = "openai",
                     isFree = false,
                     contextTokens = 200_000,
-                    maxOutputTokens = 100_000
+                    maxOutputTokens = 100_000,
+                    supportsReasoningEffort = true
                 ),
                 OpenCodeModel(
                     id = "gpt-4o-mini",
@@ -982,6 +999,10 @@ object ProviderCatalog {
                     }
                     val usesResponses = chatObj == null && responsesObj != null
                     val apiBase = (chatObj ?: responsesObj)?.optString("base_url")?.takeIf { it.isNotBlank() }
+                    val supportsReasoningEffort = supportsReasoningEffortParameter(obj) ||
+                        supportsReasoningEffortParameter(apiObj ?: JSONObject()) ||
+                        supportsReasoningEffortParameter(chatObj ?: JSONObject()) ||
+                        supportsReasoningEffortParameter(responsesObj ?: JSONObject())
 
                     val costInputPrice = obj.optJSONObject("cost")
                         ?.optJSONObject("text")
@@ -1013,7 +1034,8 @@ object ProviderCatalog {
                             contextWindow = formatContextWindow(parsedCtx),
                             badge = if (isFree) "FREE" else if (provider.id == "ollama") "LOCAL" else "API",
                             usesResponsesApi = usesResponses || (builtIn?.usesResponsesApi == true),
-                            apiBaseUrl = apiBase ?: builtIn?.apiBaseUrl
+                            apiBaseUrl = apiBase ?: builtIn?.apiBaseUrl,
+                            supportsReasoningEffort = supportsReasoningEffort || builtIn?.supportsReasoningEffort == true
                         )
                     )
                 }
@@ -1072,6 +1094,13 @@ object ProviderCatalog {
         return modelsDevCache["$devProvider/$modelId"]
             ?: modelsDevCache["opencode/$modelId"]
             ?: modelsDevCache["*/${modelId.lowercase(Locale.US)}"]
+    }
+
+    private fun supportsReasoningEffortParameter(obj: JSONObject): Boolean {
+        val parameters = obj.optJSONArray("supported_parameters") ?: return false
+        return (0 until parameters.length()).any { index ->
+            parameters.optString(index).lowercase(Locale.US) in setOf("reasoning", "reasoning_effort")
+        }
     }
 
     private fun extractContextTokens(obj: JSONObject): Int? {
