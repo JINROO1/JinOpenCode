@@ -9,7 +9,10 @@ data class ToolCallUiRecord(
     val summary: String,
     val arguments: String,
     val output: String,
-    val isError: Boolean = false
+    val isError: Boolean = false,
+    val durationMillis: Long = 0L,
+    val finishedAtMillis: Long = 0L,
+    val exitCode: Int? = null
 )
 
 data class AgentTodoItem(
@@ -38,6 +41,9 @@ object ToolCallSerialization {
                     put("arguments", rec.arguments)
                     put("output", rec.output)
                     put("isError", rec.isError)
+                    put("durationMillis", rec.durationMillis)
+                    put("finishedAtMillis", rec.finishedAtMillis)
+                    rec.exitCode?.let { put("exitCode", it) }
                 }
             )
         }
@@ -56,7 +62,10 @@ object ToolCallSerialization {
                     summary = obj.optString("summary"),
                     arguments = obj.optString("arguments"),
                     output = obj.optString("output"),
-                    isError = obj.optBoolean("isError", false)
+                    isError = obj.optBoolean("isError", false),
+                    durationMillis = obj.optLong("durationMillis", 0L),
+                    finishedAtMillis = obj.optLong("finishedAtMillis", 0L),
+                    exitCode = if (obj.has("exitCode")) obj.optInt("exitCode") else null
                 )
             }
         }.getOrDefault(emptyList())

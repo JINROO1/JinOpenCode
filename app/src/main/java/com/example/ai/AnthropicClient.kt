@@ -255,7 +255,8 @@ class AnthropicClient(
                                     AiStreamEvent.Completed(
                                         fullText = textBuilder.toString(),
                                         toolCalls = calls,
-                                        estimatedTokens = inputTokens + outputTokens
+                                        estimatedTokens = inputTokens + outputTokens,
+                                        reportedTokens = (inputTokens + outputTokens).takeIf { it > 0 }
                                     )
                                 )
                                 completed = true

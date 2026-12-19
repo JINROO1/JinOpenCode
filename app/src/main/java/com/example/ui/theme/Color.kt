@@ -13,7 +13,8 @@ val ObsidianBorderSubtle = Color(0xFF1C212B)
 
 val TextPrimary = Color(0xFFF3F4F6)
 val TextSecondary = Color(0xFF9CA3AF)
-val TextMuted = Color(0xFF6B7280)
+// Keep secondary labels readable against every dark surface (WCAG AA contrast target).
+val TextMuted = Color(0xFFAAB2BE)
 
 // Brand & Agent Mode Accents
 val OpenCodeAmber = Color(0xFFFF8A3D)

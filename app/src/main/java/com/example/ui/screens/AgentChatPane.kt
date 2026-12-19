@@ -25,12 +25,15 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.text.ClickableText
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Info
@@ -52,6 +55,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -90,8 +94,14 @@ import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
@@ -140,6 +150,8 @@ fun AgentChatPane(
     reasoningEffort: String = "auto",
     contextWindowTokens: Int = 128_000,
     maxOutputTokens: Int = 16_384,
+    providerReportedTokens: Int? = null,
+    providerLatencyMillis: Long? = null,
     isGenerating: Boolean,
     streamingText: String,
     streamingReasoningSummary: String = "",
@@ -158,6 +170,7 @@ fun AgentChatPane(
     onForkUpToMessage: (String) -> Unit = {},
     onRetryLastPrompt: () -> Unit = {},
     onOpenDiffs: () -> Unit = {},
+    onOpenWorkspaceFile: (WorkspaceFileEntry) -> Unit = {},
     onSelectPrimaryAgent: (String?) -> Unit = {},
     onDismissError: () -> Unit,
     onResetAntiLoopAndRotate: () -> Unit = {},
@@ -167,6 +180,10 @@ fun AgentChatPane(
     modifier: Modifier = Modifier
 ) {
     var inputText by rememberSaveable { mutableStateOf("") }
+    var conversationQuery by rememberSaveable { mutableStateOf("") }
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
+    var selectedQuickActions by rememberSaveable { mutableStateOf(listOf("/help", "/compact", "/undo", "/fork")) }
+    var quickActionsMenuExpanded by rememberSaveable { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val listCoroutineScope = rememberCoroutineScope()
     val photoPickerLauncher = rememberLauncherForActivityResult(
@@ -187,20 +204,22 @@ fun AgentChatPane(
     }
     LaunchedEffect(messages.firstOrNull()?.id) {
         followLatest = true
-        val lastIndex = (messages.size + (if (isGenerating) 1 else 0) - 1).coerceAtLeast(0)
-        listState.scrollToItem(lastIndex)
+        if (conversationQuery.isBlank()) {
+            val lastIndex = (messages.size + (if (isGenerating) 1 else 0) - 1).coerceAtLeast(0)
+            listState.scrollToItem(lastIndex)
+        }
     }
     LaunchedEffect(isNearBottom) {
         if (listState.isScrollInProgress) followLatest = isNearBottom
     }
     LaunchedEffect(messages.size, isGenerating) {
-        if (followLatest) {
+        if (followLatest && conversationQuery.isBlank()) {
             val lastIndex = (messages.size + (if (isGenerating) 1 else 0) - 1).coerceAtLeast(0)
             listState.scrollToItem(lastIndex)
         }
     }
     LaunchedEffect(streamingText.length / 48, streamingReasoningSummary.length / 64) {
-        if (isGenerating && followLatest) {
+        if (isGenerating && followLatest && conversationQuery.isBlank()) {
             val lastIndex = (messages.size + 1 - 1).coerceAtLeast(0)
             listState.scrollToItem(lastIndex)
         }
@@ -223,6 +242,15 @@ fun AgentChatPane(
     val contextUsagePercent = ((estimatedHistoryTokens.toFloat() / usableContextTokens) * 100)
         .toInt().coerceIn(0, 100)
     val latestConversationMessageId = messages.lastOrNull { it.role != MessageRole.SYSTEM.name }?.id
+    val visibleMessages = remember(messages, conversationQuery) {
+        val query = conversationQuery.trim()
+        if (query.isEmpty()) messages else messages.filter { message ->
+            listOf(message.content, message.toolCallsJson, message.reasoningSummary)
+                .any { it.contains(query, ignoreCase = true) }
+        }
+    }
+    val currentErrorMatches = !errorMessage.isNullOrBlank() && conversationQuery.isNotBlank() &&
+        errorMessage.contains(conversationQuery.trim(), ignoreCase = true)
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -234,9 +262,47 @@ fun AgentChatPane(
             reasoningEffort = reasoningEffort,
             contextUsagePercent = contextUsagePercent,
             estimatedHistoryTokens = estimatedHistoryTokens,
+            providerReportedTokens = providerReportedTokens,
+            providerLatencyMillis = providerLatencyMillis,
             isGenerating = isGenerating,
             onOpenProviders = onOpenProvidersTab
         )
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (searchOpen) {
+                OutlinedTextField(
+                    value = conversationQuery,
+                    onValueChange = { conversationQuery = it },
+                    modifier = Modifier.weight(1f).testTag("conversation_search"),
+                    singleLine = true,
+                    label = { Text("Buscar en la conversación") },
+                    placeholder = { Text("Texto, comandos, archivos, errores…") },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    trailingIcon = if (conversationQuery.isNotEmpty()) ({
+                        IconButton(onClick = { conversationQuery = "" }) {
+                            Icon(Icons.Default.Clear, contentDescription = "Limpiar búsqueda")
+                        }
+                    }) else null
+                )
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("${visibleMessages.size + if (currentErrorMatches) 1 else 0}/${messages.size + if (conversationQuery.isNotBlank() && !errorMessage.isNullOrBlank()) 1 else 0}", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                    IconButton(
+                        onClick = { searchOpen = false; conversationQuery = "" },
+                        modifier = Modifier.size(40.dp)
+                    ) {
+                        Icon(Icons.Default.Close, contentDescription = "Cerrar búsqueda", tint = TextSecondary)
+                    }
+                }
+            } else {
+                Spacer(Modifier.weight(1f))
+                IconButton(onClick = { searchOpen = true }) {
+                    Icon(Icons.Default.Search, contentDescription = "Buscar en la conversación", tint = palette.secondaryAccent)
+                }
+            }
+        }
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             LazyColumn(
@@ -257,7 +323,33 @@ fun AgentChatPane(
                     }
                 }
 
-                items(messages, key = { it.id }) { msg ->
+                if (currentErrorMatches) {
+                    item(key = "search_error_result") {
+                        Surface(
+                            color = StatusError.copy(alpha = 0.12f),
+                            border = BorderStroke(1.dp, StatusError.copy(alpha = 0.45f)),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(Modifier.padding(12.dp)) {
+                                Text("Error actual", color = StatusError, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                                Spacer(Modifier.height(4.dp))
+                                Text(errorMessage.orEmpty(), color = TextPrimary, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                }
+                if (visibleMessages.isEmpty() && conversationQuery.isNotBlank() && !currentErrorMatches) {
+                    item(key = "search_empty") {
+                        Text(
+                            "No hay mensajes que coincidan con «${conversationQuery.take(80)}».",
+                            color = TextSecondary,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.fillMaxWidth().padding(24.dp)
+                        )
+                    }
+                }
+                items(visibleMessages, key = { it.id }) { msg ->
                     val isLatestAssistant = msg.id == latestConversationMessageId &&
                         msg.role == MessageRole.ASSISTANT.name
                     MessageCard(
@@ -265,7 +357,9 @@ fun AgentChatPane(
                         mode = mode,
                         onForkHere = { onForkUpToMessage(msg.id) },
                         onRetry = if (isLatestAssistant) onRetryLastPrompt else null,
-                        onOpenDiffs = onOpenDiffs
+                        onOpenDiffs = onOpenDiffs,
+                        workspaceFiles = workspaceFiles,
+                        onOpenWorkspaceFile = onOpenWorkspaceFile
                     )
                 }
 
@@ -292,7 +386,7 @@ fun AgentChatPane(
                         .padding(18.dp)
                         .clickable {
                             followLatest = true
-                            val lastIndex = (messages.size + (if (isGenerating) 1 else 0) - 1).coerceAtLeast(0)
+                            val lastIndex = (visibleMessages.size + (if (isGenerating) 1 else 0) + (if (currentErrorMatches) 1 else 0) - 1).coerceAtLeast(0)
                             listCoroutineScope.launch {
                                 listState.animateScrollToItem(lastIndex)
                             }
@@ -434,7 +528,7 @@ fun AgentChatPane(
                         color = palette.surfaceElevated,
                         border = BorderStroke(1.dp, palette.primaryAccent.copy(alpha = 0.6f)),
                         shape = RoundedCornerShape(6.dp),
-                        modifier = Modifier.clickable {
+                        modifier = Modifier.minimumInteractiveComponentSize().clickable {
                             val prefix = inputText.dropLast(lastToken.length)
                             inputText = "$prefix@${fileEntry.relativePath} "
                         }
@@ -524,7 +618,7 @@ fun AgentChatPane(
             "/share", "/agent ", "/rename ", "/theme", "/worktree ", "/serve",
             "/mcp", "/plugins", "/init", "/clear"
         )
-        val quickCommands = setOf("/help", "/compact", "/undo", "/fork")
+        val quickCommands = selectedQuickActions.toSet()
         val slashPrefix = inputText.takeIf { it.startsWith("/") }
             ?.substringBefore(' ')?.lowercase().orEmpty()
         val commandSuggestions = when {
@@ -556,7 +650,7 @@ fun AgentChatPane(
                         color = palette.surface,
                         border = BorderStroke(1.dp, palette.border),
                         shape = RoundedCornerShape(6.dp),
-                        modifier = Modifier.clickable {
+                        modifier = Modifier.minimumInteractiveComponentSize().clickable {
                             if (cmd.endsWith(" ")) {
                                 inputText = cmd
                             } else {
@@ -578,7 +672,7 @@ fun AgentChatPane(
                         color = palette.secondaryContainer.copy(alpha = 0.55f),
                         border = BorderStroke(1.dp, palette.secondaryAccent.copy(alpha = 0.6f)),
                         shape = RoundedCornerShape(6.dp),
-                        modifier = Modifier.clickable { inputText = "/${custom.name} " }
+                        modifier = Modifier.minimumInteractiveComponentSize().clickable { inputText = "/${custom.name} " }
                     ) {
                         Text(
                             text = "/${custom.name}",
@@ -586,6 +680,36 @@ fun AgentChatPane(
                             color = palette.secondaryAccent,
                             modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp)
                         )
+                    }
+                }
+                if (slashPrefix.isEmpty()) {
+                    Box {
+                        IconButton(onClick = { quickActionsMenuExpanded = true }) {
+                            Icon(Icons.Default.MoreVert, contentDescription = "Configurar acciones rápidas", tint = palette.secondaryAccent)
+                        }
+                        DropdownMenu(
+                            expanded = quickActionsMenuExpanded,
+                            onDismissRequest = { quickActionsMenuExpanded = false }
+                        ) {
+                            Text("Acciones rápidas", modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp), style = MaterialTheme.typography.labelLarge)
+                            listOf("/help", "/status", "/compact", "/undo", "/redo", "/fork", "/share", "/new").forEach { action ->
+                                val isSelected = action in selectedQuickActions
+                                DropdownMenuItem(
+                                    text = { Text(action) },
+                                    leadingIcon = {
+                                        if (isSelected) Icon(Icons.Default.Check, contentDescription = "Seleccionada")
+                                        else Spacer(Modifier.size(24.dp))
+                                    },
+                                    onClick = {
+                                        selectedQuickActions = when {
+                                            isSelected && selectedQuickActions.size > 1 -> selectedQuickActions - action
+                                            !isSelected -> selectedQuickActions + action
+                                            else -> selectedQuickActions
+                                        }
+                                    }
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -721,6 +845,8 @@ private fun AgentContextStatusBar(
     reasoningEffort: String,
     contextUsagePercent: Int,
     estimatedHistoryTokens: Int,
+    providerReportedTokens: Int?,
+    providerLatencyMillis: Long?,
     isGenerating: Boolean,
     onOpenProviders: () -> Unit
 ) {
@@ -749,6 +875,12 @@ private fun AgentContextStatusBar(
             onClick = onOpenProviders
         )
         ContextUsageMeter(estimatedHistoryTokens, contextUsagePercent)
+        if (providerReportedTokens != null && providerReportedTokens > 0) {
+            ContextStatusPill("Proveedor: $providerReportedTokens tokens", palette.secondaryAccent, palette.secondaryContainer)
+        }
+        if (providerLatencyMillis != null) {
+            ContextStatusPill("Latencia real ${providerLatencyMillis} ms", TextSecondary, palette.surfaceElevated)
+        }
         if (isGenerating) {
             ContextStatusPill("EN VIVO", StatusSuccess, StatusSuccess.copy(alpha = 0.12f))
         }
@@ -951,13 +1083,23 @@ private fun MessageCard(
     mode: AgentMode,
     onForkHere: () -> Unit = {},
     onRetry: (() -> Unit)? = null,
-    onOpenDiffs: () -> Unit = {}
+    onOpenDiffs: () -> Unit = {},
+    workspaceFiles: List<WorkspaceFileEntry> = emptyList(),
+    onOpenWorkspaceFile: (WorkspaceFileEntry) -> Unit = {}
 ) {
     val palette = LocalOpenCodePalette.current
     val clipboard = LocalClipboardManager.current
     val role = runCatching { MessageRole.valueOf(msg.role) }.getOrDefault(MessageRole.ASSISTANT)
     val toolCalls = remember(msg.toolCallsJson) { ToolCallSerialization.decode(msg.toolCallsJson) }
     val attachments = remember(msg.attachmentsJson) { ToolCallSerialization.decodeAttachments(msg.attachmentsJson) }
+    val referencedFiles = remember(msg.content, workspaceFiles) {
+        workspaceFiles.asSequence()
+            .filterNot { it.isDirectory }
+            .filter { it.relativePath.isNotBlank() && msg.content.contains(it.relativePath, ignoreCase = true) }
+            .sortedByDescending { it.relativePath.length }
+            .take(4)
+            .toList()
+    }
     var actionsExpanded by rememberSaveable(msg.id) { mutableStateOf(false) }
 
     val borderColor = when {
@@ -1124,6 +1266,31 @@ private fun MessageCard(
                 }
             }
 
+            if (referencedFiles.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    referencedFiles.forEach { file ->
+                        Surface(
+                            color = palette.surfaceElevated,
+                            border = BorderStroke(1.dp, palette.border),
+                            shape = RoundedCornerShape(7.dp),
+                            modifier = Modifier.minimumInteractiveComponentSize().clickable { onOpenWorkspaceFile(file) }
+                        ) {
+                            Text(
+                                text = "Abrir ${file.relativePath}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.secondaryAccent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 260.dp).padding(horizontal = 10.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
             if (role == MessageRole.ASSISTANT && msg.reasoningSummary.isNotBlank()) {
                 Spacer(Modifier.height(8.dp))
                 ReasoningSummaryCard(summary = msg.reasoningSummary)
@@ -1140,6 +1307,7 @@ private fun MessageCard(
 private sealed interface MarkdownSegment {
     data class TextBlock(val text: String) : MarkdownSegment
     data class CodeBlock(val language: String, val code: String) : MarkdownSegment
+    data class TableBlock(val rows: List<List<String>>) : MarkdownSegment
 }
 
 @Suppress("DEPRECATION")
@@ -1152,7 +1320,35 @@ private fun MarkdownMessageBody(text: String) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         segments.forEach { seg ->
             when (seg) {
+                is MarkdownSegment.TableBlock -> {
+                    Surface(
+                        color = palette.surface,
+                        border = BorderStroke(1.dp, palette.border),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(Modifier.horizontalScroll(rememberScrollState())) {
+                            seg.rows.forEachIndexed { rowIndex, cells ->
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    cells.forEach { cell ->
+                                        MarkdownInlineText(
+                                            text = cell.trim(),
+                                            modifier = Modifier.widthIn(min = 96.dp).padding(horizontal = 10.dp, vertical = 8.dp),
+                                            style = if (rowIndex == 0) MaterialTheme.typography.labelLarge else MaterialTheme.typography.bodySmall,
+                                            fontWeight = if (rowIndex == 0) FontWeight.Bold else FontWeight.Normal,
+                                            accentColor = palette.primaryAccent,
+                                            codeBg = palette.surfaceElevated,
+                                            color = TextPrimary
+                                        )
+                                    }
+                                }
+                                if (rowIndex == 0) androidx.compose.material3.HorizontalDivider(color = palette.border)
+                            }
+                        }
+                    }
+                }
                 is MarkdownSegment.CodeBlock -> {
+                    var codeExpanded by remember(seg.code) { mutableStateOf(seg.code.lineSequence().count() <= 24) }
                     Surface(
                         color = ObsidianBg,
                         border = BorderStroke(1.dp, palette.border),
@@ -1176,6 +1372,16 @@ private fun MarkdownMessageBody(text: String) {
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
                                 )
+                                IconButton(
+                                    onClick = { codeExpanded = !codeExpanded },
+                                    modifier = Modifier.minimumInteractiveComponentSize()
+                                ) {
+                                    Icon(
+                                        imageVector = if (codeExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                        contentDescription = if (codeExpanded) "Plegar bloque de código" else "Expandir bloque de código",
+                                        tint = palette.secondaryAccent
+                                    )
+                                }
                                 IconButton(onClick = { clipboard.setText(AnnotatedString(seg.code)) }) {
                                     Icon(
                                         imageVector = Icons.Default.ContentCopy,
@@ -1187,7 +1393,14 @@ private fun MarkdownMessageBody(text: String) {
                             }
                             val isDiffBlock = seg.language.lowercase() in setOf("diff", "patch", "udiff", "git-diff") ||
                                 seg.code.lineSequence().any { it.startsWith("@@") || it.startsWith("diff --git ") }
-                            if (isDiffBlock) {
+                            if (!codeExpanded) {
+                                Text(
+                                    "${seg.code.lineSequence().count()} líneas de código plegadas",
+                                    color = TextSecondary,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.padding(10.dp)
+                                )
+                            } else if (isDiffBlock) {
                                 Column(
                                     modifier = Modifier
                                         .horizontalScroll(rememberScrollState())
@@ -1230,41 +1443,53 @@ private fun MarkdownMessageBody(text: String) {
                         lines.forEach { line ->
                             val trimmed = line.trimStart()
                             when {
-                                trimmed.startsWith("### ") -> Text(
-                                    text = parseInlineMarkdown(trimmed.removePrefix("### "), palette.primaryAccent, palette.surfaceElevated),
+                                trimmed.startsWith("### ") -> MarkdownInlineText(
+                                    text = trimmed.removePrefix("### "),
+                                    accentColor = palette.primaryAccent,
+                                    codeBg = palette.surfaceElevated,
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = TextPrimary
                                 )
-                                trimmed.startsWith("## ") -> Text(
-                                    text = parseInlineMarkdown(trimmed.removePrefix("## "), palette.primaryAccent, palette.surfaceElevated),
+                                trimmed.startsWith("## ") -> MarkdownInlineText(
+                                    text = trimmed.removePrefix("## "),
+                                    accentColor = palette.primaryAccent,
+                                    codeBg = palette.surfaceElevated,
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = TextPrimary
                                 )
-                                trimmed.startsWith("# ") -> Text(
-                                    text = parseInlineMarkdown(trimmed.removePrefix("# "), palette.primaryAccent, palette.surfaceElevated),
+                                trimmed.startsWith("# ") -> MarkdownInlineText(
+                                    text = trimmed.removePrefix("# "),
+                                    accentColor = palette.primaryAccent,
+                                    codeBg = palette.surfaceElevated,
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = palette.primaryAccent
                                 )
-                                trimmed.startsWith("- ") || trimmed.startsWith("* ") -> {
-                                    Row(modifier = Modifier.padding(start = 4.dp)) {
+                                trimmed.startsWith("- [ ") || trimmed.startsWith("- [x]", ignoreCase = true) ||
+                                    trimmed.startsWith("* [ ") || trimmed.startsWith("* [x]", ignoreCase = true) -> {
+                                    val checked = trimmed.getOrNull(3)?.equals('x', ignoreCase = true) == true
+                                    Row(modifier = Modifier.padding(start = 4.dp), verticalAlignment = Alignment.Top) {
                                         Text(
-                                            text = "• ",
+                                            text = if (checked) "☑ " else "☐ ",
                                             style = MaterialTheme.typography.bodyLarge,
                                             color = palette.primaryAccent
                                         )
-                                        Text(
-                                            text = parseInlineMarkdown(trimmed.drop(2), palette.primaryAccent, palette.surfaceElevated),
+                                        MarkdownInlineText(
+                                            text = trimmed.drop(6),
+                                            accentColor = palette.primaryAccent,
+                                            codeBg = palette.surfaceElevated,
                                             style = MaterialTheme.typography.bodyLarge,
                                             color = TextPrimary
                                         )
                                     }
                                 }
                                 trimmed.isEmpty() -> Spacer(Modifier.height(2.dp))
-                                else -> Text(
-                                    text = parseInlineMarkdown(line, palette.primaryAccent, palette.surfaceElevated),
+                                else -> MarkdownInlineText(
+                                    text = line,
+                                    accentColor = palette.primaryAccent,
+                                    codeBg = palette.surfaceElevated,
                                     style = MaterialTheme.typography.bodyLarge,
                                     color = TextPrimary
                                 )
@@ -1277,6 +1502,37 @@ private fun MarkdownMessageBody(text: String) {
     }
 }
 
+private fun splitMarkdownTables(text: String): List<MarkdownSegment> {
+    val lines = text.lines()
+    val result = mutableListOf<MarkdownSegment>()
+    val prose = mutableListOf<String>()
+    fun flushProse() {
+        val block = prose.joinToString("\n").trim()
+        if (block.isNotBlank()) result += MarkdownSegment.TextBlock(block)
+        prose.clear()
+    }
+    fun cells(line: String) = line.trim().removePrefix("|").removeSuffix("|").split('|')
+    fun isSeparator(line: String) = cells(line).isNotEmpty() && cells(line).all { it.trim().matches(Regex(":?-{3,}:?")) }
+    var i = 0
+    while (i < lines.size) {
+        if (i + 1 < lines.size && lines[i].contains('|') && isSeparator(lines[i + 1])) {
+            flushProse()
+            val rows = mutableListOf(cells(lines[i]))
+            i += 2
+            while (i < lines.size && lines[i].contains('|')) {
+                rows += cells(lines[i])
+                i++
+            }
+            result += MarkdownSegment.TableBlock(rows)
+        } else {
+            prose += lines[i]
+            i++
+        }
+    }
+    flushProse()
+    return result
+}
+
 private fun parseMarkdownSegments(input: String): List<MarkdownSegment> {
     val lines = input.lines()
     val result = mutableListOf<MarkdownSegment>()
@@ -1287,7 +1543,7 @@ private fun parseMarkdownSegments(input: String): List<MarkdownSegment> {
 
     fun flushText() {
         val joined = textBuf.joinToString("\n").trimEnd()
-        if (joined.isNotBlank()) result.add(MarkdownSegment.TextBlock(joined))
+        if (joined.isNotBlank()) result.addAll(splitMarkdownTables(joined))
         textBuf.clear()
     }
 
@@ -1319,6 +1575,30 @@ private fun parseMarkdownSegments(input: String): List<MarkdownSegment> {
     return result
 }
 
+@Composable
+private fun MarkdownInlineText(
+    text: String,
+    accentColor: androidx.compose.ui.graphics.Color,
+    codeBg: androidx.compose.ui.graphics.Color,
+    style: TextStyle,
+    color: androidx.compose.ui.graphics.Color = TextPrimary,
+    fontWeight: FontWeight? = null,
+    modifier: Modifier = Modifier
+) {
+    val uriHandler = LocalUriHandler.current
+    val annotated = remember(text, accentColor, codeBg) { parseInlineMarkdown(text, accentColor, codeBg) }
+    ClickableText(
+        text = annotated,
+        style = style.copy(color = color, fontWeight = fontWeight ?: style.fontWeight),
+        modifier = modifier,
+        onClick = { offset ->
+            annotated.getStringAnnotations("URL", offset, offset).firstOrNull()?.item?.let { url ->
+                runCatching { uriHandler.openUri(url) }
+            }
+        }
+    )
+}
+
 private fun parseInlineMarkdown(
     line: String,
     accentColor: androidx.compose.ui.graphics.Color,
@@ -1327,6 +1607,22 @@ private fun parseInlineMarkdown(
     var i = 0
     while (i < line.length) {
         when {
+            line[i] == '[' -> {
+                val labelEnd = line.indexOf("](", i + 1)
+                val urlEnd = if (labelEnd >= 0) line.indexOf(')', labelEnd + 2) else -1
+                val url = if (urlEnd > labelEnd) line.substring(labelEnd + 2, urlEnd) else ""
+                if (labelEnd > i + 1 && urlEnd > labelEnd && (url.startsWith("https://") || url.startsWith("http://"))) {
+                    pushStringAnnotation("URL", url)
+                    withStyle(SpanStyle(color = accentColor, textDecoration = TextDecoration.Underline)) {
+                        append(line.substring(i + 1, labelEnd))
+                    }
+                    pop()
+                    i = urlEnd + 1
+                } else {
+                    append(line[i])
+                    i++
+                }
+            }
             line.startsWith("**", i) -> {
                 val end = line.indexOf("**", i + 2)
                 if (end > i + 2) {
@@ -1509,6 +1805,20 @@ private fun ToolExecutionCard(record: ToolCallUiRecord, modifier: Modifier = Mod
 
             AnimatedVisibility(visible = expanded) {
                 Column(modifier = Modifier.padding(top = 8.dp)) {
+                    val completionTime = if (record.finishedAtMillis > 0L) {
+                        SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(record.finishedAtMillis))
+                    } else "hora no disponible"
+                    val runDetails = buildList {
+                        if (record.durationMillis > 0L) add("${record.durationMillis} ms")
+                        add(completionTime)
+                        record.exitCode?.let { add("código de salida $it") }
+                    }.joinToString(" · ")
+                    Text(
+                        text = runDetails,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (record.exitCode != null && record.exitCode != 0) StatusError else TextSecondary,
+                        modifier = Modifier.padding(bottom = 6.dp)
+                    )
                     Text(
                         text = "Args: ${record.arguments}",
                         fontFamily = JetBrainsMonoFamily,
@@ -1577,6 +1887,25 @@ private fun StreamingAssistantCard(
     mode: AgentMode
 ) {
     val accent = if (mode == AgentMode.BUILD) OpenCodeAmber else OpenCodePlanBlue
+    val stageText = activeToolBanner.orEmpty().lowercase(Locale.ROOT)
+    val isPermissionStage = stageText.contains("permiso") || stageText.contains("aprobación") || stageText.contains("confirmación")
+    val isRetryStage = stageText.contains("reintent") || stageText.contains("reanudando") || stageText.contains("rotando")
+    val isCompactStage = stageText.contains("compact") || stageText.contains("contexto")
+    val isToolStage = stageText.contains("ejecutando") || stageText.contains("herramienta")
+    val stageColor = when {
+        isPermissionStage -> OpenCodeAmber
+        isRetryStage -> StatusWarning
+        isCompactStage -> OpenCodePlanBlue
+        isToolStage -> accent
+        else -> StatusSuccess
+    }
+    val stageIcon = when {
+        isPermissionStage -> Icons.Default.Security
+        isRetryStage -> Icons.Default.Refresh
+        isCompactStage -> Icons.Default.Info
+        isToolStage -> Icons.Default.Build
+        else -> Icons.Default.SmartToy
+    }
     Surface(
         color = ObsidianSurface,
         border = BorderStroke(1.dp, accent.copy(alpha = 0.6f)),
@@ -1585,17 +1914,23 @@ private fun StreamingAssistantCard(
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(StatusSuccess)
+                Icon(
+                    imageVector = stageIcon,
+                    contentDescription = when {
+                        isPermissionStage -> "Esperando permiso"
+                        isRetryStage -> "Reintentando solicitud"
+                        isCompactStage -> "Compactando contexto"
+                        isToolStage -> "Ejecutando herramienta"
+                        else -> "Pensando"
+                    },
+                    tint = stageColor,
+                    modifier = Modifier.size(18.dp)
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = activeToolBanner ?: "Preparando respuesta…",
+                    text = activeToolBanner ?: if (streamingText.isBlank()) "Pensando…" else "Generando respuesta…",
                     style = MaterialTheme.typography.labelMedium,
-                    color = accent,
+                    color = stageColor,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
@@ -1609,7 +1944,7 @@ private fun StreamingAssistantCard(
             }
             Spacer(Modifier.height(6.dp))
             LinearProgressIndicator(
-                color = accent,
+                color = stageColor,
                 trackColor = ObsidianBg,
                 modifier = Modifier
                     .fillMaxWidth()

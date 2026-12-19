@@ -2,6 +2,7 @@ package com.example.ui
 
 import android.app.Application
 import android.net.Uri
+import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.agent.AgentExtensionRegistry
@@ -254,6 +255,10 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
 
     private val _streamingText = MutableStateFlow("")
     val streamingText: StateFlow<String> = _streamingText.asStateFlow()
+    private val _providerReportedTokens = MutableStateFlow<Int?>(null)
+    val providerReportedTokens: StateFlow<Int?> = _providerReportedTokens.asStateFlow()
+    private val _providerLatencyMillis = MutableStateFlow<Long?>(null)
+    val providerLatencyMillis: StateFlow<Long?> = _providerLatencyMillis.asStateFlow()
     private val _streamingReasoningSummary = MutableStateFlow("")
     val streamingReasoningSummary: StateFlow<String> = _streamingReasoningSummary.asStateFlow()
 
@@ -1298,6 +1303,8 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
             _isGenerating.value = true
             _streamingText.value = ""
             _streamingReasoningSummary.value = ""
+            _providerReportedTokens.value = null
+            _providerLatencyMillis.value = null
 
             try {
                 val sessionId = _activeSessionId.value ?: createSessionRecord().id
@@ -1394,6 +1401,9 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                         streamError = null
                         _streamingText.value = ""
                         _streamingReasoningSummary.value = ""
+                        _providerReportedTokens.value = null
+                        _providerLatencyMillis.value = null
+                        val providerRequestStartedAt = SystemClock.elapsedRealtime()
                         try {
                             aiRepository.streamTurn(
                                 provider = provider,
@@ -1425,11 +1435,13 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                                     is AiStreamEvent.ReasoningSummaryDelta -> _streamingReasoningSummary.value += event.delta
                                     is AiStreamEvent.Completed -> {
                                         completedEvent = event
+                                        _providerReportedTokens.value = event.reportedTokens
                                         if (event.reasoningSummary.isNotBlank()) _streamingReasoningSummary.value = event.reasoningSummary
                                     }
                                     is AiStreamEvent.Error -> streamError = event.message
                                 }
                             }
+                            _providerLatencyMillis.value = (SystemClock.elapsedRealtime() - providerRequestStartedAt).coerceAtLeast(0L)
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (err: Exception) {
@@ -1678,6 +1690,7 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                         val callFingerprint = "${effectiveTc.name}:${effectiveTc.argumentsJson.trim()}"
                         val prevFailures = repeatedFailingCalls.getOrDefault(callFingerprint, 0)
 
+                        var toolStartedAtElapsed: Long? = null
                         val outcome: ToolExecutionOutcome = if (prevFailures >= 3) {
                             ToolExecutionOutcome(
                                 output = "[Anti-Loop Bloqueado] La herramienta '${effectiveTc.name}' falló repetidamente ($prevFailures veces) con argumentos idénticos. Debes cambiar de estrategia, consultar otros archivos o solicitar aclaración al usuario con 'question'.",
@@ -1733,6 +1746,7 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                                             summaryLabel = "${effectiveTc.name} denegado"
                                         )
                                     } else {
+                                        toolStartedAtElapsed = SystemClock.elapsedRealtime()
                                         runToolSafely {
                                             runSingleToolCall(
                                                 sessionId, effectiveTc, provider, modelId, apiKey, customUrl,
@@ -1741,11 +1755,14 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                                         }
                                     }
                                 }
-                                ToolPermissionAction.ALLOW -> runToolSafely {
-                                    runSingleToolCall(
-                                        sessionId, effectiveTc, provider, modelId, apiKey, customUrl,
-                                        allMcpServers, activeMcpTools, activePluginTools, agentAwareCfg, sessionWorkPath
-                                    )
+                                ToolPermissionAction.ALLOW -> {
+                                    toolStartedAtElapsed = SystemClock.elapsedRealtime()
+                                    runToolSafely {
+                                        runSingleToolCall(
+                                            sessionId, effectiveTc, provider, modelId, apiKey, customUrl,
+                                            allMcpServers, activeMcpTools, activePluginTools, agentAwareCfg, sessionWorkPath
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1769,6 +1786,8 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
 
                         pluginHost.emitEvent("tool.executed", JSONObject().put("tool", effectiveTc.name).put("isError", outcome.isError))
                         localServer.broadcastEvent("tool.executed", JSONObject().put("tool", effectiveTc.name))
+                        val toolFinishedAtMillis = System.currentTimeMillis()
+                        val toolFinishedAtElapsed = SystemClock.elapsedRealtime()
 
                         uiToolRecords.add(
                             ToolCallUiRecord(
@@ -1777,7 +1796,12 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                                 summary = outcome.summaryLabel,
                                 arguments = effectiveTc.argumentsJson,
                                 output = afterOutput,
-                                isError = outcome.isError
+                                isError = outcome.isError,
+                                durationMillis = toolStartedAtElapsed?.let { (toolFinishedAtElapsed - it).coerceAtLeast(0L) } ?: 0L,
+                                finishedAtMillis = toolFinishedAtMillis,
+                                exitCode = if (effectiveTc.name.equals("bash", ignoreCase = true)) {
+                                    Regex("\\[exit=(-?\\d+)").find(outcome.output)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                                } else null
                             )
                         )
 

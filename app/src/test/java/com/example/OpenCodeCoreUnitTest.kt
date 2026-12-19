@@ -1062,7 +1062,10 @@ class OpenCodeCoreUnitTest {
                 summary = "bash: node index.js",
                 arguments = "{\"command\": \"node index.js\"}",
                 output = "ok\n[exit=0 · PRoot Debian · 120ms]",
-                isError = false
+                isError = false,
+                durationMillis = 120L,
+                finishedAtMillis = 1_800_000_000_000L,
+                exitCode = 0
             )
         )
 
@@ -1075,6 +1078,9 @@ class OpenCodeCoreUnitTest {
         assertEquals("read_file", decoded[0].name)
         assertEquals("bash", decoded[1].name)
         assertEquals("ok\n[exit=0 · PRoot Debian · 120ms]", decoded[1].output)
+        assertEquals(120L, decoded[1].durationMillis)
+        assertEquals(1_800_000_000_000L, decoded[1].finishedAtMillis)
+        assertEquals(0, decoded[1].exitCode)
     }
 
     @Test
