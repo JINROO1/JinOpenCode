@@ -116,6 +116,7 @@ class OpenAiCompatibleClient(
 
         val fullText = StringBuilder()
         val reasoningSummary = StringBuilder()
+        var reportedTokens: Int? = null
         val toolAccumulators = sortedMapOf<Int, MutableToolCall>()
         val responsesToolCallsById = linkedMapOf<String, MutableToolCall>()
 
@@ -184,7 +185,7 @@ class OpenAiCompatibleClient(
                             }
                         }
                         val tokens = json.optJSONObject("usage")?.optInt("total_tokens", 0) ?: 0
-                        emit(AiStreamEvent.Completed(fullText.toString(), parsedCalls, tokens, reasoningSummary = reasoningSummary.toString()))
+                        emit(AiStreamEvent.Completed(fullText.toString(), parsedCalls, tokens, reasoningSummary = reasoningSummary.toString(), reportedTokens = tokens.takeIf { it > 0 }))
                         return@flow
                     } else {
                         val choice = json.optJSONArray("choices")?.optJSONObject(0)
@@ -197,7 +198,7 @@ class OpenAiCompatibleClient(
                         val parsedCalls = parseNonStreamingToolCalls(msgObj?.optJSONArray("tool_calls"))
                         val summary = msgObj?.optString("reasoning_summary").orEmpty()
                         val tokens = json.optJSONObject("usage")?.optInt("total_tokens", 0) ?: 0
-                        emit(AiStreamEvent.Completed(fullText.toString(), parsedCalls, tokens, reasoningSummary = summary))
+                        emit(AiStreamEvent.Completed(fullText.toString(), parsedCalls, tokens, reasoningSummary = summary, reportedTokens = tokens.takeIf { it > 0 }))
                         return@flow
                     }
                 }
@@ -213,6 +214,9 @@ class OpenAiCompatibleClient(
                         if (data.isEmpty()) continue
 
                         val parsedChunk = runCatching { JSONObject(data) }.getOrNull() ?: continue
+                        val usageObj = parsedChunk.optJSONObject("usage")
+                            ?: parsedChunk.optJSONObject("response")?.optJSONObject("usage")
+                        usageObj?.optInt("total_tokens", 0)?.takeIf { it > 0 }?.let { reportedTokens = it }
                         val errObj = parsedChunk.optJSONObject("error")
                         if (errObj != null) {
                             val codePart = errObj.opt("code")?.toString()?.takeIf { it.isNotBlank() }?.let { "HTTP $it: " } ?: ""
@@ -349,7 +353,8 @@ class OpenAiCompatibleClient(
                     fullText = fullText.toString(),
                     toolCalls = toolCalls,
                     estimatedTokens = (fullText.length / 4),
-                    reasoningSummary = reasoningSummary.toString()
+                    reasoningSummary = reasoningSummary.toString(),
+                    reportedTokens = reportedTokens
                 )
             )
         } catch (ioe: IOException) {

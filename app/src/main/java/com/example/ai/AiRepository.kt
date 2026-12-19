@@ -32,7 +32,8 @@ sealed interface AiStreamEvent {
         val toolCalls: List<ToolCallRequest>,
         val estimatedTokens: Int = 0,
         val isPlaceholderNotice: Boolean = false,
-        val reasoningSummary: String = ""
+        val reasoningSummary: String = "",
+        val reportedTokens: Int? = null
     ) : AiStreamEvent
 
     data class Error(val message: String) : AiStreamEvent

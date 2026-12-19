@@ -157,6 +157,8 @@ fun OpenCodeWorkspaceShell(
     val attachedImages by viewModel.attachedImagesBase64.collectAsStateWithLifecycle()
     val isGenerating by viewModel.isGenerating.collectAsStateWithLifecycle()
     val streamingText by viewModel.streamingText.collectAsStateWithLifecycle()
+    val providerReportedTokens by viewModel.providerReportedTokens.collectAsStateWithLifecycle()
+    val providerLatencyMillis by viewModel.providerLatencyMillis.collectAsStateWithLifecycle()
     val streamingReasoningSummary by viewModel.streamingReasoningSummary.collectAsStateWithLifecycle()
     val activeToolBanner by viewModel.activeToolBanner.collectAsStateWithLifecycle()
     val pendingPermission by viewModel.pendingPermission.collectAsStateWithLifecycle()
@@ -448,26 +450,23 @@ fun OpenCodeWorkspaceShell(
                                 WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal
                             )
                         ) {
+                            var moreNavExpanded by rememberSaveable { mutableStateOf(false) }
                             val navItems = listOf(
                                 Triple(WorkspaceTab.AGENT, "Agente", Icons.Default.AutoAwesome),
                                 Triple(WorkspaceTab.DIFFS, "Diffs", Icons.Default.Difference),
                                 Triple(WorkspaceTab.TERMINAL, "Terminal", Icons.Default.Terminal),
-                                Triple(WorkspaceTab.DEBIAN, "Debian", Icons.Default.Dns),
-                                Triple(WorkspaceTab.PROVIDERS, "Ajustes", Icons.Default.ModelTraining),
-                                Triple(WorkspaceTab.EXTENSIONS, "Extensiones", Icons.Default.Extension)
+                                Triple(WorkspaceTab.PROVIDERS, "Ajustes", Icons.Default.ModelTraining)
                             )
                             navItems.forEach { (tab, label, icon) ->
                                 val selected = selectedTab == tab
                                 NavigationBarItem(
                                     selected = selected,
                                     onClick = {
-                                        if (tab == WorkspaceTab.TERMINAL || tab == WorkspaceTab.DEBIAN) {
-                                            ensureNotificationPermissionIfNeeded()
-                                        }
+                                        if (tab == WorkspaceTab.TERMINAL) ensureNotificationPermissionIfNeeded()
                                         viewModel.selectTab(tab)
                                     },
                                     icon = { Icon(icon, contentDescription = label) },
-                                    label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                                    label = { Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1) },
                                     colors = NavigationBarItemDefaults.colors(
                                         selectedIconColor = palette.primaryAccent,
                                         selectedTextColor = palette.primaryAccent,
@@ -477,6 +476,43 @@ fun OpenCodeWorkspaceShell(
                                     )
                                 )
                             }
+                            val moreSelected = selectedTab == WorkspaceTab.DEBIAN || selectedTab == WorkspaceTab.EXTENSIONS
+                            NavigationBarItem(
+                                selected = moreSelected,
+                                onClick = { moreNavExpanded = true },
+                                icon = {
+                                    Box {
+                                        Icon(Icons.Default.MoreVert, contentDescription = "Más secciones")
+                                        DropdownMenu(
+                                            expanded = moreNavExpanded,
+                                            onDismissRequest = { moreNavExpanded = false }
+                                        ) {
+                                            listOf(
+                                                Triple(WorkspaceTab.DEBIAN, "Debian", Icons.Default.Dns),
+                                                Triple(WorkspaceTab.EXTENSIONS, "Extensiones", Icons.Default.Extension)
+                                            ).forEach { (tab, label, icon) ->
+                                                DropdownMenuItem(
+                                                    text = { Text(label) },
+                                                    leadingIcon = { Icon(icon, contentDescription = null) },
+                                                    onClick = {
+                                                        moreNavExpanded = false
+                                                        if (tab == WorkspaceTab.DEBIAN) ensureNotificationPermissionIfNeeded()
+                                                        viewModel.selectTab(tab)
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
+                                },
+                                label = { Text("Más", style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = palette.primaryAccent,
+                                    selectedTextColor = palette.primaryAccent,
+                                    indicatorColor = palette.primaryContainer,
+                                    unselectedIconColor = TextSecondary,
+                                    unselectedTextColor = TextSecondary
+                                )
+                            )
                         }
                     }
                 }
@@ -505,6 +541,8 @@ fun OpenCodeWorkspaceShell(
                             } else ModelReasoningEffort.AUTO,
                             contextWindowTokens = activeModel.contextTokens,
                             maxOutputTokens = activeModel.maxOutputTokens,
+                            providerReportedTokens = providerReportedTokens,
+                            providerLatencyMillis = providerLatencyMillis,
                             isGenerating = isGenerating,
                             streamingText = streamingText,
                             streamingReasoningSummary = streamingReasoningSummary,
@@ -523,6 +561,7 @@ fun OpenCodeWorkspaceShell(
                             onForkUpToMessage = { viewModel.forkSession(it) },
                             onRetryLastPrompt = { viewModel.retryLastPrompt() },
                             onOpenDiffs = { viewModel.selectTab(WorkspaceTab.DIFFS) },
+                            onOpenWorkspaceFile = { viewModel.openWorkspaceFile(it) },
                             onSelectPrimaryAgent = { viewModel.selectPrimaryAgent(it) },
                             onDismissError = { viewModel.clearError() },
                             onResetAntiLoopAndRotate = { viewModel.resetAntiLoopAndRotate() },
