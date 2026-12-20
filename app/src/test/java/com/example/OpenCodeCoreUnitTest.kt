@@ -1462,4 +1462,134 @@ class OpenCodeCoreUnitTest {
 
         File(installer.workspaceDir, info.slug).deleteRecursively()
     }
+
+    @Test
+    fun testToolsetsAndWave1ExtendedTools() = kotlinx.coroutines.runBlocking {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val installer = DebianRootfsInstaller(app)
+        installer.initializeQuickWorkspace()
+        val proot = ProotProcessManager(app, installer)
+        val db = com.example.data.OpenCodeDatabase.getInstance(app)
+        val sessId = "wave1_sess_${System.currentTimeMillis() % 100_000}"
+        db.agentDao().upsertSession(
+            SessionEntity(
+                id = sessId,
+                title = "Sesión Wave 1",
+                projectPath = "/root/workspace",
+                mode = AgentMode.BUILD.name,
+                providerId = "bansos",
+                modelId = "deepseek-v4.1-flash-free"
+            )
+        )
+        db.agentDao().insertMessage(
+            MessageEntity(
+                id = "msg_$sessId",
+                sessionId = sessId,
+                role = MessageRole.USER.name,
+                content = "Recuerda usar gradle testDebugUnitTest para validar cambios."
+            )
+        )
+        val executor = DebianToolExecutor(installer, proot, db.agentDao(), appContext = app)
+
+        // Toolsets toggle & schema gating
+        com.example.agent.AgentToolsets.disable("all")
+        val toolsBefore = OpenCodeToolSchemas.openAiToolsJson(AgentMode.BUILD).toString()
+        assertTrue(toolsBefore.contains("\"enable_toolset\""))
+        assertFalse(toolsBefore.contains("\"code_outline\""))
+
+        val enableOut = executor.executeTool(
+            sessId,
+            ToolCallRequest("ts_1", "enable_toolset", JSONObject().put("action", "enable").put("toolset", "code_quality").toString())
+        )
+        assertFalse(enableOut.isError)
+        val toolsAfter = OpenCodeToolSchemas.openAiToolsJson(AgentMode.BUILD).toString()
+        assertTrue(toolsAfter.contains("\"code_outline\""))
+        assertTrue(toolsAfter.contains("\"move_or_copy_file\""))
+        com.example.agent.AgentToolsets.disable("all")
+
+        // PLAN mode enforces action-level blocking
+        assertFalse(com.example.agent.AgentToolsets.isBlockedInPlanMode("git_branch", "{\"action\":\"list\"}"))
+        assertTrue(com.example.agent.AgentToolsets.isBlockedInPlanMode("git_branch", "{\"action\":\"create\",\"name\":\"feat\"}"))
+        assertFalse(com.example.agent.AgentToolsets.isBlockedInPlanMode("manage_checkpoints", "{\"action\":\"list\"}"))
+        assertTrue(com.example.agent.AgentToolsets.isBlockedInPlanMode("manage_checkpoints", "{\"action\":\"delete\"}"))
+        assertFalse(com.example.agent.AgentToolsets.isBlockedInPlanMode("project_memory", "{\"action\":\"read\"}"))
+        assertTrue(com.example.agent.AgentToolsets.isBlockedInPlanMode("project_memory", "{\"action\":\"write\",\"content\":\"x\"}"))
+        assertTrue(com.example.agent.AgentToolsets.isBlockedInPlanMode("move_or_copy_file", "{\"source\":\"a\",\"destination\":\"b\"}"))
+
+        // code_outline
+        val sampleFile = File(installer.workspaceDir, "OutlineSample.kt")
+        sampleFile.writeText(
+            """
+            package demo
+            class Greeter {
+                fun hello(name: String): String = "Hola ${'$'}name"
+            }
+            """.trimIndent()
+        )
+        val outlineOut = executor.executeTool(
+            sessId,
+            ToolCallRequest("ol_1", "code_outline", JSONObject().put("path", "OutlineSample.kt").toString())
+        )
+        assertFalse(outlineOut.isError)
+        assertTrue(outlineOut.output.contains("class Greeter"))
+        assertTrue(outlineOut.output.contains("hello(name: String)"))
+
+        // move_or_copy_file (copy + move)
+        val copyOut = executor.executeTool(
+            sessId,
+            ToolCallRequest(
+                "cp_1",
+                "move_or_copy_file",
+                JSONObject().put("source", "OutlineSample.kt").put("destination", "OutlineCopy.kt").put("action", "copy").put("overwrite", true).toString()
+            )
+        )
+        assertFalse(copyOut.isError)
+        assertTrue(File(installer.workspaceDir, "OutlineCopy.kt").exists())
+        val moveOut = executor.executeTool(
+            sessId,
+            ToolCallRequest(
+                "mv_1",
+                "move_or_copy_file",
+                JSONObject().put("source", "OutlineCopy.kt").put("destination", "OutlineMoved.kt").put("action", "move").put("overwrite", true).toString()
+            )
+        )
+        assertFalse(moveOut.isError)
+        assertFalse(File(installer.workspaceDir, "OutlineCopy.kt").exists())
+        assertTrue(File(installer.workspaceDir, "OutlineMoved.kt").exists())
+
+        // project_memory write/append/read/delete
+        assertFalse(executor.executeTool(sessId, ToolCallRequest("pm_1", "project_memory", JSONObject().put("action", "write").put("content", "# Notas").toString())).isError)
+        assertFalse(executor.executeTool(sessId, ToolCallRequest("pm_2", "project_memory", JSONObject().put("action", "append").put("section", "Build").put("content", "Usar Gradle").toString())).isError)
+        val pmRead = executor.executeTool(sessId, ToolCallRequest("pm_3", "project_memory", JSONObject().put("action", "read").toString()))
+        assertTrue(pmRead.output.contains("Usar Gradle"))
+        assertFalse(executor.executeTool(sessId, ToolCallRequest("pm_4", "project_memory", JSONObject().put("action", "delete").toString())).isError)
+
+        // session_search
+        val ssOut = executor.executeTool(
+            sessId,
+            ToolCallRequest("ss_1", "session_search", JSONObject().put("query", "testDebugUnitTest").toString())
+        )
+        assertFalse(ssOut.isError)
+        assertTrue(ssOut.output.contains("Sesión Wave 1"))
+
+        // manage_checkpoints list/diff/delete
+        val ckptOut = executor.executeTool(sessId, ToolCallRequest("ck_1", "create_checkpoint", JSONObject().put("label", "wave1_cp").toString()))
+        assertFalse(ckptOut.isError)
+        val ckList = executor.executeTool(sessId, ToolCallRequest("ck_2", "manage_checkpoints", JSONObject().put("action", "list").toString()))
+        assertTrue(ckList.output.contains("wave1_cp"))
+        val ckDiff = executor.executeTool(sessId, ToolCallRequest("ck_3", "manage_checkpoints", JSONObject().put("action", "diff").put("label", "wave1_cp").toString()))
+        assertFalse(ckDiff.isError)
+        val ckDel = executor.executeTool(sessId, ToolCallRequest("ck_4", "manage_checkpoints", JSONObject().put("action", "delete").put("label", "wave1_cp").toString()))
+        assertFalse(ckDel.isError)
+
+        // device_and_env_info
+        val envOut = executor.executeTool(sessId, ToolCallRequest("env_1", "device_and_env_info", "{}"))
+        assertFalse(envOut.isError)
+        assertTrue(envOut.output.contains("Disco libre/total"))
+
+        // Cleanup
+        sampleFile.delete()
+        File(installer.workspaceDir, "OutlineMoved.kt").delete()
+        db.agentDao().deleteSession(sessId)
+    }
 }

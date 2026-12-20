@@ -145,7 +145,8 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
         prootManager = prootManager,
         dao = dao,
         mcpClient = mcpClient,
-        pluginHost = pluginHost
+        pluginHost = pluginHost,
+        appContext = application
     )
     private val aiRepository: AiRepository = CompositeAiRepository()
     private val subagentExecutor = SubagentExecutor(aiRepository, toolExecutor)
@@ -1815,7 +1816,7 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                     for (tc in done.toolCalls) {
                         val modeBlocked = effectiveDisabledTools.any { it.equals(tc.name, ignoreCase = true) } ||
                             (mode == AgentMode.PLAN && (
-                                DebianToolExecutor.PLAN_BLOCKED_BUILTIN_TOOLS.any { it.equals(tc.name, ignoreCase = true) } ||
+                                com.example.agent.AgentToolsets.isBlockedInPlanMode(tc.name, tc.argumentsJson) ||
                                     activePluginTools.any { it.toolName.equals(tc.name, ignoreCase = true) && !it.readOnly } ||
                                     activeMcpTools.any { it.qualifiedName.equals(tc.name, ignoreCase = true) && !it.readOnly }
                                 ))
@@ -2279,7 +2280,7 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                 },
                 onAuthorizeTool = { subTc, subMode, subDisabled ->
                     if (subDisabled.any { it.equals(subTc.name, ignoreCase = true) } ||
-                        (subMode == AgentMode.PLAN && DebianToolExecutor.PLAN_BLOCKED_BUILTIN_TOOLS.any { it.equals(subTc.name, ignoreCase = true) })
+                        (subMode == AgentMode.PLAN && com.example.agent.AgentToolsets.isBlockedInPlanMode(subTc.name, subTc.argumentsJson))
                     ) {
                         ToolPermissionAction.DENY
                     } else {
@@ -2374,6 +2375,7 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
             }
             appendLine("Entorno: $debianStatus | Modo ejecución: ${compat.executionModeLabel} | Página kernel: ${compat.pageSizeBytes}B.")
             appendLine("Directorio de trabajo: $projectPathDebian. Usa todowrite para planificar tareas de varios pasos y responde de forma concisa y precisa en el idioma del usuario.")
+            append(com.example.agent.AgentToolsets.promptHint())
             appendLine("La documentación integrada de la aplicación se consulta bajo demanda con app_docs(topic): overview, plugin_architecture, modes_and_permissions, tools_and_workflows, ui_extensions, providers_and_streaming, sessions_and_storage, networking_and_local_api, testing_and_build. Antes de cambiar arquitectura, plugins, modos, permisos, herramientas o UI, carga el topic relevante; no supongas contratos no documentados.")
             val projectLayout = generateCompactWorkspaceSummary(projectPathDebian)
             if (projectLayout.isNotBlank()) {

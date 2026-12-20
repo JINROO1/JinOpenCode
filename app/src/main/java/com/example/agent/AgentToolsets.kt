@@ -1,0 +1,207 @@
+package com.example.agent
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+data class ToolsetSpec(
+    val id: String,
+    val label: String,
+    val description: String,
+    val toolNames: Set<String>
+)
+
+/**
+ * Organizes extended agent tools into on-demand toolsets so prompts remain compact
+ * while still allowing the agent to enable specialized groups via enable_toolset.
+ */
+object AgentToolsets {
+    const val GIT_ADVANCED = "git_advanced"
+    const val CODE_QUALITY = "code_quality"
+    const val HTTP_DATA = "http_data"
+    const val ENV_SYSTEM = "env_system"
+    const val MEMORY_UI = "memory_ui"
+
+    val ALL_TOOLSETS: List<ToolsetSpec> = listOf(
+        ToolsetSpec(
+            id = GIT_ADVANCED,
+            label = "Git Avanzado",
+            description = "Historial, ramas, worktrees, blame, stash, restore y diff entre archivos.",
+            toolNames = setOf("git_log", "git_branch", "git_worktree")
+        ),
+        ToolsetSpec(
+            id = CODE_QUALITY,
+            label = "Calidad y Refactor",
+            description = "Esquema estructural (outline), mover/copiar archivos, tests, lint, parches y escaneo de secretos.",
+            toolNames = setOf("code_outline", "move_or_copy_file")
+        ),
+        ToolsetSpec(
+            id = HTTP_DATA,
+            label = "HTTP y Datos",
+            description = "Peticiones HTTP, consultas SQLite y análisis de JSON/YAML/CSV.",
+            toolNames = emptySet()
+        ),
+        ToolsetSpec(
+            id = ENV_SYSTEM,
+            label = "Entorno y Dispositivo",
+            description = "Información del dispositivo Android/Debian, paquetes e imágenes del workspace.",
+            toolNames = setOf("device_and_env_info")
+        ),
+        ToolsetSpec(
+            id = MEMORY_UI,
+            label = "Memoria, Checkpoints y UI",
+            description = "Gestión de checkpoints, memoria persistente del proyecto y búsqueda en sesiones.",
+            toolNames = setOf("manage_checkpoints", "project_memory", "session_search")
+        )
+    )
+
+    val ALL_TOOLSET_IDS: Set<String> = ALL_TOOLSETS.map { it.id }.toSet()
+
+    @Volatile
+    private var globalEnabledToolsets: Set<String> = emptySet()
+
+    fun getEnabledToolsets(): Set<String> = globalEnabledToolsets
+
+    fun enable(toolsetId: String): Set<String> {
+        val clean = toolsetId.trim().lowercase()
+        globalEnabledToolsets = if (clean == "all") {
+            ALL_TOOLSET_IDS
+        } else if (clean in ALL_TOOLSET_IDS) {
+            globalEnabledToolsets + clean
+        } else {
+            globalEnabledToolsets
+        }
+        return globalEnabledToolsets
+    }
+
+    fun disable(toolsetId: String): Set<String> {
+        val clean = toolsetId.trim().lowercase()
+        globalEnabledToolsets = if (clean == "all") {
+            emptySet()
+        } else {
+            globalEnabledToolsets - clean
+        }
+        return globalEnabledToolsets
+    }
+
+    fun isToolEnabled(toolName: String, activeToolsets: Set<String> = globalEnabledToolsets): Boolean {
+        val spec = ALL_TOOLSETS.firstOrNull { toolName in it.toolNames } ?: return true
+        return spec.id in activeToolsets
+    }
+
+    fun promptHint(activeToolsets: Set<String> = globalEnabledToolsets): String = buildString {
+        appendLine("Toolsets extendidos disponibles (actívalos con enable_toolset(action='enable', toolset='<id>')):")
+        for (spec in ALL_TOOLSETS) {
+            if (spec.toolNames.isEmpty()) continue
+            val state = if (spec.id in activeToolsets) "ACTIVO" else "inactivo"
+            appendLine("  - ${spec.id} [$state]: ${spec.toolNames.sorted().joinToString(", ")}")
+        }
+    }
+
+    /**
+     * Checks whether a built-in tool invocation mutates state and must therefore be blocked
+     * in PLAN (read-only) mode or read-only subagents.
+     */
+    fun isBlockedInPlanMode(toolName: String, argumentsJson: String): Boolean {
+        val name = toolName.lowercase()
+        if (name in ALWAYS_BLOCKED_IN_PLAN) return true
+        val args = runCatching { JSONObject(argumentsJson) }.getOrDefault(JSONObject())
+        return when (name) {
+            "manage_checkpoints" -> args.optString("action", "list").lowercase() !in setOf("list", "diff")
+            "git_branch" -> args.optString("action", "list").lowercase() != "list"
+            "git_worktree" -> args.optString("action", "list").lowercase() != "list"
+            "project_memory" -> args.optString("action", "read").lowercase() !in setOf("read", "list")
+            "archive_tool" -> args.optString("action", "list").lowercase() != "list"
+            else -> false
+        }
+    }
+
+    /**
+     * Evaluates whether a specific invocation of a built-in tool is strictly read-only
+     * for auto-approval vs edit/confirm permission routing.
+     */
+    fun isReadOnlyInvocation(toolName: String, argumentsJson: String): Boolean =
+        !isBlockedInPlanMode(toolName, argumentsJson) && toolName.lowercase() !in setOf(
+            "enable_toolset", "todowrite", "create_checkpoint"
+        )
+
+    private val ALWAYS_BLOCKED_IN_PLAN = setOf(
+        "write_file",
+        "edit_file",
+        "patch_file",
+        "delete_file",
+        "bash",
+        "batch_replace",
+        "restore_checkpoint",
+        "git_commit",
+        "move_or_copy_file"
+    )
+
+    fun toolDef(
+        name: String,
+        description: String,
+        props: JSONObject,
+        required: List<String>
+    ): JSONObject = JSONObject().apply {
+        put("type", "function")
+        put(
+            "function",
+            JSONObject().apply {
+                put("name", name)
+                put("description", description)
+                put(
+                    "parameters",
+                    JSONObject().apply {
+                        put("type", "object")
+                        put("properties", props)
+                        put("required", JSONArray(required))
+                    }
+                )
+            }
+        )
+    }
+
+    fun prop(type: String, description: String): JSONObject = JSONObject().apply {
+        put("type", type)
+        put("description", description)
+    }
+
+    fun executeEnableToolset(args: JSONObject): ToolExecutionOutcome {
+        val action = args.optString("action", "list").trim().lowercase()
+        val toolset = args.optString("toolset").trim().lowercase()
+        val updated = when (action) {
+            "enable" -> {
+                if (toolset != "all" && toolset !in ALL_TOOLSET_IDS) {
+                    return ToolExecutionOutcome(
+                        output = "Toolset desconocido: '$toolset'. Opciones: ${ALL_TOOLSET_IDS.sorted().joinToString(", ")}, all",
+                        isError = true,
+                        summaryLabel = "enable_toolset error"
+                    )
+                }
+                enable(toolset)
+            }
+            "disable" -> {
+                if (toolset != "all" && toolset !in ALL_TOOLSET_IDS) {
+                    return ToolExecutionOutcome(
+                        output = "Toolset desconocido: '$toolset'. Opciones: ${ALL_TOOLSET_IDS.sorted().joinToString(", ")}, all",
+                        isError = true,
+                        summaryLabel = "enable_toolset error"
+                    )
+                }
+                disable(toolset)
+            }
+            else -> getEnabledToolsets()
+        }
+        val text = buildString {
+            appendLine("Estado de toolsets extendidos:")
+            for (spec in ALL_TOOLSETS) {
+                val active = spec.id in updated
+                val toolsLabel = if (spec.toolNames.isEmpty()) "(próxima oleada)" else spec.toolNames.sorted().joinToString(", ")
+                appendLine("- ${spec.id} [${if (active) "ACTIVO" else "inactivo"}]: ${spec.label} — $toolsLabel")
+            }
+        }.trim()
+        return ToolExecutionOutcome(
+            output = text,
+            summaryLabel = "enable_toolset ($action)"
+        )
+    }
+}

@@ -501,6 +501,150 @@ object OpenCodeToolSchemas {
             )
         }
 
+        addTool(
+            "enable_toolset",
+            toolDef(
+                name = "enable_toolset",
+                description = "Lista, activa o desactiva grupos de herramientas extendidas (git_advanced, code_quality, http_data, env_system, memory_ui, all) para mantener el prompt ligero.",
+                props = JSONObject().apply {
+                    put("action", prop("string", "list | enable | disable"))
+                    put("toolset", prop("string", "git_advanced | code_quality | http_data | env_system | memory_ui | all"))
+                },
+                required = listOf("action")
+            )
+        )
+
+        if (com.example.agent.AgentToolsets.isToolEnabled("manage_checkpoints")) {
+            addTool(
+                "manage_checkpoints",
+                toolDef(
+                    name = "manage_checkpoints",
+                    description = "Lista, compara contra el workspace actual o elimina checkpoints guardados en la sesión.",
+                    props = JSONObject().apply {
+                        put("action", prop("string", if (mode == AgentMode.BUILD) "list | diff | delete" else "list | diff"))
+                        put("label", prop("string", "Etiqueta parcial del checkpoint (para diff o delete)"))
+                        put("checkpoint_id", prop("string", "ID exacto del checkpoint (opcional)"))
+                    },
+                    required = listOf("action")
+                )
+            )
+        }
+        if (com.example.agent.AgentToolsets.isToolEnabled("code_outline")) {
+            addTool(
+                "code_outline",
+                toolDef(
+                    name = "code_outline",
+                    description = "Extrae firmas de clases, funciones, métodos y tipos con número de línea sin leer cuerpos completos.",
+                    props = JSONObject().apply {
+                        put("path", prop("string", "Archivo o carpeta relativa al workspace (defecto .)"))
+                        put("max_depth", prop("integer", "Profundidad máxima (1-5, defecto 2)"))
+                        put("include", prop("string", "Filtro glob opcional (ej: *.kt, *.ts)"))
+                    },
+                    required = emptyList()
+                )
+            )
+        }
+        if (mode == AgentMode.BUILD && com.example.agent.AgentToolsets.isToolEnabled("move_or_copy_file")) {
+            addTool(
+                "move_or_copy_file",
+                toolDef(
+                    name = "move_or_copy_file",
+                    description = "Mueve, renombra o copia archivos o carpetas dentro del workspace registrando diffs reversibles.",
+                    props = JSONObject().apply {
+                        put("source", prop("string", "Ruta origen"))
+                        put("destination", prop("string", "Ruta destino"))
+                        put("action", prop("string", "move (defecto) | copy"))
+                        put("overwrite", prop("boolean", "Sobrescribir destino si existe (defecto false)"))
+                    },
+                    required = listOf("source", "destination")
+                )
+            )
+        }
+        if (com.example.agent.AgentToolsets.isToolEnabled("project_memory")) {
+            addTool(
+                "project_memory",
+                toolDef(
+                    name = "project_memory",
+                    description = "Lee o actualiza la memoria persistente del proyecto en .opencode/memory.md (convenciones, comandos de build, decisiones).",
+                    props = JSONObject().apply {
+                        put("action", prop("string", if (mode == AgentMode.BUILD) "read | write | append | delete" else "read | list"))
+                        put("content", prop("string", "Contenido Markdown a escribir o añadir"))
+                        put("section", prop("string", "Título opcional de sección para append"))
+                    },
+                    required = listOf("action")
+                )
+            )
+        }
+        if (com.example.agent.AgentToolsets.isToolEnabled("session_search")) {
+            addTool(
+                "session_search",
+                toolDef(
+                    name = "session_search",
+                    description = "Busca texto en el historial de sesiones anteriores guardadas en Room.",
+                    props = JSONObject().apply {
+                        put("query", prop("string", "Texto a buscar"))
+                        put("limit", prop("integer", "Máximo de resultados (1-30, defecto 10)"))
+                    },
+                    required = listOf("query")
+                )
+            )
+        }
+        if (com.example.agent.AgentToolsets.isToolEnabled("device_and_env_info")) {
+            addTool(
+                "device_and_env_info",
+                toolDef(
+                    name = "device_and_env_info",
+                    description = "Reporta versión Android, ABI, tamaño de página, PRoot/PTY, RAM/disco y herramientas CLI instaladas en Debian.",
+                    props = JSONObject(),
+                    required = emptyList()
+                )
+            )
+        }
+        if (com.example.agent.AgentToolsets.isToolEnabled("git_log")) {
+            addTool(
+                "git_log",
+                toolDef(
+                    name = "git_log",
+                    description = "Muestra historial compacto de commits con estadísticas opcionalmente filtrado por ruta o fecha.",
+                    props = JSONObject().apply {
+                        put("limit", prop("integer", "Número de commits (1-50, defecto 15)"))
+                        put("path", prop("string", "Ruta opcional a filtrar"))
+                        put("since", prop("string", "Filtro git --since opcional (ej: '7 days ago')"))
+                    },
+                    required = emptyList()
+                )
+            )
+        }
+        if (com.example.agent.AgentToolsets.isToolEnabled("git_branch")) {
+            addTool(
+                "git_branch",
+                toolDef(
+                    name = "git_branch",
+                    description = "Lista o gestiona ramas de Git.",
+                    props = JSONObject().apply {
+                        put("action", prop("string", if (mode == AgentMode.BUILD) "list | create | switch | delete" else "list"))
+                        put("name", prop("string", "Nombre de la rama (requerido excepto para list)"))
+                    },
+                    required = listOf("action")
+                )
+            )
+        }
+        if (com.example.agent.AgentToolsets.isToolEnabled("git_worktree")) {
+            addTool(
+                "git_worktree",
+                toolDef(
+                    name = "git_worktree",
+                    description = "Lista, crea o elimina Git worktrees aislados en /root/.opencode/worktrees/.",
+                    props = JSONObject().apply {
+                        put("action", prop("string", if (mode == AgentMode.BUILD) "list | create | remove" else "list"))
+                        put("slug", prop("string", "Nombre corto del worktree (para create)"))
+                        put("path", prop("string", "Ruta del worktree en /root/.opencode/worktrees/ (para remove)"))
+                    },
+                    required = listOf("action")
+                )
+            )
+        }
+
         mcpTools.filter { mode == AgentMode.BUILD || it.readOnly }.forEach { mcp ->
             addTool(
                 mcp.qualifiedName,

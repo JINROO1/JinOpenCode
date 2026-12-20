@@ -49,7 +49,7 @@ class GitWorktreeManager(
             }
 
             val addRes = prootManager.executeCommand(
-                "mkdir -p /root/.opencode/worktrees && git worktree add -b '$branchName' '$worktreeDebianPath'",
+                "mkdir -p /root/.opencode/worktrees && git worktree add -b ${DebianToolExecutor.shellQuote(branchName)} ${DebianToolExecutor.shellQuote(worktreeDebianPath)}",
                 workingDirDebian = "/root/workspace"
             )
             if (addRes.exitCode == 0) {
@@ -98,7 +98,7 @@ class GitWorktreeManager(
             return@withContext "Solo se eliminan worktrees administrados por OpenCode."
         }
         val gitRes = prootManager.executeCommand(
-            "git worktree remove --force '$debianPath'",
+            "git worktree remove --force ${DebianToolExecutor.shellQuote(debianPath)}",
             workingDirDebian = "/root/workspace"
         )
         val hostDir = File(installer.rootfsBaseDir, debianPath.drop(1))

@@ -45,8 +45,24 @@ class DebianToolExecutor(
         connectTimeoutSec = 15L,
         readTimeoutSec = 20L
     ),
-    private val snapshotManager: WorkspaceSnapshotManager = WorkspaceSnapshotManager(installer, dao)
+    private val snapshotManager: WorkspaceSnapshotManager = WorkspaceSnapshotManager(installer, dao),
+    private val appContext: android.content.Context? = null
 ) {
+    private val worktreeManager by lazy { GitWorktreeManager(installer, prootManager) }
+    internal val extendedTools by lazy {
+        ExtendedWorkspaceTools(
+            installer = installer,
+            prootManager = prootManager,
+            dao = dao,
+            snapshotManager = snapshotManager,
+            worktreeManager = worktreeManager,
+            resolveFile = ::resolveWorkspaceOrDebianFile,
+            resolveWorkspaceDir = ::resolveWorkspaceDirHost,
+            truncateOutput = { text -> truncateTextHeadTail(text) },
+            appContext = appContext
+        )
+    }
+
     companion object {
         private val JOB_ID_REGEX = Regex("^[A-Za-z0-9_-]{1,64}$")
         private val DIGITS_ONLY_REGEX = Regex("^[0-9]+$")
@@ -58,7 +74,8 @@ class DebianToolExecutor(
             "bash",
             "batch_replace",
             "restore_checkpoint",
-            "git_commit"
+            "git_commit",
+            "move_or_copy_file"
         )
 
         internal fun shellQuote(value: String): String =
@@ -80,7 +97,7 @@ class DebianToolExecutor(
             else -> args.optString("path")
         }
         val permToolKey = when (toolCall.name) {
-            "write_file", "edit_file", "patch_file", "delete_file", "batch_replace", "restore_checkpoint", "git_commit" -> "edit"
+            "write_file", "edit_file", "patch_file", "delete_file", "batch_replace", "restore_checkpoint", "git_commit", "move_or_copy_file" -> "edit"
             else -> toolCall.name
         }
         OpencodeProjectConfigLoader.evaluatePermission(projectConfig, permToolKey, target)?.let {
@@ -89,9 +106,13 @@ class DebianToolExecutor(
         return when (toolCall.name) {
             "read_file", "list_files", "glob", "grep_search", "find_symbol", "todoread", "todowrite",
             "lsp_diagnostics", "lsp_query", "webfetch", "websearch", "skill", "app_docs", "question", "task",
-            "job_manager", "list_ports", "git_status", "git_diff", "file_tree", "create_checkpoint", "archive_tool" ->
+            "job_manager", "list_ports", "git_status", "git_diff", "file_tree", "create_checkpoint", "archive_tool",
+            "enable_toolset", "code_outline", "session_search", "device_and_env_info", "git_log" ->
                 if (autoApproveSafeTools) ToolPermissionAction.ALLOW else ToolPermissionAction.ASK
-            "write_file", "edit_file", "patch_file", "delete_file", "batch_replace", "restore_checkpoint", "git_commit" -> ToolPermissionAction.ALLOW
+            "manage_checkpoints", "git_branch", "git_worktree", "project_memory" ->
+                if (AgentToolsets.isBlockedInPlanMode(toolCall.name, toolCall.argumentsJson)) ToolPermissionAction.ALLOW
+                else if (autoApproveSafeTools) ToolPermissionAction.ALLOW else ToolPermissionAction.ASK
+            "write_file", "edit_file", "patch_file", "delete_file", "batch_replace", "restore_checkpoint", "git_commit", "move_or_copy_file" -> ToolPermissionAction.ALLOW
             "bash" -> if (autoApproveBash) ToolPermissionAction.ALLOW else ToolPermissionAction.ASK
             else -> when {
                 trustedReadOnlyToolNames.any { it.equals(toolCall.name, ignoreCase = true) } ->
@@ -152,6 +173,16 @@ class DebianToolExecutor(
             "create_checkpoint" -> executeCreateCheckpoint(sessionId, args, projectPathDebian)
             "restore_checkpoint" -> executeRestoreCheckpoint(sessionId, args)
             "archive_tool" -> executeArchiveTool(args, projectPathDebian)
+            "enable_toolset" -> AgentToolsets.executeEnableToolset(args)
+            "manage_checkpoints" -> extendedTools.executeManageCheckpoints(sessionId, args, projectPathDebian)
+            "move_or_copy_file" -> extendedTools.executeMoveOrCopyFile(sessionId, args, projectPathDebian)
+            "code_outline" -> extendedTools.executeCodeOutline(args, projectPathDebian)
+            "project_memory" -> extendedTools.executeProjectMemory(args, projectPathDebian)
+            "session_search" -> extendedTools.executeSessionSearch(args)
+            "device_and_env_info" -> extendedTools.executeDeviceAndEnvInfo(projectPathDebian)
+            "git_log" -> extendedTools.executeGitLog(args, projectPathDebian)
+            "git_branch" -> extendedTools.executeGitBranch(args, projectPathDebian)
+            "git_worktree" -> extendedTools.executeGitWorktree(args, projectPathDebian)
             else -> {
                 val matchedPlugin = pluginTools.firstOrNull { it.toolName == toolCall.name }
                 if (matchedPlugin != null && pluginHost != null) {

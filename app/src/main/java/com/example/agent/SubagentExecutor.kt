@@ -163,7 +163,7 @@ class SubagentExecutor(
             for (subTc in done.toolCalls) {
                 val blockedBySubMode = effectiveDisabledTools.any { it.equals(subTc.name, ignoreCase = true) } ||
                     (subMode == AgentMode.PLAN && (
-                        DebianToolExecutor.PLAN_BLOCKED_BUILTIN_TOOLS.any { it.equals(subTc.name, ignoreCase = true) } ||
+                        AgentToolsets.isBlockedInPlanMode(subTc.name, subTc.argumentsJson) ||
                             pluginTools.any { it.toolName.equals(subTc.name, ignoreCase = true) && !it.readOnly } ||
                             mcpTools.any { it.qualifiedName.equals(subTc.name, ignoreCase = true) && !it.readOnly }
                         ))

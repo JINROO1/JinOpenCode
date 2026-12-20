@@ -72,4 +72,10 @@ interface AgentDao {
 
     @Update
     suspend fun updateSnapshot(snapshot: SnapshotEntity)
+
+    @Query("DELETE FROM workspace_snapshots WHERE id = :snapshotId")
+    suspend fun deleteSnapshotById(snapshotId: String)
+
+    @Query("SELECT * FROM messages WHERE content LIKE '%' || :query || '%' ORDER BY createdAt DESC LIMIT :limit")
+    suspend fun searchMessages(query: String, limit: Int): List<MessageEntity>
 }
