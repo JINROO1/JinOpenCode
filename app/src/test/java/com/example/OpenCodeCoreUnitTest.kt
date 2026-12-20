@@ -1592,4 +1592,145 @@ class OpenCodeCoreUnitTest {
         File(installer.workspaceDir, "OutlineMoved.kt").delete()
         db.agentDao().deleteSession(sessId)
     }
+
+    @Test
+    fun testWave2QualityDataArchiveAndSecurityTools() = kotlinx.coroutines.runBlocking {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val installer = DebianRootfsInstaller(app)
+        installer.initializeQuickWorkspace()
+        val proot = ProotProcessManager(app, installer)
+        val db = com.example.data.OpenCodeDatabase.getInstance(app)
+        val sessId = "wave2_sess_${System.currentTimeMillis() % 100_000}"
+        db.agentDao().upsertSession(
+            SessionEntity(
+                id = sessId,
+                title = "Sesión Wave 2",
+                projectPath = "/root/workspace",
+                mode = AgentMode.BUILD.name,
+                providerId = "bansos",
+                modelId = "deepseek-v4.1-flash-free"
+            )
+        )
+        val executor = DebianToolExecutor(installer, proot, db.agentDao(), appContext = app)
+
+        // PLAN guards for Wave 2 dual-mode tools
+        assertTrue(com.example.agent.AgentToolsets.isBlockedInPlanMode("http_request", "{\"method\":\"POST\",\"url\":\"https://example.com\"}"))
+        assertFalse(com.example.agent.AgentToolsets.isBlockedInPlanMode("http_request", "{\"method\":\"GET\",\"url\":\"https://example.com\"}"))
+        assertTrue(com.example.agent.AgentToolsets.isBlockedInPlanMode("format_and_lint", "{\"fix\":true}"))
+        assertFalse(com.example.agent.AgentToolsets.isBlockedInPlanMode("format_and_lint", "{\"fix\":false}"))
+        assertTrue(com.example.agent.AgentToolsets.isBlockedInPlanMode("sqlite_query", "{\"action\":\"query\",\"sql\":\"DELETE FROM users\"}"))
+        assertTrue(com.example.agent.AgentToolsets.isBlockedInPlanMode("sqlite_query", "{\"action\":\"query\",\"sql\":\"SELECT 1; DROP TABLE users\"}"))
+        assertFalse(com.example.agent.AgentToolsets.isBlockedInPlanMode("sqlite_query", "{\"action\":\"query\",\"sql\":\"SELECT * FROM items LIMIT 5\"}"))
+        assertTrue(com.example.agent.AgentToolsets.isBlockedInPlanMode("archive_tool", "{\"action\":\"create\",\"path\":\"out.zip\"}"))
+
+        // find_references
+        val refA = File(installer.workspaceDir, "RefA.kt")
+        val refB = File(installer.workspaceDir, "RefB.kt")
+        refA.writeText("fun computeScore(x: Int): Int = x * 2\n")
+        refB.writeText("val total = computeScore(10)\n")
+        val refOut = executor.executeTool(
+            sessId,
+            ToolCallRequest("fr_1", "find_references", JSONObject().put("symbol", "computeScore").toString())
+        )
+        assertFalse(refOut.isError)
+        assertTrue(refOut.output.contains("[DEF]"))
+        assertTrue(refOut.output.contains("[REF]"))
+
+        // apply_unified_diff (valid + atomic failure)
+        val patchTarget = File(installer.workspaceDir, "PatchMe.txt")
+        patchTarget.writeText("alpha\nbeta\ngamma\n")
+        val validPatch = """
+            --- a/PatchMe.txt
+            +++ b/PatchMe.txt
+            @@ -1,3 +1,3 @@
+             alpha
+            -beta
+            +BETA_UPDATED
+             gamma
+        """.trimIndent()
+        val patchOut = executor.executeTool(
+            sessId,
+            ToolCallRequest("ap_1", "apply_unified_diff", JSONObject().put("patch", validPatch).toString())
+        )
+        assertFalse(patchOut.isError)
+        assertTrue(patchTarget.readText().contains("BETA_UPDATED"))
+
+        val badPatch = """
+            --- a/PatchMe.txt
+            +++ b/PatchMe.txt
+            @@ -1,2 +1,2 @@
+            -does_not_exist
+            +nope
+        """.trimIndent()
+        val badOut = executor.executeTool(
+            sessId,
+            ToolCallRequest("ap_2", "apply_unified_diff", JSONObject().put("patch", badPatch).toString())
+        )
+        assertTrue(badOut.isError)
+        assertTrue(patchTarget.readText().contains("BETA_UPDATED"))
+
+        // structured_data_query (JSON + CSV)
+        val jsonFile = File(installer.workspaceDir, "sample.json")
+        jsonFile.writeText("""{"app":{"name":"JinOpenCode","items":[{"id":42}]}}""")
+        val jqOut = executor.executeTool(
+            sessId,
+            ToolCallRequest("sq_1", "structured_data_query", JSONObject().put("path", "sample.json").put("query", "app.items[0].id").toString())
+        )
+        assertFalse(jqOut.isError)
+        assertEquals("42", jqOut.output.trim())
+
+        val csvFile = File(installer.workspaceDir, "sample.csv")
+        csvFile.writeText("name,role\nAna,dev\nLuis,\n")
+        val csvOut = executor.executeTool(
+            sessId,
+            ToolCallRequest("sq_2", "structured_data_query", JSONObject().put("path", "sample.csv").toString())
+        )
+        assertFalse(csvOut.isError)
+        assertTrue(csvOut.output.contains("2 filas x 2 columnas"))
+        assertTrue(csvOut.output.contains("vacíos=1"))
+
+        // archive_tool create ZIP
+        val zipFile = File(installer.workspaceDir, "wave2_bundle.zip")
+        val archOut = executor.executeTool(
+            sessId,
+            ToolCallRequest("ar_1", "archive_tool", JSONObject().put("action", "create").put("path", "wave2_bundle.zip").put("source", "sample.json").toString())
+        )
+        assertFalse(archOut.isError)
+        assertTrue(zipFile.exists() && zipFile.length() > 0L)
+
+        // secret_scan redacts live values
+        val fakeSecret = "sk-" + "abcdefghij1234567890klmnop"
+        val secretFile = File(installer.workspaceDir, "leak_test.txt")
+        secretFile.writeText("token = \"$fakeSecret\"\n")
+        val scanOut = executor.executeTool(
+            sessId,
+            ToolCallRequest("sc_1", "secret_scan", JSONObject().put("path", "leak_test.txt").toString())
+        )
+        assertFalse(scanOut.isError)
+        assertTrue(scanOut.output.contains("OpenAI / Provider Key"))
+        assertFalse(scanOut.output.contains(fakeSecret))
+
+        // sqlite_query against a temp SQLite database
+        val sqliteFile = File(installer.workspaceDir, "wave2.db")
+        android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(sqliteFile, null).use { sdb ->
+            sdb.execSQL("CREATE TABLE notes (id INTEGER PRIMARY KEY, title TEXT)")
+            sdb.execSQL("INSERT INTO notes (title) VALUES ('hola mundo')")
+        }
+        val sqlTables = executor.executeTool(
+            sessId,
+            ToolCallRequest("db_1", "sqlite_query", JSONObject().put("db_path", "wave2.db").put("action", "tables").toString())
+        )
+        assertFalse(sqlTables.isError)
+        assertTrue(sqlTables.output.contains("notes"))
+        val sqlRows = executor.executeTool(
+            sessId,
+            ToolCallRequest("db_2", "sqlite_query", JSONObject().put("db_path", "wave2.db").put("action", "query").put("sql", "SELECT title FROM notes").toString())
+        )
+        assertFalse(sqlRows.isError)
+        assertTrue(sqlRows.output.contains("hola mundo"))
+
+        // Cleanup
+        listOf(refA, refB, patchTarget, jsonFile, csvFile, zipFile, secretFile, sqliteFile).forEach { it.delete() }
+        db.agentDao().deleteSession(sessId)
+    }
 }

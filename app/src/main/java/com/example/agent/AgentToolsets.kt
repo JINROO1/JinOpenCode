@@ -31,14 +31,14 @@ object AgentToolsets {
         ToolsetSpec(
             id = CODE_QUALITY,
             label = "Calidad y Refactor",
-            description = "Esquema estructural (outline), mover/copiar archivos, tests, lint, parches y escaneo de secretos.",
-            toolNames = setOf("code_outline", "move_or_copy_file")
+            description = "Esquema estructural (outline), referencias, mover/copiar, tests, lint, parches y escaneo de secretos.",
+            toolNames = setOf("code_outline", "find_references", "move_or_copy_file", "run_tests", "format_and_lint", "apply_unified_diff", "secret_scan")
         ),
         ToolsetSpec(
             id = HTTP_DATA,
             label = "HTTP y Datos",
             description = "Peticiones HTTP, consultas SQLite y análisis de JSON/YAML/CSV.",
-            toolNames = emptySet()
+            toolNames = setOf("http_request", "sqlite_query", "structured_data_query")
         ),
         ToolsetSpec(
             id = ENV_SYSTEM,
@@ -111,6 +111,13 @@ object AgentToolsets {
             "git_worktree" -> args.optString("action", "list").lowercase() != "list"
             "project_memory" -> args.optString("action", "read").lowercase() !in setOf("read", "list")
             "archive_tool" -> args.optString("action", "list").lowercase() != "list"
+            "format_and_lint" -> args.optBoolean("fix", false)
+            "http_request" -> args.optString("method", "GET").uppercase() !in setOf("GET", "HEAD", "OPTIONS")
+            "sqlite_query" -> {
+                val action = args.optString("action", "tables").lowercase()
+                if (action == "tables" || action == "schema") false
+                else !DeveloperQualityTools.isReadOnlySql(args.optString("sql"))
+            }
             else -> false
         }
     }
@@ -133,7 +140,9 @@ object AgentToolsets {
         "batch_replace",
         "restore_checkpoint",
         "git_commit",
-        "move_or_copy_file"
+        "move_or_copy_file",
+        "run_tests",
+        "apply_unified_diff"
     )
 
     fun toolDef(

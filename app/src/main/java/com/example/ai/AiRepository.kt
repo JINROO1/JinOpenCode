@@ -361,10 +361,11 @@ object OpenCodeToolSchemas {
             "archive_tool",
             toolDef(
                 name = "archive_tool",
-                description = "Inspecciona o extrae archivos comprimidos (.zip, .tar.gz, .tgz, .tar) de forma nativa y segura.",
+                description = "Inspecciona, extrae o crea archivos comprimidos (.zip, .tar.gz, .tgz, .tar) de forma segura.",
                 props = JSONObject().apply {
                     put("path", prop("string", "Ruta del archivo comprimido"))
-                    put("action", prop("string", "Acción: list (listar contenido, defecto) | extract (descomprimir)"))
+                    put("action", prop("string", if (mode == AgentMode.BUILD) "Acción: list (defecto) | extract | create" else "Acción: list"))
+                    put("source", prop("string", "Ruta de archivo o carpeta origen para action='create'"))
                     put("target_dir", prop("string", "Directorio destino para extract (opcional, defecto /root/workspace)"))
                 },
                 required = listOf("path")
@@ -641,6 +642,124 @@ object OpenCodeToolSchemas {
                         put("path", prop("string", "Ruta del worktree en /root/.opencode/worktrees/ (para remove)"))
                     },
                     required = listOf("action")
+                )
+            )
+        }
+        if (mode == AgentMode.BUILD && com.example.agent.AgentToolsets.isToolEnabled("run_tests")) {
+            addTool(
+                "run_tests",
+                toolDef(
+                    name = "run_tests",
+                    description = "Detecta y ejecuta la suite de pruebas (npm, pytest, cargo, go, gradle, phpunit) devolviendo un resumen compacto de fallos.",
+                    props = JSONObject().apply {
+                        put("runner", prop("string", "Opcional: npm | pytest | cargo | go | gradle | phpunit"))
+                        put("filter", prop("string", "Filtro opcional de test/archivo"))
+                        put("timeout", prop("integer", "Timeout en ms (5000-180000, defecto 90000)"))
+                    },
+                    required = emptyList()
+                )
+            )
+        }
+        if (com.example.agent.AgentToolsets.isToolEnabled("find_references")) {
+            addTool(
+                "find_references",
+                toolDef(
+                    name = "find_references",
+                    description = "Encuentra definiciones y todos los usos/referencias de un símbolo en el workspace.",
+                    props = JSONObject().apply {
+                        put("symbol", prop("string", "Nombre exacto del símbolo"))
+                        put("path", prop("string", "Carpeta o archivo base opcional"))
+                        put("include", prop("string", "Filtro glob opcional (ej: *.kt, *.ts)"))
+                        put("limit", prop("integer", "Máximo de resultados (1-200, defecto 80)"))
+                    },
+                    required = listOf("symbol")
+                )
+            )
+        }
+        if (mode == AgentMode.BUILD && com.example.agent.AgentToolsets.isToolEnabled("apply_unified_diff")) {
+            addTool(
+                "apply_unified_diff",
+                toolDef(
+                    name = "apply_unified_diff",
+                    description = "Aplica un parche unified diff multiarchivo de forma atómica (todo o nada) registrando diffs reversibles.",
+                    props = JSONObject().apply {
+                        put("patch", prop("string", "Contenido del parche en formato unified diff (---/+++/@@)"))
+                    },
+                    required = listOf("patch")
+                )
+            )
+        }
+        if (com.example.agent.AgentToolsets.isToolEnabled("format_and_lint")) {
+            addTool(
+                "format_and_lint",
+                toolDef(
+                    name = "format_and_lint",
+                    description = "Ejecuta linter o formateador (prettier, eslint, ruff, black, gofmt, rustfmt, ktlint).",
+                    props = JSONObject().apply {
+                        put("tool", prop("string", "Opcional: prettier | eslint | ruff | black | gofmt | rustfmt | ktlint"))
+                        put("path", prop("string", "Ruta relativa a revisar (defecto .)"))
+                        put("fix", prop("boolean", if (mode == AgentMode.BUILD) "Si es true, corrige automáticamente" else "Solo lectura en PLAN (debe ser false)"))
+                    },
+                    required = emptyList()
+                )
+            )
+        }
+        if (com.example.agent.AgentToolsets.isToolEnabled("http_request")) {
+            addTool(
+                "http_request",
+                toolDef(
+                    name = "http_request",
+                    description = "Realiza peticiones HTTP/HTTPS (GET/HEAD/POST/PUT/PATCH/DELETE) respetando el egress/proxy activo.",
+                    props = JSONObject().apply {
+                        put("url", prop("string", "URL http:// o https://"))
+                        put("method", prop("string", if (mode == AgentMode.BUILD) "GET | HEAD | OPTIONS | POST | PUT | PATCH | DELETE" else "GET | HEAD | OPTIONS"))
+                        put("headers", JSONObject().put("type", "object").put("description", "Headers opcionales"))
+                        put("body", prop("string", "Cuerpo opcional (JSON o texto)"))
+                    },
+                    required = listOf("url")
+                )
+            )
+        }
+        if (com.example.agent.AgentToolsets.isToolEnabled("sqlite_query")) {
+            addTool(
+                "sqlite_query",
+                toolDef(
+                    name = "sqlite_query",
+                    description = "Lista tablas, inspecciona esquema o ejecuta SQL en una base .db/.sqlite del workspace.",
+                    props = JSONObject().apply {
+                        put("db_path", prop("string", "Ruta al archivo .db/.sqlite dentro del workspace"))
+                        put("action", prop("string", "tables (defecto) | schema | query"))
+                        put("sql", prop("string", if (mode == AgentMode.BUILD) "Consulta SQL" else "Solo lectura: SELECT/WITH/EXPLAIN/PRAGMA"))
+                        put("limit", prop("integer", "Límite de filas (1-200, defecto 50)"))
+                    },
+                    required = listOf("db_path")
+                )
+            )
+        }
+        if (com.example.agent.AgentToolsets.isToolEnabled("structured_data_query")) {
+            addTool(
+                "structured_data_query",
+                toolDef(
+                    name = "structured_data_query",
+                    description = "Consulta rutas JSON o resume archivos CSV/TSV/YAML/TOML/XML sin cargarlos enteros en contexto.",
+                    props = JSONObject().apply {
+                        put("path", prop("string", "Ruta del archivo"))
+                        put("query", prop("string", "Ruta dot/bracket para JSON (ej: scripts.test, items[0].id) o texto a buscar"))
+                    },
+                    required = listOf("path")
+                )
+            )
+        }
+        if (com.example.agent.AgentToolsets.isToolEnabled("secret_scan")) {
+            addTool(
+                "secret_scan",
+                toolDef(
+                    name = "secret_scan",
+                    description = "Escanea el workspace en busca de tokens, claves API o archivos .env sensibles (con valores redactados).",
+                    props = JSONObject().apply {
+                        put("path", prop("string", "Carpeta o archivo base (defecto .)"))
+                    },
+                    required = emptyList()
                 )
             )
         }

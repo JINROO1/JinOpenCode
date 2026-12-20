@@ -62,6 +62,16 @@ class DebianToolExecutor(
             appContext = appContext
         )
     }
+    internal val qualityTools by lazy {
+        DeveloperQualityTools(
+            prootManager = prootManager,
+            dao = dao,
+            webClient = webClient,
+            resolveFile = ::resolveWorkspaceOrDebianFile,
+            resolveWorkspaceDir = ::resolveWorkspaceDirHost,
+            truncateOutput = { text -> truncateTextHeadTail(text) }
+        )
+    }
 
     companion object {
         private val JOB_ID_REGEX = Regex("^[A-Za-z0-9_-]{1,64}$")
@@ -75,7 +85,9 @@ class DebianToolExecutor(
             "batch_replace",
             "restore_checkpoint",
             "git_commit",
-            "move_or_copy_file"
+            "move_or_copy_file",
+            "run_tests",
+            "apply_unified_diff"
         )
 
         internal fun shellQuote(value: String): String =
@@ -97,7 +109,7 @@ class DebianToolExecutor(
             else -> args.optString("path")
         }
         val permToolKey = when (toolCall.name) {
-            "write_file", "edit_file", "patch_file", "delete_file", "batch_replace", "restore_checkpoint", "git_commit", "move_or_copy_file" -> "edit"
+            "write_file", "edit_file", "patch_file", "delete_file", "batch_replace", "restore_checkpoint", "git_commit", "move_or_copy_file", "apply_unified_diff" -> "edit"
             else -> toolCall.name
         }
         OpencodeProjectConfigLoader.evaluatePermission(projectConfig, permToolKey, target)?.let {
@@ -107,12 +119,15 @@ class DebianToolExecutor(
             "read_file", "list_files", "glob", "grep_search", "find_symbol", "todoread", "todowrite",
             "lsp_diagnostics", "lsp_query", "webfetch", "websearch", "skill", "app_docs", "question", "task",
             "job_manager", "list_ports", "git_status", "git_diff", "file_tree", "create_checkpoint", "archive_tool",
-            "enable_toolset", "code_outline", "session_search", "device_and_env_info", "git_log" ->
+            "enable_toolset", "code_outline", "session_search", "device_and_env_info", "git_log",
+            "find_references", "structured_data_query", "secret_scan" ->
                 if (autoApproveSafeTools) ToolPermissionAction.ALLOW else ToolPermissionAction.ASK
-            "manage_checkpoints", "git_branch", "git_worktree", "project_memory" ->
+            "manage_checkpoints", "git_branch", "git_worktree", "project_memory",
+            "format_and_lint", "http_request", "sqlite_query" ->
                 if (AgentToolsets.isBlockedInPlanMode(toolCall.name, toolCall.argumentsJson)) ToolPermissionAction.ALLOW
                 else if (autoApproveSafeTools) ToolPermissionAction.ALLOW else ToolPermissionAction.ASK
-            "write_file", "edit_file", "patch_file", "delete_file", "batch_replace", "restore_checkpoint", "git_commit", "move_or_copy_file" -> ToolPermissionAction.ALLOW
+            "write_file", "edit_file", "patch_file", "delete_file", "batch_replace", "restore_checkpoint", "git_commit", "move_or_copy_file", "apply_unified_diff" -> ToolPermissionAction.ALLOW
+            "run_tests" -> if (autoApproveBash) ToolPermissionAction.ALLOW else ToolPermissionAction.ASK
             "bash" -> if (autoApproveBash) ToolPermissionAction.ALLOW else ToolPermissionAction.ASK
             else -> when {
                 trustedReadOnlyToolNames.any { it.equals(toolCall.name, ignoreCase = true) } ->
@@ -172,7 +187,11 @@ class DebianToolExecutor(
             "file_tree" -> executeFileTree(args, projectPathDebian)
             "create_checkpoint" -> executeCreateCheckpoint(sessionId, args, projectPathDebian)
             "restore_checkpoint" -> executeRestoreCheckpoint(sessionId, args)
-            "archive_tool" -> executeArchiveTool(args, projectPathDebian)
+            "archive_tool" -> if (args.optString("action", "list").trim().lowercase() == "create") {
+                qualityTools.executeCreateArchive(args, projectPathDebian)
+            } else {
+                executeArchiveTool(args, projectPathDebian)
+            }
             "enable_toolset" -> AgentToolsets.executeEnableToolset(args)
             "manage_checkpoints" -> extendedTools.executeManageCheckpoints(sessionId, args, projectPathDebian)
             "move_or_copy_file" -> extendedTools.executeMoveOrCopyFile(sessionId, args, projectPathDebian)
@@ -183,6 +202,14 @@ class DebianToolExecutor(
             "git_log" -> extendedTools.executeGitLog(args, projectPathDebian)
             "git_branch" -> extendedTools.executeGitBranch(args, projectPathDebian)
             "git_worktree" -> extendedTools.executeGitWorktree(args, projectPathDebian)
+            "run_tests" -> qualityTools.executeRunTests(args, projectPathDebian)
+            "find_references" -> qualityTools.executeFindReferences(args, projectPathDebian)
+            "apply_unified_diff" -> qualityTools.executeApplyUnifiedDiff(sessionId, args, projectPathDebian)
+            "format_and_lint" -> qualityTools.executeFormatAndLint(args, projectPathDebian)
+            "http_request" -> qualityTools.executeHttpRequest(args)
+            "sqlite_query" -> qualityTools.executeSqliteQuery(args, projectPathDebian)
+            "structured_data_query" -> qualityTools.executeStructuredDataQuery(args, projectPathDebian)
+            "secret_scan" -> qualityTools.executeSecretScan(args, projectPathDebian)
             else -> {
                 val matchedPlugin = pluginTools.firstOrNull { it.toolName == toolCall.name }
                 if (matchedPlugin != null && pluginHost != null) {
