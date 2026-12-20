@@ -2116,4 +2116,19 @@ class OpenCodeCoreUnitTest {
         assertEquals(0.25, payload.getDouble("temperature"), 0.001)
         assertEquals(4096, payload.getInt("max_tokens"))
     }
+
+    @Test
+    fun testUnifiedDiffSplitHunksAndRevertSingleHunk() {
+        val before = listOf("line1", "line2", "line3", "line4", "line5").joinToString("\n")
+        val after = listOf("line1", "LINE2", "line3", "line4", "LINE5").joinToString("\n")
+        val computed = dev.jin.coder.agent.UnifiedDiffGenerator.compute("demo.txt", before, after)
+        val hunks = dev.jin.coder.agent.UnifiedDiffGenerator.splitChangeHunks(computed.unifiedDiff)
+        assertEquals(2, hunks.size)
+
+        val revertedFirst = dev.jin.coder.agent.UnifiedDiffGenerator.revertSingleHunk(computed.unifiedDiff, 0)
+        assertEquals("line1\nline2\nline3\nline4\nLINE5", revertedFirst)
+
+        val revertedSecond = dev.jin.coder.agent.UnifiedDiffGenerator.revertSingleHunk(computed.unifiedDiff, 1)
+        assertEquals("line1\nLINE2\nline3\nline4\nline5", revertedSecond)
+    }
 }

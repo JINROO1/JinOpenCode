@@ -771,6 +771,9 @@ fun OpenCodeWorkspaceShell(
                             onOpenFile = { viewModel.openWorkspaceFile(it) },
                             onClosePreview = { viewModel.closeFilePreview() },
                             onRevertDiff = { viewModel.revertSpecificDiff(it) },
+                            onRevertDiffHunk = { d, idx -> viewModel.revertDiffHunk(d, idx) },
+                            editorFontSizeSp = providerSettings.editorFontSizeSp,
+                            onEditorFontSizeChange = { sp -> viewModel.setEditorFontSizeSp(sp) },
                             onCreateFile = { path, content -> viewModel.createWorkspaceFile(path, content) },
                             onSaveFile = { path, content -> viewModel.saveWorkspaceFile(path, content) },
                             onRefreshGitDiff = { viewModel.refreshGitDiffStatus() },
@@ -800,7 +803,9 @@ fun OpenCodeWorkspaceShell(
                             activeTerminalTabId = activeTerminalTabId,
                             onSelectTerminalTab = { viewModel.selectTerminalTab(it) },
                             onCreateTerminalTab = { viewModel.createTerminalTab() },
-                            onCloseTerminalTab = { viewModel.closeTerminalTab(it) }
+                            onCloseTerminalTab = { viewModel.closeTerminalTab(it) },
+                            persistedFontSizeSp = providerSettings.terminalFontSizeSp,
+                            onFontSizeChange = { sp -> viewModel.setTerminalFontSizeSp(sp) }
                         )
                         WorkspaceTab.DEBIAN -> DebianSetupPane(
                             debianState = debianState,
@@ -947,6 +952,9 @@ fun OpenCodeWorkspaceShell(
                                             onOpenFile = { viewModel.openWorkspaceFile(it) },
                                             onClosePreview = { viewModel.closeFilePreview() },
                                             onRevertDiff = { viewModel.revertSpecificDiff(it) },
+                            onRevertDiffHunk = { d, idx -> viewModel.revertDiffHunk(d, idx) },
+                            editorFontSizeSp = providerSettings.editorFontSizeSp,
+                            onEditorFontSizeChange = { sp -> viewModel.setEditorFontSizeSp(sp) },
                                             onCreateFile = { path, content -> viewModel.createWorkspaceFile(path, content) },
                                             onSaveFile = { path, content -> viewModel.saveWorkspaceFile(path, content) },
                                             onRefreshGitDiff = { viewModel.refreshGitDiffStatus() },
@@ -971,7 +979,9 @@ fun OpenCodeWorkspaceShell(
                                             activeTerminalTabId = activeTerminalTabId,
                                             onSelectTerminalTab = { viewModel.selectTerminalTab(it) },
                                             onCreateTerminalTab = { viewModel.createTerminalTab() },
-                                            onCloseTerminalTab = { viewModel.closeTerminalTab(it) }
+                                            onCloseTerminalTab = { viewModel.closeTerminalTab(it) },
+                            persistedFontSizeSp = providerSettings.terminalFontSizeSp,
+                            onFontSizeChange = { sp -> viewModel.setTerminalFontSizeSp(sp) }
                                         )
                                     }
                                 }

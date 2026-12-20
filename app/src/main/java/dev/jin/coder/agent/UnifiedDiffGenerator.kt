@@ -23,6 +23,14 @@ data class DiffComputation(
     val deletions: Int
 )
 
+
+data class DiffChangeHunk(
+    val index: Int,
+    val additions: Int,
+    val deletions: Int,
+    val lines: List<DiffLine>
+)
+
 object UnifiedDiffGenerator {
 
     fun compute(
@@ -133,5 +141,72 @@ object UnifiedDiffGenerator {
             }
         }
         return result
+    }
+
+    /**
+     * Groups contiguous ADDED/REMOVED runs into independently revertible hunks.
+     */
+    fun splitChangeHunks(unifiedDiff: String): List<DiffChangeHunk> {
+        val parsed = parseUnifiedDiff(unifiedDiff).filter { it.type != DiffLineType.HUNK_HEADER }
+        val hunks = mutableListOf<DiffChangeHunk>()
+        var current = mutableListOf<DiffLine>()
+        var adds = 0
+        var dels = 0
+        fun flush() {
+            if (current.isNotEmpty()) {
+                hunks.add(DiffChangeHunk(index = hunks.size, additions = adds, deletions = dels, lines = current.toList()))
+                current = mutableListOf()
+                adds = 0
+                dels = 0
+            }
+        }
+        for (line in parsed) {
+            if (line.type == DiffLineType.ADDED || line.type == DiffLineType.REMOVED) {
+                current.add(line)
+                if (line.type == DiffLineType.ADDED) adds++ else dels++
+            } else {
+                flush()
+            }
+        }
+        flush()
+        return hunks
+    }
+
+    /**
+     * Reconstructs the file content from a full unified diff with only [targetHunkIndex] reverted.
+     */
+    fun revertSingleHunk(unifiedDiff: String, targetHunkIndex: Int): String? {
+        val parsed = parseUnifiedDiff(unifiedDiff).filter { it.type != DiffLineType.HUNK_HEADER }
+        if (parsed.isEmpty()) return null
+        val out = mutableListOf<String>()
+        var hunkIdx = -1
+        var inChange = false
+        var found = false
+        for (line in parsed) {
+            when (line.type) {
+                DiffLineType.CONTEXT -> {
+                    inChange = false
+                    out.add(line.content)
+                }
+                DiffLineType.ADDED -> {
+                    if (!inChange) {
+                        inChange = true
+                        hunkIdx++
+                        if (hunkIdx == targetHunkIndex) found = true
+                    }
+                    if (hunkIdx != targetHunkIndex) out.add(line.content)
+                }
+                DiffLineType.REMOVED -> {
+                    if (!inChange) {
+                        inChange = true
+                        hunkIdx++
+                        if (hunkIdx == targetHunkIndex) found = true
+                    }
+                    if (hunkIdx == targetHunkIndex) out.add(line.content)
+                }
+                DiffLineType.HUNK_HEADER -> Unit
+            }
+        }
+        return if (found) out.joinToString("\n") else null
     }
 }

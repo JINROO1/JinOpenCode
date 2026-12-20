@@ -85,12 +85,14 @@ fun DebianTerminalPane(
     onSelectTerminalTab: ((Int) -> Unit)? = null,
     onCreateTerminalTab: (() -> Unit)? = null,
     onCloseTerminalTab: ((Int) -> Unit)? = null,
+    persistedFontSizeSp: Float = 11.5f,
+    onFontSizeChange: ((Float) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalOpenCodePalette.current
     val terminalFollowsTheme = LocalTerminalFollowsTheme.current
     var commandInput by rememberSaveable { mutableStateOf("") }
-    var fontSizeSp by rememberSaveable { mutableStateOf(12) }
+    var fontSizeSp by remember(persistedFontSizeSp) { mutableStateOf(persistedFontSizeSp.toInt().coerceIn(8, 20)) }
     var historyCursor by rememberSaveable(commandHistory.size) { mutableStateOf(-1) }
     val listState = rememberLazyListState()
 
@@ -341,8 +343,8 @@ fun DebianTerminalPane(
                 "ls -la" to { onSendCommand("ls -la") },
                 "uname -a" to { onSendCommand("uname -a") },
                 "cat /etc/os-release" to { onSendCommand("cat /etc/os-release") },
-                "A-" to { fontSizeSp = (fontSizeSp - 1).coerceAtLeast(9) },
-                "A+" to { fontSizeSp = (fontSizeSp + 1).coerceAtMost(20) },
+                "A-" to { val nv = (fontSizeSp - 1).coerceAtLeast(8); fontSizeSp = nv; onFontSizeChange?.invoke(nv.toFloat()) },
+                "A+" to { val nv = (fontSizeSp + 1).coerceAtMost(20); fontSizeSp = nv; onFontSizeChange?.invoke(nv.toFloat()) },
                 "|" to { commandInput += "|" },
                 "/" to { commandInput += "/" },
                 "-" to { commandInput += "-" }

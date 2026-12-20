@@ -95,6 +95,9 @@ fun DiffAndFilesPane(
     onOpenFile: (WorkspaceFileEntry) -> Unit,
     onClosePreview: () -> Unit,
     onRevertDiff: (DiffRecordEntity) -> Unit,
+    onRevertDiffHunk: ((DiffRecordEntity, Int) -> Unit)? = null,
+    editorFontSizeSp: Float = 12f,
+    onEditorFontSizeChange: ((Float) -> Unit)? = null,
     onCreateFile: (relativePath: String, content: String) -> Unit = { _, _ -> },
     onSaveFile: (debianPath: String, content: String) -> Unit = { _, _ -> },
     onRefreshGitDiff: () -> Unit = {},
@@ -117,6 +120,8 @@ fun DiffAndFilesPane(
     val palette = LocalOpenCodePalette.current
     var showFilesTree by rememberSaveable { mutableStateOf(false) }
     val openTabs = remember { androidx.compose.runtime.mutableStateMapOf<String, String>() }
+    val draftTabs = remember { androidx.compose.runtime.mutableStateMapOf<String, String>() }
+    val editingTabs = remember { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
     var activeTabPath by rememberSaveable { mutableStateOf<String?>(null) }
     androidx.compose.runtime.LaunchedEffect(previewFile) {
         if (previewFile != null) {
@@ -397,6 +402,7 @@ fun DiffAndFilesPane(
                     ) {
                         openTabs.keys.toList().forEach { tabPath ->
                             val isActive = tabPath == effectivePreview.first
+                            val isTabDirty = draftTabs[tabPath]?.let { it != openTabs[tabPath] } == true
                             Surface(
                                 color = if (isActive) palette.primaryContainer else palette.bg,
                                 border = BorderStroke(1.dp, if (isActive) palette.primaryAccent else palette.border),
@@ -409,10 +415,10 @@ fun DiffAndFilesPane(
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     Text(
-                                        text = tabPath.substringAfterLast('/'),
+                                        text = (if (isTabDirty) "• " else "") + tabPath.substringAfterLast('/'),
                                         fontFamily = JetBrainsMonoFamily,
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = if (isActive) palette.primaryAccent else TextSecondary
+                                        color = if (isTabDirty) palette.primaryAccent else if (isActive) palette.primaryAccent else TextSecondary
                                     )
                                     Icon(
                                         Icons.Default.Close,
@@ -420,6 +426,8 @@ fun DiffAndFilesPane(
                                         tint = TextMuted,
                                         modifier = Modifier.size(13.dp).clickable {
                                             openTabs.remove(tabPath)
+                                            draftTabs.remove(tabPath)
+                                            editingTabs.remove(tabPath)
                                             activeTabPath = openTabs.keys.lastOrNull()
                                             if (openTabs.isEmpty()) onClosePreview()
                                         }
@@ -432,12 +440,21 @@ fun DiffAndFilesPane(
                 FileContentPreviewCard(
                     path = effectivePreview.first,
                     content = effectivePreview.second,
+                    persistedDraft = draftTabs[effectivePreview.first],
+                    persistedEditing = editingTabs[effectivePreview.first] ?: false,
+                    onDraftChange = { newDraft -> draftTabs[effectivePreview.first] = newDraft },
+                    onEditingChange = { ed -> editingTabs[effectivePreview.first] = ed },
+                    editorFontSizeSp = editorFontSizeSp,
+                    onEditorFontSizeChange = onEditorFontSizeChange,
                     onSave = { updated ->
                         openTabs[effectivePreview.first] = updated
+                        draftTabs.remove(effectivePreview.first)
                         onSaveFile(effectivePreview.first, updated)
                     },
                     onClose = {
                         openTabs.remove(effectivePreview.first)
+                        draftTabs.remove(effectivePreview.first)
+                        editingTabs.remove(effectivePreview.first)
                         activeTabPath = openTabs.keys.lastOrNull()
                         if (openTabs.isEmpty()) onClosePreview()
                     }
@@ -597,7 +614,7 @@ fun DiffAndFilesPane(
                         }
                     }
                     items(diffs, key = { it.id }) { diff ->
-                        UnifiedDiffCard(diff = diff, onRevert = { onRevertDiff(diff) })
+                        UnifiedDiffCard(diff = diff, onRevert = { onRevertDiff(diff) }, onRevertHunk = onRevertDiffHunk?.let { cb -> { idx -> cb(diff, idx) } })
                     }
                 }
             }
@@ -745,10 +762,12 @@ fun DiffAndFilesPane(
 @Composable
 private fun UnifiedDiffCard(
     diff: DiffRecordEntity,
-    onRevert: () -> Unit
+    onRevert: () -> Unit,
+    onRevertHunk: ((Int) -> Unit)? = null
 ) {
     val palette = LocalOpenCodePalette.current
     val lines = remember(diff.unifiedDiff) { UnifiedDiffGenerator.parseUnifiedDiff(diff.unifiedDiff) }
+    val changeHunks = remember(diff.unifiedDiff) { UnifiedDiffGenerator.splitChangeHunks(diff.unifiedDiff) }
 
     Surface(
         color = palette.surface,
@@ -813,6 +832,32 @@ private fun UnifiedDiffCard(
                 }
             }
 
+            if (!diff.reverted && changeHunks.size > 1 && onRevertHunk != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(palette.surfaceElevated)
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Bloques:", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                    changeHunks.forEach { h ->
+                        OutlinedButton(
+                            onClick = { onRevertHunk(h.index) },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            border = BorderStroke(1.dp, palette.border)
+                        ) {
+                            Text(
+                                "Revertir #${h.index + 1} (+${h.additions}/-${h.deletions})",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.secondaryAccent
+                            )
+                        }
+                    }
+                }
+            }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -888,15 +933,23 @@ private fun DiffCodeRow(line: DiffLine) {
 private fun FileContentPreviewCard(
     path: String,
     content: String,
+    persistedDraft: String? = null,
+    persistedEditing: Boolean = false,
+    onDraftChange: (String) -> Unit = {},
+    onEditingChange: (Boolean) -> Unit = {},
+    editorFontSizeSp: Float = 12f,
+    onEditorFontSizeChange: ((Float) -> Unit)? = null,
     onSave: (String) -> Unit,
     onClose: () -> Unit
 ) {
     val palette = LocalOpenCodePalette.current
-    var isEditing by rememberSaveable(path) { mutableStateOf(false) }
-    var draftContent by rememberSaveable(path, content) { mutableStateOf(content) }
+    var isEditing by remember(path) { mutableStateOf(persistedEditing) }
+    var draftContent by remember(path, content) { mutableStateOf(persistedDraft ?: content) }
     var showSearch by rememberSaveable(path) { mutableStateOf(false) }
     var searchQuery by rememberSaveable(path) { mutableStateOf("") }
+    var replaceQuery by rememberSaveable(path) { mutableStateOf("") }
     var activeMatchIdx by rememberSaveable(path, searchQuery) { mutableStateOf(0) }
+    var jumpHighlightedLine by rememberSaveable(path) { mutableStateOf(-1) }
 
     val isDirty = draftContent != content
     val undoStack = remember(path) { androidx.compose.runtime.mutableStateListOf<String>() }
@@ -913,7 +966,7 @@ private fun FileContentPreviewCard(
         else lines.indices.filter { lines[it].lowercase().contains(queryLower) }
     }
     val safeMatchIndex = if (matchedLineIndices.isEmpty()) -1 else activeMatchIdx.mod(matchedLineIndices.size)
-    val highlightedLine = if (safeMatchIndex >= 0) matchedLineIndices[safeMatchIndex] else -1
+    val highlightedLine = if (safeMatchIndex >= 0) matchedLineIndices[safeMatchIndex] else jumpHighlightedLine
 
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
@@ -978,7 +1031,7 @@ private fun FileContentPreviewCard(
                     onClick = {
                         if (undoStack.isNotEmpty()) {
                             redoStack.add(draftContent)
-                            draftContent = undoStack.removeAt(undoStack.lastIndex)
+                            val prev = undoStack.removeAt(undoStack.lastIndex); draftContent = prev; onDraftChange(prev)
                         }
                     },
                     enabled = undoStack.isNotEmpty()
@@ -989,7 +1042,7 @@ private fun FileContentPreviewCard(
                     onClick = {
                         if (redoStack.isNotEmpty()) {
                             undoStack.add(draftContent)
-                            draftContent = redoStack.removeAt(redoStack.lastIndex)
+                            val next = redoStack.removeAt(redoStack.lastIndex); draftContent = next; onDraftChange(next)
                         }
                     },
                     enabled = redoStack.isNotEmpty()
@@ -1034,7 +1087,7 @@ private fun FileContentPreviewCard(
             }
         }
 
-        if (!isEditing && showSearch) {
+        if (showSearch) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1078,6 +1131,51 @@ private fun FileContentPreviewCard(
                 }
             }
         }
+        if (isEditing && showSearch) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(palette.surface)
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                OutlinedTextField(
+                    value = replaceQuery,
+                    onValueChange = { replaceQuery = it },
+                    placeholder = { Text("Reemplazar con...", style = MaterialTheme.typography.bodySmall, color = TextMuted) },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f).testTag("file_replace_input")
+                )
+                TextButton(
+                    enabled = searchQuery.isNotEmpty(),
+                    onClick = {
+                        val idx = draftContent.indexOf(searchQuery)
+                        if (idx >= 0) {
+                            if (undoStack.size >= 40) undoStack.removeAt(0)
+                            undoStack.add(draftContent)
+                            redoStack.clear()
+                            val next = draftContent.replaceFirst(searchQuery, replaceQuery)
+                            draftContent = next
+                            onDraftChange(next)
+                        }
+                    }
+                ) { Text("1", style = MaterialTheme.typography.labelSmall, color = palette.primaryAccent) }
+                TextButton(
+                    enabled = searchQuery.isNotEmpty(),
+                    onClick = {
+                        if (draftContent.contains(searchQuery)) {
+                            if (undoStack.size >= 40) undoStack.removeAt(0)
+                            undoStack.add(draftContent)
+                            redoStack.clear()
+                            val next = draftContent.replace(searchQuery, replaceQuery)
+                            draftContent = next
+                            onDraftChange(next)
+                        }
+                    }
+                ) { Text("Todo", style = MaterialTheme.typography.labelSmall, color = palette.secondaryAccent) }
+            }
+        }
 
         if (showDiscardDialog) {
             AlertDialog(
@@ -1090,9 +1188,11 @@ private fun FileContentPreviewCard(
                     Button(
                         onClick = {
                             draftContent = content
+                            onDraftChange(content)
                             undoStack.clear()
                             redoStack.clear()
                             isEditing = false
+                            onEditingChange(false)
                             showDiscardDialog = false
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = dev.jin.coder.ui.theme.StatusError, contentColor = palette.bg)
@@ -1120,6 +1220,7 @@ private fun FileContentPreviewCard(
                     Button(
                         onClick = {
                             val target = ((jumpInput.toIntOrNull() ?: 1) - 1).coerceIn(0, (lines.size - 1).coerceAtLeast(0))
+                            jumpHighlightedLine = target
                             coroutineScope.launch { previewListState.scrollToItem(target) }
                             showJumpDialog = false
                             jumpInput = ""
@@ -1139,6 +1240,7 @@ private fun FileContentPreviewCard(
                         undoStack.add(draftContent)
                         redoStack.clear()
                         draftContent = updated
+                        onDraftChange(updated)
                     }
                 },
                 textStyle = MaterialTheme.typography.labelMedium.copy(
@@ -1199,6 +1301,7 @@ private fun FileContentPreviewCard(
                             Text(
                                 text = "${(idx + 1).toString().padStart(4)} │ ",
                                 fontFamily = JetBrainsMonoFamily,
+                                fontSize = editorFontSizeSp.sp,
                                 style = MaterialTheme.typography.labelMedium,
                                 color = TextMuted
                             )

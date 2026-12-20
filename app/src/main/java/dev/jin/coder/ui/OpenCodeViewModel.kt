@@ -3217,6 +3217,48 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun revertDiffHunk(diff: DiffRecordEntity, hunkIndex: Int) {
+        viewModelScope.launch {
+            val patched = UnifiedDiffGenerator.revertSingleHunk(diff.unifiedDiff, hunkIndex)
+            if (patched == null) {
+                _statusToast.value = "No se pudo revertir el bloque #$hunkIndex."
+                return@launch
+            }
+            val targetFile = toolExecutor.resolveWorkspaceOrDebianFile(diff.filePath, activeProjectPathDebian())
+            runCatching {
+                targetFile.parentFile?.mkdirs()
+                targetFile.writeText(patched)
+                val updated = UnifiedDiffGenerator.compute(diff.filePath, diff.beforeContent, patched)
+                val allReverted = updated.additions == 0 && updated.deletions == 0
+                dao.updateDiff(
+                    diff.copy(
+                        afterContent = patched,
+                        unifiedDiff = updated.unifiedDiff,
+                        additions = updated.additions,
+                        deletions = updated.deletions,
+                        reverted = allReverted
+                    )
+                )
+                refreshWorkspaceFiles()
+                _statusToast.value = if (allReverted) {
+                    "Cambio revertido por completo: ${diff.filePath}"
+                } else {
+                    "Bloque #${hunkIndex + 1} revertido en ${diff.filePath}"
+                }
+            }.onFailure { err ->
+                _statusToast.value = "Error revirtiendo bloque: ${err.localizedMessage}"
+            }
+        }
+    }
+
+    fun setEditorFontSizeSp(sp: Float) {
+        viewModelScope.launch { preferences.setEditorFontSizeSp(sp) }
+    }
+
+    fun setTerminalFontSizeSp(sp: Float) {
+        viewModelScope.launch { preferences.setTerminalFontSizeSp(sp) }
+    }
+
     fun installDebian(release: DebianRelease) {
         viewModelScope.launch {
             val report = _compatibilityReport.value
