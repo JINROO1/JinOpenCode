@@ -190,6 +190,36 @@ class BansosClient(
                 ?: System.getenv("OPENCODE_UA")?.trim()
                 ?: OPENCODE_UA_FALLBACK
         }
+
+        internal fun optNonNullString(obj: JSONObject?, key: String): String? {
+            if (obj == null || obj.isNull(key)) return null
+            return obj.optString(key, "").takeIf { it.isNotEmpty() }
+        }
+
+        internal fun applyToolCallDeltas(
+            toolCalls: JSONArray?,
+            accumulators: MutableMap<Int, MutableToolCall>
+        ) {
+            if (toolCalls == null || toolCalls.length() == 0) return
+            for (i in 0 until toolCalls.length()) {
+                val tc = toolCalls.optJSONObject(i) ?: continue
+                val index = tc.optInt("index", i)
+                val fn = tc.optJSONObject("function")
+                val initialId = optNonNullString(tc, "id")?.takeIf { it.isNotBlank() } ?: "call_$index"
+                val acc = accumulators.getOrPut(index) {
+                    MutableToolCall(
+                        id = initialId,
+                        // Tool names are streamed as deltas; append namePart below exactly once.
+                        name = "",
+                        arguments = StringBuilder()
+                    )
+                }
+                optNonNullString(tc, "id")?.takeIf { it.isNotBlank() }?.let { acc.id = it }
+                // Preserve whitespace-only deltas (e.g. " " before "2>&1") and literal "null" strings.
+                optNonNullString(fn, "name")?.let { acc.name += it }
+                optNonNullString(fn, "arguments")?.let { acc.arguments.append(it) }
+            }
+        }
     }
 
     fun isKiloModel(modelId: String): Boolean = KILO_MODELS.contains(modelId)
@@ -349,34 +379,13 @@ class BansosClient(
                             val choice = choices.optJSONObject(0) ?: continue
                             val delta = choice.optJSONObject("delta") ?: continue
 
-                            val textDelta = delta.optString("content", "")
-                            if (textDelta.isNotEmpty() && textDelta != "null") {
+                            val textDelta = optNonNullString(delta, "content")
+                            if (textDelta != null) {
                                 fullText.append(textDelta)
                                 emit(AiStreamEvent.TextDelta(textDelta))
                             }
 
-                            val toolCalls = delta.optJSONArray("tool_calls")
-                            if (toolCalls != null && toolCalls.length() > 0) {
-                                for (i in 0 until toolCalls.length()) {
-                                    val tc = toolCalls.optJSONObject(i) ?: continue
-                                    val index = tc.optInt("index", i)
-                                    val fn = tc.optJSONObject("function")
-                                    val acc = toolAccumulators.getOrPut(index) {
-                                        MutableToolCall(
-                                            id = tc.optString("id").ifBlank { "call_$index" },
-                                            // Tool names are streamed as deltas; append namePart below exactly once.
-                                            name = "",
-                                            arguments = StringBuilder()
-                                        )
-                                    }
-                                    val idPart = tc.optString("id")
-                                    if (idPart.isNotBlank()) acc.id = idPart
-                                    val namePart = fn?.optString("name")
-                                    if (!namePart.isNullOrBlank()) acc.name += namePart
-                                    val argsPart = fn?.optString("arguments")
-                                    if (!argsPart.isNullOrBlank()) acc.arguments.append(argsPart)
-                                }
-                            }
+                            applyToolCallDeltas(delta.optJSONArray("tool_calls"), toolAccumulators)
                         }
                     }
                 } catch (e: Exception) {
@@ -486,34 +495,13 @@ class BansosClient(
                         val choice = choices.optJSONObject(0) ?: continue
                         val delta = choice.optJSONObject("delta") ?: continue
 
-                        val txt = delta.optString("content", "")
-                        if (txt.isNotEmpty() && txt != "null") {
+                        val txt = optNonNullString(delta, "content")
+                        if (txt != null) {
                             fullText.append(txt)
                             emit(AiStreamEvent.TextDelta(txt))
                         }
 
-                        val tcArr = delta.optJSONArray("tool_calls")
-                        if (tcArr != null && tcArr.length() > 0) {
-                            for (i in 0 until tcArr.length()) {
-                                val tc = tcArr.optJSONObject(i) ?: continue
-                                val index = tc.optInt("index", i)
-                                val fn = tc.optJSONObject("function")
-                                val acc = toolAccumulators.getOrPut(index) {
-                                    MutableToolCall(
-                                        id = tc.optString("id").ifBlank { "call_$index" },
-                                        // Tool names are streamed as deltas; append name below exactly once.
-                                        name = "",
-                                        arguments = StringBuilder()
-                                    )
-                                }
-                                val id = tc.optString("id")
-                                if (id.isNotBlank()) acc.id = id
-                                val name = fn?.optString("name")
-                                if (!name.isNullOrBlank()) acc.name += name
-                                val args = fn?.optString("arguments")
-                                if (!args.isNullOrBlank()) acc.arguments.append(args)
-                            }
-                        }
+                        applyToolCallDeltas(delta.optJSONArray("tool_calls"), toolAccumulators)
                     }
                 }
             } catch (e: Exception) {
@@ -526,11 +514,12 @@ class BansosClient(
 
             val finalCalls = mutableListOf<ToolCallRequest>()
             for ((_, acc) in toolAccumulators) {
-                if (acc.name.isNotBlank()) {
+                val rawName = acc.name.trim()
+                if (rawName.isNotBlank()) {
                     finalCalls.add(
                         ToolCallRequest(
                             id = acc.id,
-                            name = acc.name,
+                            name = rawName,
                             argumentsJson = acc.arguments.toString().ifBlank { "{}" }
                         )
                     )
@@ -682,7 +671,7 @@ class BansosClient(
         return arr
     }
 
-    private data class MutableToolCall(
+    internal data class MutableToolCall(
         var id: String,
         var name: String,
         val arguments: StringBuilder

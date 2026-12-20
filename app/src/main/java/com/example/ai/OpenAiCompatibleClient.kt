@@ -228,15 +228,15 @@ class OpenAiCompatibleClient(
                         if (effectiveUsesResponses) {
                             when (parsedChunk.optString("type")) {
                                 "response.reasoning_summary_text.delta" -> {
-                                    val delta = parsedChunk.optString("delta", "")
-                                    if (delta.isNotBlank() && delta != "null") {
+                                    val delta = if (!parsedChunk.isNull("delta")) parsedChunk.optString("delta", "") else ""
+                                    if (delta.isNotEmpty()) {
                                         reasoningSummary.append(delta)
                                         emit(AiStreamEvent.ReasoningSummaryDelta(delta))
                                     }
                                 }
                                 "response.output_text.delta" -> {
-                                    val delta = parsedChunk.optString("delta", "")
-                                    if (delta.isNotEmpty() && delta != "null") {
+                                    val delta = if (!parsedChunk.isNull("delta")) parsedChunk.optString("delta", "") else ""
+                                    if (delta.isNotEmpty()) {
                                         fullText.append(delta)
                                         emit(AiStreamEvent.TextDelta(delta))
                                     }
@@ -257,7 +257,7 @@ class OpenAiCompatibleClient(
                                     val itemKey = parsedChunk.optString("item_id").ifBlank {
                                         "idx_${parsedChunk.optInt("output_index", 0)}"
                                     }
-                                    val delta = parsedChunk.optString("delta", "")
+                                    val delta = if (!parsedChunk.isNull("delta")) parsedChunk.optString("delta", "") else ""
                                     if (delta.isNotEmpty()) {
                                         val acc = responsesToolCallsById.getOrPut(itemKey) { MutableToolCall() }
                                         acc.arguments += delta
@@ -299,13 +299,13 @@ class OpenAiCompatibleClient(
                             if (choices.length() == 0) continue
                             val delta = choices.getJSONObject(0).optJSONObject("delta") ?: continue
 
-                            val contentDelta = delta.optString("content", "")
-                            if (contentDelta.isNotEmpty() && contentDelta != "null") {
+                            val contentDelta = if (!delta.isNull("content")) delta.optString("content", "") else ""
+                            if (contentDelta.isNotEmpty()) {
                                 fullText.append(contentDelta)
                                 emit(AiStreamEvent.TextDelta(contentDelta))
                             }
-                            val summaryDelta = delta.optString("reasoning_summary", "")
-                            if (summaryDelta.isNotBlank() && summaryDelta != "null") {
+                            val summaryDelta = if (!delta.isNull("reasoning_summary")) delta.optString("reasoning_summary", "") else ""
+                            if (summaryDelta.isNotEmpty()) {
                                 reasoningSummary.append(summaryDelta)
                                 emit(AiStreamEvent.ReasoningSummaryDelta(summaryDelta))
                             }
@@ -316,11 +316,17 @@ class OpenAiCompatibleClient(
                                     val tc = tcDeltas.optJSONObject(i) ?: continue
                                     val index = tc.optInt("index", i)
                                     val acc = toolAccumulators.getOrPut(index) { MutableToolCall() }
-                                    tc.optString("id", "").takeIf { it.isNotEmpty() }?.let { acc.id = it }
+                                    if (!tc.isNull("id")) {
+                                        tc.optString("id", "").takeIf { it.isNotBlank() }?.let { acc.id = it }
+                                    }
                                     val fn = tc.optJSONObject("function")
                                     if (fn != null) {
-                                        fn.optString("name", "").takeIf { it.isNotEmpty() }?.let { acc.name += it }
-                                        fn.optString("arguments", "").takeIf { it.isNotEmpty() }?.let { acc.arguments += it }
+                                        if (!fn.isNull("name")) {
+                                            fn.optString("name", "").takeIf { it.isNotEmpty() }?.let { acc.name += it }
+                                        }
+                                        if (!fn.isNull("arguments")) {
+                                            fn.optString("arguments", "").takeIf { it.isNotEmpty() }?.let { acc.arguments += it }
+                                        }
                                     }
                                 }
                             }

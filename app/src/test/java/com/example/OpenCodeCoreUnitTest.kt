@@ -51,6 +51,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -921,6 +922,102 @@ class OpenCodeCoreUnitTest {
         )
         assertFalse(responsesPayload.has("tools"))
         assertFalse(responsesPayload.has("tool_choice"))
+    }
+
+    @Test
+    fun testBansosSsePreservesWhitespaceAndLiteralNullDeltas() {
+        val accumulators = sortedMapOf<Int, com.example.ai.BansosClient.MutableToolCall>()
+
+        val chunks = listOf(
+            org.json.JSONArray().put(
+                org.json.JSONObject().apply {
+                    put("index", 0)
+                    put("id", org.json.JSONObject.NULL)
+                    put(
+                        "function",
+                        org.json.JSONObject().apply {
+                            put("name", "sh")
+                            put("arguments", "{\"command\":\"head -c4 app.apk")
+                        }
+                    )
+                }
+            ),
+            org.json.JSONArray().put(
+                org.json.JSONObject().apply {
+                    put("index", 0)
+                    put("id", "call_shell_1")
+                    put(
+                        "function",
+                        org.json.JSONObject().apply {
+                            put("name", "ell")
+                            put("arguments", " ")
+                        }
+                    )
+                }
+            ),
+            org.json.JSONArray().put(
+                org.json.JSONObject().apply {
+                    put("index", 0)
+                    put(
+                        "function",
+                        org.json.JSONObject().apply {
+                            put("arguments", "2>&1 && apktool d input/app.apk -o ../decoded -f")
+                        }
+                    )
+                }
+            ),
+            org.json.JSONArray().put(
+                org.json.JSONObject().apply {
+                    put("index", 0)
+                    put(
+                        "function",
+                        org.json.JSONObject().apply {
+                            put("arguments", " ")
+                        }
+                    )
+                }
+            ),
+            org.json.JSONArray().put(
+                org.json.JSONObject().apply {
+                    put("index", 0)
+                    put(
+                        "function",
+                        org.json.JSONObject().apply {
+                            put("arguments", "2>&1 | tail -5\"}")
+                        }
+                    )
+                }
+            ),
+            org.json.JSONArray().put(
+                org.json.JSONObject().apply {
+                    put("index", 0)
+                    put(
+                        "function",
+                        org.json.JSONObject().apply {
+                            put("arguments", org.json.JSONObject.NULL)
+                        }
+                    )
+                }
+            )
+        )
+
+        chunks.forEach { com.example.ai.BansosClient.applyToolCallDeltas(it, accumulators) }
+
+        val call = accumulators[0]
+        assertNotNull(call)
+        assertEquals("call_shell_1", call!!.id)
+        assertEquals("shell", call.name)
+        assertEquals(
+            "{\"command\":\"head -c4 app.apk 2>&1 && apktool d input/app.apk -o ../decoded -f 2>&1 | tail -5\"}",
+            call.arguments.toString()
+        )
+
+        val deltaWithLiteralNull = org.json.JSONObject().put("content", "null")
+        val deltaWithJsonNull = org.json.JSONObject().put("content", org.json.JSONObject.NULL)
+        val deltaWithSpace = org.json.JSONObject().put("content", " ")
+        assertEquals("null", com.example.ai.BansosClient.optNonNullString(deltaWithLiteralNull, "content"))
+        assertNull(com.example.ai.BansosClient.optNonNullString(deltaWithJsonNull, "content"))
+        assertEquals(" ", com.example.ai.BansosClient.optNonNullString(deltaWithSpace, "content"))
     }
 
     @Test
