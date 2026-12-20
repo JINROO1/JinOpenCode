@@ -382,6 +382,135 @@ class ProotProcessManager(
     }
 
     /**
+     * Executes a shell command in Debian PRoot and streams stdout/stderr lines in real time.
+     * Supports cooperative cancellation so long-running installs can be stopped cleanly.
+     */
+    suspend fun executeCommandStreaming(
+        command: String,
+        workingDirDebian: String = _currentWorkingDir.value,
+        timeoutMs: Long = 600_000L,
+        isCancelled: () -> Boolean = { false },
+        onLine: (line: String, isError: Boolean) -> Unit
+    ): CommandExecutionResult = withContext(Dispatchers.IO) {
+        val start = System.currentTimeMillis()
+        val report = DeviceCompatibilityInspector.inspect(context)
+        val rootfsDir = installer.rootfsBaseDir
+        if (!rootfsDir.exists()) {
+            return@withContext CommandExecutionResult(
+                exitCode = 1,
+                stdout = "",
+                stderr = "El rootfs de Debian no está instalado.",
+                executedWithProot = false,
+                durationMs = 0L
+            )
+        }
+
+        val prootTmp = File(context.cacheDir, "proot_tmp").apply { mkdirs() }
+        val hostWorkDir = resolveHostPath(workingDirDebian).apply { mkdirs() }
+        val hasFullDebianBash = File(rootfsDir, "bin/bash").exists() || File(rootfsDir, "usr/bin/bash").exists()
+        val usingProot = report.hasProotBinary && hasFullDebianBash
+
+        if (usingProot) {
+            ensureAptTimeSkewTolerance(rootfsDir)
+        }
+
+        val pb = if (usingProot) {
+            buildProotProcessBuilder(report, rootfsDir, prootTmp, workingDirDebian, command)
+        } else {
+            ProcessBuilder(resolveHostShell(), "-c", command).apply {
+                directory(hostWorkDir)
+                environment().apply {
+                    put("HOME", File(rootfsDir, "root").absolutePath)
+                    put("DEBIAN_ROOT", rootfsDir.absolutePath)
+                    put("WORKSPACE", installer.workspaceDir.absolutePath)
+                    put("TERM", "xterm-256color")
+                    putAll(dev.jin.coder.egress.ProxyRouterHolder.buildProotProxyEnvMap())
+                }
+            }
+        }
+
+        val process = pb.start()
+        val stdoutBuilder = StringBuilder()
+        val stderrBuilder = StringBuilder()
+
+        val outThread = Thread {
+            runCatching {
+                BufferedReader(InputStreamReader(process.inputStream)).use { reader ->
+                    var line: String?
+                    while (reader.readLine().also { line = it } != null) {
+                        val cleaned = line.orEmpty().substringAfterLast('\r')
+                        if (cleaned.isNotEmpty()) {
+                            if (stdoutBuilder.length < 40_000) stdoutBuilder.appendLine(cleaned)
+                            onLine(cleaned, false)
+                        }
+                    }
+                }
+            }
+        }
+        val errThread = Thread {
+            runCatching {
+                BufferedReader(InputStreamReader(process.errorStream)).use { reader ->
+                    var line: String?
+                    while (reader.readLine().also { line = it } != null) {
+                        val cleaned = line.orEmpty().substringAfterLast('\r')
+                        if (cleaned.isNotEmpty()) {
+                            if (stderrBuilder.length < 20_000) stderrBuilder.appendLine(cleaned)
+                            onLine(cleaned, true)
+                        }
+                    }
+                }
+            }
+        }
+        outThread.start()
+        errThread.start()
+
+        val deadline = start + timeoutMs
+        var cancelledByCaller = false
+        var timedOut = false
+        while (process.isAlive) {
+            if (isCancelled()) {
+                cancelledByCaller = true
+                process.destroy()
+                if (!process.waitFor(1200, TimeUnit.MILLISECONDS)) {
+                    process.destroyForcibly()
+                }
+                break
+            }
+            if (System.currentTimeMillis() >= deadline) {
+                timedOut = true
+                process.destroyForcibly()
+                break
+            }
+            runCatching { Thread.sleep(150) }
+        }
+        outThread.join(1500)
+        errThread.join(1500)
+
+        val exitCode = when {
+            cancelledByCaller -> 130
+            timedOut -> 124
+            else -> runCatching { process.exitValue() }.getOrDefault(1)
+        }
+        if (timedOut) {
+            val msg = "[Timeout tras ${timeoutMs / 1000}s]"
+            stderrBuilder.appendLine(msg)
+            onLine(msg, true)
+        } else if (cancelledByCaller) {
+            val msg = "[Instalación cancelada por el usuario]"
+            stderrBuilder.appendLine(msg)
+            onLine(msg, true)
+        }
+
+        CommandExecutionResult(
+            exitCode = exitCode,
+            stdout = stdoutBuilder.toString().trimEnd(),
+            stderr = stderrBuilder.toString().trimEnd(),
+            executedWithProot = usingProot,
+            durationMs = System.currentTimeMillis() - start
+        )
+    }
+
+    /**
      * Spawns a raw stdio process inside Debian PRoot (or host shell fallback) for local MCP servers
      * and JSON-RPC LSP language servers.
      */

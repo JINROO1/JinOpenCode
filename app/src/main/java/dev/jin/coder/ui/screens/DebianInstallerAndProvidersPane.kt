@@ -22,12 +22,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -61,6 +63,8 @@ import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -109,6 +113,9 @@ import dev.jin.coder.egress.EgressMode
 import dev.jin.coder.egress.EgressRuntimeState
 import dev.jin.coder.proot.DebianInstallState
 import dev.jin.coder.proot.DebianRelease
+import dev.jin.coder.proot.ToolchainCatalog
+import dev.jin.coder.proot.ToolchainInstallState
+import dev.jin.coder.proot.ToolchainItemId
 import dev.jin.coder.proot.DeviceCompatibilityReport
 import com.example.proot.NativePtyBridge
 import dev.jin.coder.ui.GitHubOAuthUiState
@@ -147,6 +154,10 @@ fun DebianSetupPane(
     onWipeDebian: () -> Unit,
     onOpenTerminal: () -> Unit,
     onRefreshDiagnostics: () -> Unit,
+    toolchainState: ToolchainInstallState = ToolchainInstallState(),
+    onInstallToolchain: (Set<ToolchainItemId>) -> Unit = {},
+    onCancelToolchain: () -> Unit = {},
+    onRefreshToolchain: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val palette = LocalOpenCodePalette.current
@@ -450,6 +461,17 @@ fun DebianSetupPane(
                         Text("Eliminar rootfs Debian", style = MaterialTheme.typography.labelMedium, color = StatusError)
                     }
                 }
+            }
+        }
+
+        if (debianState is DebianInstallState.Installed && debianState.isFullRootfs) {
+            item {
+                ToolchainInstallerCard(
+                    toolchainState = toolchainState,
+                    onInstallSelected = onInstallToolchain,
+                    onCancel = onCancelToolchain,
+                    onRefreshStatus = onRefreshToolchain
+                )
             }
         }
 
@@ -3634,4 +3656,406 @@ private fun WarpEgressCard(
 private fun formatMb(bytes: Long): String {
     val mb = bytes / (1024.0 * 1024.0)
     return String.format(Locale.US, "%.1f MB", mb)
+}
+
+@Composable
+private fun ToolchainInstallerCard(
+    toolchainState: ToolchainInstallState,
+    onInstallSelected: (Set<ToolchainItemId>) -> Unit,
+    onCancel: () -> Unit,
+    onRefreshStatus: () -> Unit
+) {
+    val palette = LocalOpenCodePalette.current
+    val context = LocalContext.current
+    val logScrollState = rememberScrollState()
+    var selectedIds by remember { mutableStateOf(ToolchainCatalog.defaultSelectedIds) }
+    var showLogs by rememberSaveable { mutableStateOf(true) }
+
+    androidx.compose.runtime.LaunchedEffect(toolchainState.logLines.size) {
+        if (toolchainState.logLines.isNotEmpty()) {
+            showLogs = true
+            logScrollState.scrollTo(logScrollState.maxValue)
+        }
+    }
+
+    val allInstalledCount = ToolchainCatalog.items.count { toolchainState.installedVersions.containsKey(it.id) }
+    val statusBadge = when {
+        toolchainState.isRunning -> Triple("Instalando", palette.primaryAccent, palette.primaryContainer)
+        toolchainState.isInspecting -> Triple("Revisando", palette.secondaryAccent, palette.secondaryContainer)
+        toolchainState.isError -> Triple("Con errores", StatusError, StatusError.copy(alpha = 0.14f))
+        allInstalledCount == ToolchainCatalog.items.size -> Triple("Completa", StatusSuccess, StatusSuccess.copy(alpha = 0.14f))
+        allInstalledCount > 0 -> Triple("$allInstalledCount/${ToolchainCatalog.items.size}", StatusSuccess, StatusSuccess.copy(alpha = 0.14f))
+        else -> Triple("Pendiente", StatusWarning, StatusWarning.copy(alpha = 0.14f))
+    }
+
+    SettingsCard {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconBox(
+                icon = Icons.Default.Build,
+                tint = palette.primaryAccent,
+                container = palette.primaryContainer
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Toolchain de proyectos",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = TextPrimary
+                )
+                Text(
+                    text = "Selecciona las herramientas a instalar o actualizar (Node usa la última LTS oficial).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary
+                )
+            }
+            StatusPill(
+                text = statusBadge.first,
+                color = statusBadge.second,
+                container = statusBadge.third
+            )
+        }
+
+        // Quick actions row
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            TextButton(
+                onClick = { selectedIds = ToolchainCatalog.allIds },
+                enabled = !toolchainState.isRunning,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+            ) {
+                Text("Todas", style = MaterialTheme.typography.labelSmall, color = palette.primaryAccent)
+            }
+            TextButton(
+                onClick = { selectedIds = ToolchainCatalog.defaultSelectedIds },
+                enabled = !toolchainState.isRunning,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+            ) {
+                Text("Esenciales", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+            }
+            TextButton(
+                onClick = { selectedIds = emptySet() },
+                enabled = !toolchainState.isRunning,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+            ) {
+                Text("Ninguna", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+            }
+            Spacer(Modifier.weight(1f))
+            IconButton(
+                onClick = onRefreshStatus,
+                enabled = !toolchainState.isRunning && !toolchainState.isInspecting,
+                modifier = Modifier.size(32.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Refresh,
+                    contentDescription = "Comprobar herramientas instaladas",
+                    tint = TextSecondary,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+
+        // Checkboxes for every tool
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            ToolchainCatalog.items.forEach { spec ->
+                val checked = spec.id in selectedIds
+                val installedVer = toolchainState.installedVersions[spec.id]
+                val failed = spec.id in toolchainState.failedTools
+                Surface(
+                    color = if (checked) palette.surfaceElevated else palette.bg.copy(alpha = 0.55f),
+                    border = BorderStroke(
+                        1.dp,
+                        when {
+                            failed -> StatusError.copy(alpha = 0.55f)
+                            checked -> palette.primaryAccent.copy(alpha = 0.45f)
+                            else -> palette.border.copy(alpha = 0.6f)
+                        }
+                    ),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = !toolchainState.isRunning) {
+                                selectedIds = if (checked) selectedIds - spec.id else selectedIds + spec.id
+                            }
+                            .padding(end = 10.dp, top = 2.dp, bottom = 2.dp)
+                    ) {
+                        Checkbox(
+                            checked = checked,
+                            onCheckedChange = { isChecked ->
+                                if (!toolchainState.isRunning) {
+                                    selectedIds = if (isChecked) selectedIds + spec.id else selectedIds - spec.id
+                                }
+                            },
+                            enabled = !toolchainState.isRunning,
+                            colors = CheckboxDefaults.colors(
+                                checkedColor = palette.primaryAccent,
+                                checkmarkColor = palette.bg,
+                                uncheckedColor = TextMuted
+                            )
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = spec.title,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = TextPrimary,
+                                    maxLines = 1
+                                )
+                                if (installedVer != null) {
+                                    StatusPill(
+                                        text = if (installedVer == "OK") "Lista" else installedVer,
+                                        color = StatusSuccess,
+                                        container = StatusSuccess.copy(alpha = 0.14f)
+                                    )
+                                } else if (failed) {
+                                    StatusPill(
+                                        text = "Error",
+                                        color = StatusError,
+                                        container = StatusError.copy(alpha = 0.14f)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = spec.subtitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary
+                            )
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = spec.sizeHint,
+                            fontFamily = JetBrainsMonoFamily,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextMuted
+                        )
+                    }
+                }
+            }
+        }
+
+        // Primary install / cancel / retry action buttons
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (toolchainState.isRunning) {
+                OutlinedButton(
+                    onClick = onCancel,
+                    border = BorderStroke(1.dp, StatusError.copy(alpha = 0.7f)),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("cancel_toolchain_button")
+                ) {
+                    Icon(
+                        Icons.Default.Close,
+                        contentDescription = null,
+                        tint = StatusError,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        "Cancelar instalación",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = StatusError
+                    )
+                }
+            } else {
+                Button(
+                    onClick = { onInstallSelected(selectedIds) },
+                    enabled = selectedIds.isNotEmpty(),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = palette.primaryAccent,
+                        contentColor = palette.bg
+                    ),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("install_toolchain_button")
+                ) {
+                    Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "Instalar Toolchain (${selectedIds.size})",
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1
+                    )
+                }
+
+                if (toolchainState.failedTools.isNotEmpty()) {
+                    OutlinedButton(
+                        onClick = {
+                            selectedIds = toolchainState.failedTools
+                            onInstallSelected(toolchainState.failedTools)
+                        },
+                        border = BorderStroke(1.dp, StatusError.copy(alpha = 0.7f)),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text(
+                            "Reintentar (${toolchainState.failedTools.size})",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = StatusError,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+
+        // Live progress & log card
+        if (toolchainState.isRunning || toolchainState.logLines.isNotEmpty() || toolchainState.summaryMessage != null) {
+            Surface(
+                color = palette.bg,
+                border = BorderStroke(
+                    1.dp,
+                    when {
+                        toolchainState.isError && !toolchainState.isRunning -> StatusError.copy(alpha = 0.5f)
+                        !toolchainState.isRunning && toolchainState.summaryMessage != null -> StatusSuccess.copy(alpha = 0.5f)
+                        else -> palette.border
+                    }
+                ),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        if (!toolchainState.isRunning && toolchainState.summaryMessage != null) {
+                            Icon(
+                                imageVector = if (toolchainState.isError) Icons.Default.Close else Icons.Default.CheckCircle,
+                                contentDescription = null,
+                                tint = if (toolchainState.isError) StatusError else StatusSuccess,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                        }
+                        Text(
+                            text = toolchainState.currentStepLabel.ifBlank {
+                                toolchainState.summaryMessage ?: "Progreso"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = when {
+                                toolchainState.isError && !toolchainState.isRunning -> StatusError
+                                !toolchainState.isRunning && toolchainState.summaryMessage != null -> StatusSuccess
+                                else -> TextPrimary
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (toolchainState.totalSteps > 0) {
+                            Text(
+                                text = "${(toolchainState.progress.coerceIn(0f, 1f) * 100).toInt()}%",
+                                fontFamily = JetBrainsMonoFamily,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.secondaryAccent
+                            )
+                        }
+                    }
+
+                    if (toolchainState.isRunning) {
+                        if (toolchainState.totalSteps > 0 && toolchainState.progress > 0f) {
+                            LinearProgressIndicator(
+                                progress = { toolchainState.progress.coerceIn(0f, 1f) },
+                                color = palette.primaryAccent,
+                                trackColor = palette.surfaceElevated,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        } else {
+                            LinearProgressIndicator(
+                                color = palette.primaryAccent,
+                                trackColor = palette.surfaceElevated,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+
+                    toolchainState.summaryMessage?.let { summary ->
+                        if (!toolchainState.isRunning && summary != toolchainState.currentStepLabel) {
+                            Text(
+                                text = summary,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (toolchainState.isError) StatusError else StatusSuccess
+                            )
+                        }
+                    }
+
+                    if (toolchainState.logLines.isNotEmpty()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "Salida en vivo (${toolchainState.logLines.size} líneas)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextMuted,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { showLogs = !showLogs }
+                            )
+                            IconButton(
+                                onClick = {
+                                    copyPlainTextToClipboard(
+                                        context,
+                                        toolchainState.logLines.joinToString("
+")
+                                    )
+                                },
+                                modifier = Modifier.size(26.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.ContentCopy,
+                                    contentDescription = "Copiar log",
+                                    tint = TextSecondary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = { showLogs = !showLogs },
+                                modifier = Modifier.size(26.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (showLogs) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                    contentDescription = null,
+                                    tint = TextSecondary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+
+                        if (showLogs) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 100.dp, max = 210.dp)
+                                    .background(palette.sidebar, RoundedCornerShape(8.dp))
+                                    .padding(8.dp)
+                                    .verticalScroll(logScrollState)
+                            ) {
+                                Text(
+                                    text = toolchainState.logLines.joinToString("
+"),
+                                    fontFamily = JetBrainsMonoFamily,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextSecondary
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

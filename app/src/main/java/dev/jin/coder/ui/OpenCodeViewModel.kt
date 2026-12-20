@@ -65,6 +65,9 @@ import dev.jin.coder.egress.WarpBackend
 import dev.jin.coder.egress.WarpEgressManager
 import dev.jin.coder.proot.AnsiScreenLine
 import dev.jin.coder.proot.DebianInstallState
+import dev.jin.coder.proot.ToolchainCatalog
+import dev.jin.coder.proot.ToolchainInstallState
+import dev.jin.coder.proot.ToolchainItemId
 import dev.jin.coder.proot.DebianRelease
 import dev.jin.coder.proot.DebianRootfsInstaller
 import dev.jin.coder.proot.DeviceCompatibilityInspector
@@ -78,6 +81,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -297,6 +301,10 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
     private val _debianState = MutableStateFlow<DebianInstallState>(DebianInstallState.NotInstalled)
     val debianState: StateFlow<DebianInstallState> = _debianState.asStateFlow()
 
+    private val _toolchainState = MutableStateFlow(ToolchainInstallState())
+    val toolchainState: StateFlow<ToolchainInstallState> = _toolchainState.asStateFlow()
+    private var toolchainJob: Job? = null
+
     private val _compatibilityReport = MutableStateFlow(DeviceCompatibilityInspector.inspect(application))
     val compatibilityReport: StateFlow<DeviceCompatibilityReport> = _compatibilityReport.asStateFlow()
 
@@ -441,6 +449,9 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
             refreshProjects()
             refreshWorkspaceFiles()
             reloadPlugins()
+            if ((_debianState.value as? DebianInstallState.Installed)?.isFullRootfs == true) {
+                refreshToolchainStatus()
+            }
             if (combinedMcpServers(providerSettings.value).any { it.enabled }) {
                 refreshMcpTools()
             }
@@ -464,6 +475,7 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
     }
 
     override fun onCleared() {
+        toolchainJob?.cancel()
         localServer.stop()
         super.onCleared()
     }
@@ -3166,6 +3178,9 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
             reloadPlugins()
             if (result is DebianInstallState.Installed) {
                 _statusToast.value = "${release.displayName} instalado correctamente"
+                if (result.isFullRootfs) {
+                    refreshToolchainStatus()
+                }
             }
         }
     }
@@ -3180,11 +3195,178 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun wipeDebian() {
+        toolchainJob?.cancel()
+        _toolchainState.value = ToolchainInstallState()
         viewModelScope.launch {
             _debianState.value = installer.wipeRootfs()
             refreshWorkspaceFiles()
             reloadPlugins()
             _statusToast.value = "Rootfs Debian eliminado"
+        }
+    }
+
+    fun refreshToolchainStatus() {
+        val current = _debianState.value
+        if (current !is DebianInstallState.Installed || !current.isFullRootfs) {
+            _toolchainState.value = ToolchainInstallState()
+            return
+        }
+        if (_toolchainState.value.isRunning) return
+        viewModelScope.launch {
+            _toolchainState.value = _toolchainState.value.copy(isInspecting = true)
+            val res = prootManager.executeCommand(
+                ToolchainCatalog.buildProbeCommand(),
+                timeoutMs = 20_000L
+            )
+            val detected = ToolchainCatalog.parseProbeOutput(res.stdout)
+            _toolchainState.value = _toolchainState.value.copy(
+                isInspecting = false,
+                installedVersions = detected
+            )
+        }
+    }
+
+    fun cancelToolchainInstall() {
+        toolchainJob?.cancel()
+        toolchainJob = null
+        _toolchainState.value = _toolchainState.value.copy(
+            isRunning = false,
+            currentStepLabel = "Instalación cancelada",
+            summaryMessage = "Cancelado por el usuario. Puedes reintentar cuando quieras.",
+            isError = true
+        )
+    }
+
+    fun installSelectedToolchain(selectedIds: Set<ToolchainItemId>) {
+        if (selectedIds.isEmpty()) return
+        val currentDebian = _debianState.value
+        if (currentDebian !is DebianInstallState.Installed || !currentDebian.isFullRootfs) {
+            _statusToast.value = "Instala Debian completo primero para usar la toolchain."
+            return
+        }
+        if (_toolchainState.value.isRunning) return
+
+        val ordered = ToolchainCatalog.items.filter { it.id in selectedIds }
+        val needsAptUpdate = ordered.any { !it.isNodeLts || _toolchainState.value.installedVersions[ToolchainItemId.BASE] == null }
+        val totalSteps = ordered.size + if (needsAptUpdate) 1 else 0
+
+        fun appendLog(line: String) {
+            _toolchainState.update { current ->
+                val updated = (current.logLines + line).let { if (it.size > 260) it.takeLast(260) else it }
+                current.copy(logLines = updated)
+            }
+        }
+
+        _toolchainState.value = ToolchainInstallState(
+            isRunning = true,
+            currentStepLabel = "Preparando instalación...",
+            completedSteps = 0,
+            totalSteps = totalSteps,
+            progress = 0f,
+            logLines = listOf("[toolchain] Iniciando instalación de ${ordered.size} componente(s): ${ordered.joinToString(", ") { it.title }}"),
+            installedVersions = _toolchainState.value.installedVersions
+        )
+
+        toolchainJob = viewModelScope.launch {
+            var completed = 0
+            val failed = linkedSetOf<ToolchainItemId>()
+
+            try {
+                if (needsAptUpdate) {
+                    val label = "Paso ${completed + 1}/$totalSteps · Actualizando índices apt..."
+                    _toolchainState.value = _toolchainState.value.copy(
+                        currentStepLabel = label,
+                        completedSteps = completed,
+                        progress = completed.toFloat() / totalSteps.coerceAtLeast(1)
+                    )
+                    TerminalForegroundService.startOrUpdate(getApplication(), "Toolchain: actualizando apt...")
+                    val aptRes = prootManager.executeCommandStreaming(
+                        command = ToolchainCatalog.buildAptPrepareCommand(),
+                        timeoutMs = 180_000L,
+                        isCancelled = { !coroutineContext.isActive },
+                        onLine = { line, _ -> appendLog(line) }
+                    )
+                    if (!coroutineContext.isActive || aptRes.exitCode == 130) {
+                        return@launch
+                    }
+                    if (aptRes.exitCode != 0) {
+                        appendLog("[toolchain] Aviso: apt-get update devolvió código ${aptRes.exitCode}. Continuando...")
+                    }
+                    completed++
+                }
+
+                for (spec in ordered) {
+                    if (!coroutineContext.isActive) {
+                        return@launch
+                    }
+                    val stepNum = completed + 1
+                    _toolchainState.value = _toolchainState.value.copy(
+                        currentStepLabel = "Paso $stepNum/$totalSteps · Instalando ${spec.title}...",
+                        completedSteps = completed,
+                        progress = completed.toFloat() / totalSteps.coerceAtLeast(1)
+                    )
+                    TerminalForegroundService.startOrUpdate(
+                        getApplication(),
+                        "Toolchain ($stepNum/$totalSteps): ${spec.title}..."
+                    )
+                    val stepTimeout = if (spec.id == ToolchainItemId.RUST || spec.id == ToolchainItemId.GO) 900_000L else 480_000L
+                    val res = prootManager.executeCommandStreaming(
+                        command = ToolchainCatalog.buildInstallScriptForItem(spec.id),
+                        timeoutMs = stepTimeout,
+                        isCancelled = { !coroutineContext.isActive },
+                        onLine = { line, _ -> appendLog(line) }
+                    )
+                    if (!coroutineContext.isActive || res.exitCode == 130) {
+                        return@launch
+                    }
+                    if (res.exitCode != 0) {
+                        failed.add(spec.id)
+                        appendLog("[ERROR] Falló ${spec.title} (exit=${res.exitCode}).")
+                    }
+                    completed++
+                }
+
+                appendLog("[toolchain] Verificando versiones instaladas...")
+                val probeRes = prootManager.executeCommand(
+                    ToolchainCatalog.buildProbeCommand(),
+                    timeoutMs = 25_000L
+                )
+                val detected = ToolchainCatalog.parseProbeOutput(probeRes.stdout)
+                reloadPlugins()
+
+                val summary = if (failed.isEmpty()) {
+                    "Toolchain instalada (${ordered.size}/${ordered.size})."
+                } else {
+                    val names = failed.joinToString(", ") { ToolchainCatalog.byId(it).title }
+                    "Instalación parcial: falló $names."
+                }
+                _toolchainState.value = _toolchainState.value.copy(
+                    isRunning = false,
+                    currentStepLabel = if (failed.isEmpty()) "Completado" else "Completado con errores",
+                    completedSteps = totalSteps,
+                    totalSteps = totalSteps,
+                    progress = 1f,
+                    installedVersions = detected,
+                    failedTools = failed,
+                    summaryMessage = summary,
+                    isError = failed.isNotEmpty()
+                )
+                _statusToast.value = summary
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                cancelToolchainInstall()
+                throw e
+            } catch (e: Exception) {
+                appendLog("[ERROR] ${e.message ?: e::class.java.simpleName}")
+                _toolchainState.value = _toolchainState.value.copy(
+                    isRunning = false,
+                    currentStepLabel = "Error inesperado",
+                    failedTools = failed.ifEmpty { selectedIds },
+                    summaryMessage = "Error instalando toolchain: ${e.message ?: "fallo desconocido"}",
+                    isError = true
+                )
+            } finally {
+                toolchainJob = null
+            }
         }
     }
 

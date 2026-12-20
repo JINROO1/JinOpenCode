@@ -161,6 +161,7 @@ fun OpenCodeWorkspaceShell(
     val testingProviderId by viewModel.testingProviderId.collectAsStateWithLifecycle()
     val providerTestResults by viewModel.providerTestResults.collectAsStateWithLifecycle()
     val debianState by viewModel.debianState.collectAsStateWithLifecycle()
+    val toolchainState by viewModel.toolchainState.collectAsStateWithLifecycle()
     val compatReport by viewModel.compatibilityReport.collectAsStateWithLifecycle()
     val terminalLines by viewModel.terminalLines.collectAsStateWithLifecycle()
     val terminalCommandHistory by viewModel.terminalCommandHistory.collectAsStateWithLifecycle()
@@ -803,7 +804,14 @@ fun OpenCodeWorkspaceShell(
                                 ensureNotificationPermissionIfNeeded()
                                 viewModel.selectTab(WorkspaceTab.TERMINAL)
                             },
-                            onRefreshDiagnostics = { viewModel.refreshCompatibility() }
+                            onRefreshDiagnostics = { viewModel.refreshCompatibility() },
+                            toolchainState = toolchainState,
+                            onInstallToolchain = { selected ->
+                                ensureNotificationPermissionIfNeeded()
+                                viewModel.installSelectedToolchain(selected)
+                            },
+                            onCancelToolchain = { viewModel.cancelToolchainInstall() },
+                            onRefreshToolchain = { viewModel.refreshToolchainStatus() }
                         )
                         WorkspaceTab.PROVIDERS -> ProvidersSettingsPane(
                             settings = providerSettings,

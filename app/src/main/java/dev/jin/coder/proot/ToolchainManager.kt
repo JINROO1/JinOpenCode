@@ -1,0 +1,288 @@
+package dev.jin.coder.proot
+
+enum class ToolchainItemId(val id: String) {
+    BASE("base"),
+    GIT("git"),
+    NODE_LTS("node_lts"),
+    PYTHON("python"),
+    BUILD_ESSENTIAL("build_essential"),
+    GO("go"),
+    RUST("rust"),
+    PHP("php")
+}
+
+data class ToolchainToolSpec(
+    val id: ToolchainItemId,
+    val title: String,
+    val subtitle: String,
+    val sizeHint: String,
+    val defaultSelected: Boolean,
+    val aptPackages: List<String> = emptyList(),
+    val isNodeLts: Boolean = false
+)
+
+data class ToolchainInstallState(
+    val isRunning: Boolean = false,
+    val isInspecting: Boolean = false,
+    val currentStepLabel: String = "",
+    val completedSteps: Int = 0,
+    val totalSteps: Int = 0,
+    val progress: Float = 0f,
+    val logLines: List<String> = emptyList(),
+    val installedVersions: Map<ToolchainItemId, String> = emptyMap(),
+    val failedTools: Set<ToolchainItemId> = emptySet(),
+    val summaryMessage: String? = null,
+    val isError: Boolean = false
+)
+
+object ToolchainCatalog {
+    val items: List<ToolchainToolSpec> = listOf(
+        ToolchainToolSpec(
+            id = ToolchainItemId.BASE,
+            title = "Utilidades base",
+            subtitle = "ca-certificates, curl, wget, tar, zip, unzip, jq, ripgrep, sqlite3, ssh",
+            sizeHint = "~25 MB",
+            defaultSelected = true,
+            aptPackages = listOf(
+                "ca-certificates",
+                "curl",
+                "wget",
+                "tar",
+                "gzip",
+                "unzip",
+                "zip",
+                "jq",
+                "ripgrep",
+                "sqlite3",
+                "openssh-client"
+            )
+        ),
+        ToolchainToolSpec(
+            id = ToolchainItemId.GIT,
+            title = "Git",
+            subtitle = "Control de versiones, ramas, panel Git, worktrees y checkpoints",
+            sizeHint = "~15 MB",
+            defaultSelected = true,
+            aptPackages = listOf("git")
+        ),
+        ToolchainToolSpec(
+            id = ToolchainItemId.NODE_LTS,
+            title = "Node.js LTS (última versión)",
+            subtitle = "Binario oficial desde nodejs.org con SHA-256 (node, npm, npx, corepack)",
+            sizeHint = "~63 MB",
+            defaultSelected = true,
+            isNodeLts = true
+        ),
+        ToolchainToolSpec(
+            id = ToolchainItemId.PYTHON,
+            title = "Python 3 + pip + venv",
+            subtitle = "Entornos virtuales y ejecución para plantillas Python y FastAPI",
+            sizeHint = "~55 MB",
+            defaultSelected = true,
+            aptPackages = listOf("python3", "python3-pip", "python3-venv")
+        ),
+        ToolchainToolSpec(
+            id = ToolchainItemId.BUILD_ESSENTIAL,
+            title = "C/C++ (build-essential)",
+            subtitle = "gcc, g++, make y pkg-config para módulos nativos de npm y pip",
+            sizeHint = "~130 MB",
+            defaultSelected = true,
+            aptPackages = listOf("build-essential", "pkg-config")
+        ),
+        ToolchainToolSpec(
+            id = ToolchainItemId.GO,
+            title = "Go (golang)",
+            subtitle = "Compilador Go y gestión de módulos para servicios y CLIs",
+            sizeHint = "~200 MB",
+            defaultSelected = false,
+            aptPackages = listOf("golang")
+        ),
+        ToolchainToolSpec(
+            id = ToolchainItemId.RUST,
+            title = "Rust (rustc + cargo)",
+            subtitle = "Compilador Rust y Cargo desde los repositorios de Debian",
+            sizeHint = "~260 MB",
+            defaultSelected = false,
+            aptPackages = listOf("rustc", "cargo")
+        ),
+        ToolchainToolSpec(
+            id = ToolchainItemId.PHP,
+            title = "PHP CLI + Composer",
+            subtitle = "Runtime PHP por línea de comandos y gestor de paquetes Composer",
+            sizeHint = "~45 MB",
+            defaultSelected = false,
+            aptPackages = listOf("php-cli", "composer")
+        )
+    )
+
+    val defaultSelectedIds: Set<ToolchainItemId> =
+        items.filter { it.defaultSelected }.map { it.id }.toSet()
+
+    val allIds: Set<ToolchainItemId> =
+        items.map { it.id }.toSet()
+
+    fun byId(id: ToolchainItemId): ToolchainToolSpec =
+        items.first { it.id == id }
+
+    /**
+     * Parses `https://nodejs.org/dist/index.tab` (TSV with columns:
+     * version, date, files, npm, v8, uv, zlib, openssl, modules, lts, security)
+     * and returns the newest stable LTS release tag (e.g. "v26.15.1").
+     */
+    fun parseLatestNodeLtsVersionFromIndexTab(indexTab: String): String? {
+        val semverRegex = Regex("""^v\d+\.\d+\.\d+$""")
+        for (rawLine in indexTab.lineSequence()) {
+            val line = rawLine.trim()
+            if (line.isEmpty() || line.startsWith("version\t")) continue
+            val cols = line.split('\t')
+            if (cols.size >= 10) {
+                val version = cols[0].trim()
+                val lts = cols[9].trim()
+                if (lts.isNotEmpty() && lts != "-" && semverRegex.matches(version)) {
+                    return version
+                }
+            }
+        }
+        return null
+    }
+
+    /**
+     * Single fast command that detects installed versions of all supported toolchain items.
+     */
+    fun buildProbeCommand(): String {
+        return """
+            export PATH="/usr/local/bin:${'$'}PATH"
+            if command -v curl >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 && command -v rg >/dev/null 2>&1 && command -v sqlite3 >/dev/null 2>&1 && command -v unzip >/dev/null 2>&1 && command -v zip >/dev/null 2>&1 && command -v ssh >/dev/null 2>&1; then
+              echo "TC:base=OK"
+            fi
+            if command -v git >/dev/null 2>&1; then
+              echo "TC:git=${'$'}(git --version 2>/dev/null | awk '{print ${'$'}3}' | head -n1)"
+            fi
+            if command -v node >/dev/null 2>&1; then
+              echo "TC:node_lts=${'$'}(node -v 2>/dev/null | head -n1)"
+            fi
+            if command -v python3 >/dev/null 2>&1 && python3 -m pip --version >/dev/null 2>&1 && python3 -c "import venv" >/dev/null 2>&1; then
+              echo "TC:python=${'$'}(python3 --version 2>/dev/null | awk '{print ${'$'}2}' | head -n1)"
+            fi
+            if command -v gcc >/dev/null 2>&1 && command -v g++ >/dev/null 2>&1 && command -v make >/dev/null 2>&1; then
+              echo "TC:build_essential=${'$'}(gcc -dumpversion 2>/dev/null | head -n1)"
+            fi
+            if command -v go >/dev/null 2>&1; then
+              echo "TC:go=${'$'}(go version 2>/dev/null | awk '{print ${'$'}3}' | head -n1)"
+            fi
+            if command -v rustc >/dev/null 2>&1 && command -v cargo >/dev/null 2>&1; then
+              echo "TC:rust=${'$'}(rustc --version 2>/dev/null | awk '{print ${'$'}2}' | head -n1)"
+            fi
+            if command -v php >/dev/null 2>&1 && command -v composer >/dev/null 2>&1; then
+              echo "TC:php=${'$'}(php -r 'echo PHP_VERSION;' 2>/dev/null | head -n1)"
+            fi
+        """.trimIndent()
+    }
+
+    fun parseProbeOutput(output: String): Map<ToolchainItemId, String> {
+        val result = linkedMapOf<ToolchainItemId, String>()
+        val byKey = ToolchainItemId.entries.associateBy { it.id }
+        output.lineSequence().forEach { raw ->
+            val line = raw.trim()
+            if (!line.startsWith("TC:")) return@forEach
+            val body = line.removePrefix("TC:")
+            val sep = body.indexOf('=')
+            if (sep <= 0) return@forEach
+            val key = body.substring(0, sep).trim()
+            val value = body.substring(sep + 1).trim()
+            val itemId = byKey[key] ?: return@forEach
+            if (value.isNotEmpty()) {
+                result[itemId] = value
+            }
+        }
+        return result
+    }
+
+    fun buildAptPrepareCommand(): String {
+        return """
+            set -e
+            mkdir -p /etc/apt/apt.conf.d
+            echo 'Acquire::Check-Valid-Until "false";' > /etc/apt/apt.conf.d/99no-check-valid-until
+            echo "[toolchain] Actualizando índices de paquetes (apt-get update)..."
+            apt-get -o Dpkg::Use-Pty=0 -o Acquire::Check-Valid-Until=false update
+        """.trimIndent()
+    }
+
+    fun buildInstallScriptForItem(id: ToolchainItemId): String {
+        val spec = byId(id)
+        if (!spec.isNodeLts) {
+            val pkgs = spec.aptPackages.joinToString(" ")
+            return """
+                set -e
+                export DEBIAN_FRONTEND=noninteractive
+                echo "[toolchain] Instalando ${spec.title} ($pkgs)..."
+                apt-get -o Dpkg::Use-Pty=0 -o Acquire::Check-Valid-Until=false install -y --no-install-recommends $pkgs
+                echo "[toolchain] ${spec.title} instalado correctamente."
+            """.trimIndent()
+        }
+
+        return """
+            set -euo pipefail
+            export DEBIAN_FRONTEND=noninteractive
+            export PATH="/usr/local/bin:${'$'}PATH"
+
+            if ! command -v curl >/dev/null 2>&1 || ! command -v tar >/dev/null 2>&1 || ! command -v gzip >/dev/null 2>&1 || ! command -v sha256sum >/dev/null 2>&1; then
+              echo "[node-lts] Instalando dependencias previas (ca-certificates, curl, tar, gzip, coreutils)..."
+              apt-get -o Dpkg::Use-Pty=0 -o Acquire::Check-Valid-Until=false install -y --no-install-recommends ca-certificates curl tar gzip coreutils
+            fi
+
+            MACHINE="${'$'}(uname -m)"
+            case "${'$'}MACHINE" in
+              aarch64|arm64) NODE_ARCH="arm64" ;;
+              x86_64|amd64) NODE_ARCH="x64" ;;
+              armv7l|armv7) NODE_ARCH="armv7l" ;;
+              *)
+                echo "[node-lts] Arquitectura no soportada para binario oficial: ${'$'}MACHINE" >&2
+                exit 1
+                ;;
+            esac
+
+            echo "[node-lts] Consultando la última versión LTS en nodejs.org..."
+            INDEX_TAB="${'$'}(curl -fsSL --retry 2 --connect-timeout 20 https://nodejs.org/dist/index.tab)"
+            NODE_LINE="${'$'}(printf '%s\n' "${'$'}INDEX_TAB" | awk -F'\t' 'NR>1 && ${'$'}10!="-" && ${'$'}1 ~ /^v[0-9]+\.[0-9]+\.[0-9]+$/ {print ${'$'}1 "\t" ${'$'}10; exit}')"
+            NODE_VER="${'$'}(printf '%s' "${'$'}NODE_LINE" | cut -f1)"
+            NODE_CODENAME="${'$'}(printf '%s' "${'$'}NODE_LINE" | cut -f2)"
+
+            if [ -z "${'$'}NODE_VER" ]; then
+              echo "[node-lts] No se pudo determinar la última versión LTS de nodejs.org." >&2
+              exit 1
+            fi
+
+            if command -v node >/dev/null 2>&1 && [ "${'$'}(node -v 2>/dev/null || true)" = "${'$'}NODE_VER" ]; then
+              echo "[node-lts] Ya tienes instalada la última LTS: ${'$'}NODE_VER (${'$'}NODE_CODENAME)."
+              echo "[node-lts] npm ${'$'}(npm -v 2>/dev/null || echo 'no disponible')"
+              exit 0
+            fi
+
+            TARBALL="node-${'$'}NODE_VER-linux-${'$'}NODE_ARCH.tar.gz"
+            TMPDIR="${'$'}(mktemp -d /tmp/jincoder-node-lts.XXXXXX)"
+            trap 'rm -rf "${'$'}TMPDIR"' EXIT
+
+            echo "[node-lts] Descargando Node.js ${'$'}NODE_VER (${'$'}NODE_CODENAME) para linux-${'$'}NODE_ARCH..."
+            curl -fsSL --retry 2 --connect-timeout 20 "https://nodejs.org/dist/${'$'}NODE_VER/${'$'}TARBALL" -o "${'$'}TMPDIR/${'$'}TARBALL"
+            curl -fsSL --retry 2 --connect-timeout 20 "https://nodejs.org/dist/${'$'}NODE_VER/SHASUMS256.txt" -o "${'$'}TMPDIR/SHASUMS256.txt"
+
+            echo "[node-lts] Verificando checksum SHA-256..."
+            (cd "${'$'}TMPDIR" && grep "  ${'$'}TARBALL${'$'}" SHASUMS256.txt | sha256sum -c -)
+
+            echo "[node-lts] Extrayendo en /usr/local/lib/node-lts..."
+            rm -rf /usr/local/lib/node-lts
+            mkdir -p /usr/local/lib/node-lts /usr/local/bin
+            tar -xzf "${'$'}TMPDIR/${'$'}TARBALL" -C /usr/local/lib/node-lts --strip-components=1
+
+            ln -sf /usr/local/lib/node-lts/bin/node /usr/local/bin/node
+            ln -sf /usr/local/lib/node-lts/bin/npm /usr/local/bin/npm
+            ln -sf /usr/local/lib/node-lts/bin/npx /usr/local/bin/npx
+            if [ -x /usr/local/lib/node-lts/bin/corepack ]; then
+              ln -sf /usr/local/lib/node-lts/bin/corepack /usr/local/bin/corepack
+            fi
+
+            echo "[node-lts] Listo: node ${'$'}(/usr/local/bin/node -v), npm ${'$'}(/usr/local/bin/npm -v)"
+        """.trimIndent()
+    }
+}

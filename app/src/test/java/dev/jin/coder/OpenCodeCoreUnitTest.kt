@@ -2040,4 +2040,54 @@ class OpenCodeCoreUnitTest {
         assertEquals(androidx.compose.ui.graphics.Color(0xFF00B4D8), palette.primaryAccent)
         assertEquals(androidx.compose.ui.graphics.Color(0xFF90E0EF), palette.secondaryAccent)
     }
+
+    @Test
+    fun testToolchainNodeLtsParserAndProbeAndScripts() {
+        val sampleIndexTab = """
+            version	date	files	npm	v8	uv	zlib	openssl	modules	lts	security
+            v27.0.0-alpha.0.4.0	2026-12-17	linux-arm64,linux-x64	12.2.3	15.6	1.52	1.4	4.1	153	-	-
+            v26.15.1	2026-12-17	linux-arm64,linux-x64	11.21.3	14.6	1.52	1.4	3.5	147	Lithium	-
+            v24.12.0	2026-11-10	linux-arm64,linux-x64	11.6.0	13.6	1.51	1.3	3.5	137	Krypton	true
+        """.trimIndent()
+        assertEquals(
+            "v26.15.1",
+            dev.jin.coder.proot.ToolchainCatalog.parseLatestNodeLtsVersionFromIndexTab(sampleIndexTab)
+        )
+        assertNull(
+            dev.jin.coder.proot.ToolchainCatalog.parseLatestNodeLtsVersionFromIndexTab(
+                "version\tdate\tfiles\tnpm\tv8\tuv\tzlib\topenssl\tmodules\tlts\tsecurity\nv27.0.0\t2026-12-17\ta\tb\tc\td\te\tf\t153\t-\t-"
+            )
+        )
+
+        val probed = dev.jin.coder.proot.ToolchainCatalog.parseProbeOutput(
+            """
+            TC:base=OK
+            TC:git=2.47.2
+            TC:node_lts=v26.15.1
+            TC:python=3.13.5
+            TC:unknown_tool=1.0.0
+            noise line
+            """.trimIndent()
+        )
+        assertEquals("OK", probed[dev.jin.coder.proot.ToolchainItemId.BASE])
+        assertEquals("2.47.2", probed[dev.jin.coder.proot.ToolchainItemId.GIT])
+        assertEquals("v26.15.1", probed[dev.jin.coder.proot.ToolchainItemId.NODE_LTS])
+        assertEquals("3.13.5", probed[dev.jin.coder.proot.ToolchainItemId.PYTHON])
+        assertNull(probed[dev.jin.coder.proot.ToolchainItemId.GO])
+
+        val nodeScript = dev.jin.coder.proot.ToolchainCatalog.buildInstallScriptForItem(
+            dev.jin.coder.proot.ToolchainItemId.NODE_LTS
+        )
+        assertTrue(nodeScript.contains("https://nodejs.org/dist/index.tab"))
+        assertTrue(nodeScript.contains("SHASUMS256.txt"))
+        assertTrue(nodeScript.contains("/usr/local/bin/node"))
+        assertFalse(nodeScript.contains("v20.") || nodeScript.contains("v22."))
+
+        val gitScript = dev.jin.coder.proot.ToolchainCatalog.buildInstallScriptForItem(
+            dev.jin.coder.proot.ToolchainItemId.GIT
+        )
+        assertTrue(gitScript.contains("DEBIAN_FRONTEND=noninteractive"))
+        assertTrue(gitScript.contains("apt-get"))
+        assertTrue(gitScript.contains("Acquire::Check-Valid-Until=false"))
+    }
 }
