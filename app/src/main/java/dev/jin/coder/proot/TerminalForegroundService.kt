@@ -115,5 +115,32 @@ class TerminalForegroundService : Service() {
             }
             context.startService(intent)
         }
+
+        fun notifyTaskCompleted(context: Context, title: String, body: String) {
+            runCatching {
+                if (Build.VERSION.SDK_INT >= 33) {
+                    val granted = context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) ==
+                        android.content.pm.PackageManager.PERMISSION_GRANTED
+                    if (!granted) return
+                }
+                val manager = context.getSystemService(NotificationManager::class.java) ?: return
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    val channel = NotificationChannel(
+                        CHANNEL_ID,
+                        context.getString(R.string.terminal_service_channel_name),
+                        NotificationManager.IMPORTANCE_DEFAULT
+                    )
+                    manager.createNotificationChannel(channel)
+                }
+                val notif = NotificationCompat.Builder(context, CHANNEL_ID)
+                    .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                    .setContentTitle(title)
+                    .setContentText(body)
+                    .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+                    .setAutoCancel(true)
+                    .build()
+                manager.notify(4202, notif)
+            }
+        }
     }
 }

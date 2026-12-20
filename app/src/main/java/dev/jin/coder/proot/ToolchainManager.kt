@@ -31,6 +31,7 @@ data class ToolchainInstallState(
     val logLines: List<String> = emptyList(),
     val installedVersions: Map<ToolchainItemId, String> = emptyMap(),
     val failedTools: Set<ToolchainItemId> = emptySet(),
+    val stepStatuses: Map<ToolchainItemId, String> = emptyMap(),
     val summaryMessage: String? = null,
     val isError: Boolean = false
 )
@@ -289,6 +290,27 @@ object ToolchainCatalog {
             fi
 
             echo "[node-lts] Listo: node ${'$'}(/usr/local/bin/node -v), npm ${'$'}(/usr/local/bin/npm -v)"
+        """.trimIndent()
+    }
+
+    fun buildDiskUsageCommand(): String {
+        return """
+            echo "=== Uso de espacio en Debian ==="
+            du -sh / /root/workspace /var/cache/apt/archives /root/.npm /root/.cache 2>/dev/null || true
+            df -h / 2>/dev/null | tail -n 1 || true
+        """.trimIndent()
+    }
+
+    fun buildCacheCleanCommand(): String {
+        return """
+            set -e
+            echo "[clean] Limpiando caché de apt..."
+            apt-get clean || true
+            rm -rf /var/lib/apt/lists/* /tmp/jincoder-node-lts.* || true
+            echo "[clean] Limpiando caché de npm/pip..."
+            rm -rf /root/.npm/_cacache /root/.cache/pip || true
+            echo "[clean] Limpieza completada."
+            du -sh /root/workspace /var/cache/apt/archives /root/.npm /root/.cache 2>/dev/null || true
         """.trimIndent()
     }
 }

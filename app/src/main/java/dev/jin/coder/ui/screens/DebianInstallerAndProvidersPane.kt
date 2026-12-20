@@ -158,6 +158,11 @@ fun DebianSetupPane(
     onInstallToolchain: (Set<ToolchainItemId>) -> Unit = {},
     onCancelToolchain: () -> Unit = {},
     onRefreshToolchain: () -> Unit = {},
+    persistedToolchainIds: Set<ToolchainItemId> = ToolchainCatalog.defaultSelectedIds,
+    onToolchainSelectionChange: (Set<ToolchainItemId>) -> Unit = {},
+    debianDiskUsageText: String? = null,
+    onRefreshDiskUsage: () -> Unit = {},
+    onCleanDebianCaches: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val palette = LocalOpenCodePalette.current
@@ -468,9 +473,18 @@ fun DebianSetupPane(
             item {
                 ToolchainInstallerCard(
                     toolchainState = toolchainState,
+                    persistedSelectedIds = persistedToolchainIds,
+                    onSelectionChange = onToolchainSelectionChange,
                     onInstallSelected = onInstallToolchain,
                     onCancel = onCancelToolchain,
                     onRefreshStatus = onRefreshToolchain
+                )
+            }
+            item {
+                DebianCacheCleanCard(
+                    diskUsageText = debianDiskUsageText,
+                    onMeasure = onRefreshDiskUsage,
+                    onClean = onCleanDebianCaches
                 )
             }
         }
@@ -633,6 +647,8 @@ fun ProvidersSettingsPane(
     onToggleTerminalFollowsTheme: (Boolean) -> Unit = {},
     onSaveCustomTheme: (dev.jin.coder.data.CustomThemeSpec) -> Unit = {},
     onToggleBiometricLock: (Boolean) -> Unit = {},
+    onToggleKeepScreenOn: (Boolean) -> Unit = {},
+    onToggleNotifyOnCompletion: (Boolean) -> Unit = {},
     onExportSettingsJson: () -> String = { "{}" },
     onImportSettingsJson: (String) -> Unit = {},
     onReloadPlugins: () -> Unit = {},
@@ -1303,6 +1319,25 @@ fun ProvidersSettingsPane(
                                 enabled = settings.biometricLockEnabled,
                                 onToggle = onToggleBiometricLock
                             )
+                        }
+                        item {
+                            SettingsCard {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Mantener pantalla encendida", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                                        Text("Durante instalaciones Debian/Toolchain o respuestas largas del agente.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                                    }
+                                    Switch(checked = settings.keepScreenOnDuringTasks, onCheckedChange = onToggleKeepScreenOn)
+                                }
+                                HorizontalDivider(color = palette.border.copy(alpha = 0.45f))
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Notificar al terminar tareas", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                                        Text("Aviso local cuando concluya la Toolchain o una respuesta larga.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                                    }
+                                    Switch(checked = settings.notifyOnTaskCompletion, onCheckedChange = onToggleNotifyOnCompletion)
+                                }
+                            }
                         }
                     }
                 }
@@ -3661,6 +3696,8 @@ private fun formatMb(bytes: Long): String {
 @Composable
 private fun ToolchainInstallerCard(
     toolchainState: ToolchainInstallState,
+    persistedSelectedIds: Set<ToolchainItemId>,
+    onSelectionChange: (Set<ToolchainItemId>) -> Unit,
     onInstallSelected: (Set<ToolchainItemId>) -> Unit,
     onCancel: () -> Unit,
     onRefreshStatus: () -> Unit
@@ -3668,7 +3705,11 @@ private fun ToolchainInstallerCard(
     val palette = LocalOpenCodePalette.current
     val context = LocalContext.current
     val logScrollState = rememberScrollState()
-    var selectedIds by remember { mutableStateOf(ToolchainCatalog.defaultSelectedIds) }
+    var selectedIds by remember(persistedSelectedIds) { mutableStateOf(persistedSelectedIds) }
+    fun updateSelection(next: Set<ToolchainItemId>) {
+        selectedIds = next
+        onSelectionChange(next)
+    }
     var showLogs by rememberSaveable { mutableStateOf(true) }
 
     androidx.compose.runtime.LaunchedEffect(toolchainState.logLines.size) {
@@ -3722,21 +3763,21 @@ private fun ToolchainInstallerCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             TextButton(
-                onClick = { selectedIds = ToolchainCatalog.allIds },
+                onClick = { updateSelection(ToolchainCatalog.allIds) },
                 enabled = !toolchainState.isRunning,
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
             ) {
                 Text("Todas", style = MaterialTheme.typography.labelSmall, color = palette.primaryAccent)
             }
             TextButton(
-                onClick = { selectedIds = ToolchainCatalog.defaultSelectedIds },
+                onClick = { updateSelection(ToolchainCatalog.defaultSelectedIds) },
                 enabled = !toolchainState.isRunning,
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
             ) {
                 Text("Esenciales", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
             }
             TextButton(
-                onClick = { selectedIds = emptySet() },
+                onClick = { updateSelection(emptySet()) },
                 enabled = !toolchainState.isRunning,
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
             ) {
@@ -3781,7 +3822,7 @@ private fun ToolchainInstallerCard(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable(enabled = !toolchainState.isRunning) {
-                                selectedIds = if (checked) selectedIds - spec.id else selectedIds + spec.id
+                                updateSelection(if (checked) selectedIds - spec.id else selectedIds + spec.id)
                             }
                             .padding(end = 10.dp, top = 2.dp, bottom = 2.dp)
                     ) {
@@ -3789,7 +3830,7 @@ private fun ToolchainInstallerCard(
                             checked = checked,
                             onCheckedChange = { isChecked ->
                                 if (!toolchainState.isRunning) {
-                                    selectedIds = if (isChecked) selectedIds + spec.id else selectedIds - spec.id
+                                    updateSelection(if (isChecked) selectedIds + spec.id else selectedIds - spec.id)
                                 }
                             },
                             enabled = !toolchainState.isRunning,
@@ -3894,7 +3935,7 @@ private fun ToolchainInstallerCard(
                 if (toolchainState.failedTools.isNotEmpty()) {
                     OutlinedButton(
                         onClick = {
-                            selectedIds = toolchainState.failedTools
+                            updateSelection(toolchainState.failedTools)
                             onInstallSelected(toolchainState.failedTools)
                         },
                         border = BorderStroke(1.dp, StatusError.copy(alpha = 0.7f)),
@@ -3992,6 +4033,28 @@ private fun ToolchainInstallerCard(
                         }
                     }
 
+                    if (toolchainState.stepStatuses.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            ToolchainCatalog.items.forEach { sp ->
+                                val st = toolchainState.stepStatuses[sp.id] ?: return@forEach
+                                val (sym, col) = when (st) {
+                                    "ok" -> "✓" to StatusSuccess
+                                    "error" -> "✗" to StatusError
+                                    "running" -> "…" to palette.primaryAccent
+                                    else -> "·" to TextMuted
+                                }
+                                StatusPill(
+                                    text = "$sym ${sp.id.id}",
+                                    color = col,
+                                    container = col.copy(alpha = 0.14f)
+                                )
+                            }
+                        }
+                    }
+
                     if (toolchainState.logLines.isNotEmpty()) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -4053,6 +4116,95 @@ private fun ToolchainInstallerCard(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DebianCacheCleanCard(
+    diskUsageText: String?,
+    onMeasure: () -> Unit,
+    onClean: () -> Unit
+) {
+    val palette = LocalOpenCodePalette.current
+    var showConfirm by rememberSaveable { mutableStateOf(false) }
+
+    if (showConfirm) {
+        AlertDialog(
+            onDismissRequest = { showConfirm = false },
+            containerColor = palette.surface,
+            title = { Text("Limpiar caché de Debian", color = TextPrimary) },
+            text = {
+                Text(
+                    "Se eliminarán los índices/paquetes cacheados de apt, npm y pip. Tus proyectos en /root/workspace y herramientas instaladas NO se borran.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { showConfirm = false }) { Text("Cancelar", color = TextSecondary) }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showConfirm = false
+                        onClean()
+                    }
+                ) {
+                    Text("Limpiar caché", color = palette.primaryAccent)
+                }
+            }
+        )
+    }
+
+    SettingsCard {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconBox(
+                icon = Icons.Default.DeleteOutline,
+                tint = palette.secondaryAccent,
+                container = palette.secondaryContainer
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Espacio y limpieza de caché", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                Text("Mide el disco y limpia cachés de apt, npm y pip sin tocar tus proyectos.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+            }
+        }
+        if (!diskUsageText.isNullOrBlank()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(palette.sidebar, RoundedCornerShape(8.dp))
+                    .padding(8.dp)
+            ) {
+                Text(
+                    text = diskUsageText,
+                    fontFamily = JetBrainsMonoFamily,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextSecondary
+                )
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = onMeasure,
+                border = BorderStroke(1.dp, palette.border),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Medir espacio", style = MaterialTheme.typography.labelMedium, color = TextPrimary)
+            }
+            Button(
+                onClick = { showConfirm = true },
+                colors = ButtonDefaults.buttonColors(containerColor = palette.secondaryAccent, contentColor = palette.bg),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Limpiar caché", style = MaterialTheme.typography.labelMedium)
             }
         }
     }

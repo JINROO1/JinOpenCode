@@ -2153,4 +2153,17 @@ class OpenCodeCoreUnitTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun testToolchainDiskUsageAndCleanCommands() {
+        val duCmd = dev.jin.coder.proot.ToolchainCatalog.buildDiskUsageCommand()
+        assertTrue(duCmd.contains("du -sh"))
+        assertTrue(duCmd.contains("/root/workspace"))
+
+        val cleanCmd = dev.jin.coder.proot.ToolchainCatalog.buildCacheCleanCommand()
+        assertTrue(cleanCmd.contains("apt-get clean"))
+        assertTrue(cleanCmd.contains("/root/.npm/_cacache"))
+        assertTrue(cleanCmd.contains("/root/.cache/pip"))
+        assertFalse(cleanCmd.contains("rm -rf /root/workspace"))
+    }
 }

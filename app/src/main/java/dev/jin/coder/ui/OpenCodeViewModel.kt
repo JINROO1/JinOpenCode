@@ -303,6 +303,9 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
 
     private val _toolchainState = MutableStateFlow(ToolchainInstallState())
     val toolchainState: StateFlow<ToolchainInstallState> = _toolchainState.asStateFlow()
+
+    private val _debianDiskUsageText = MutableStateFlow<String?>(null)
+    val debianDiskUsageText: StateFlow<String?> = _debianDiskUsageText.asStateFlow()
     private var toolchainJob: Job? = null
 
     private val _compatibilityReport = MutableStateFlow(DeviceCompatibilityInspector.inspect(application))
@@ -482,6 +485,8 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
 
     override fun onCleared() {
         toolchainJob?.cancel()
+        extraTerminals.values.forEach { mgr -> runCatching { mgr.stopShellSession() } }
+        extraTerminals.clear()
         localServer.stop()
         super.onCleared()
     }
@@ -3399,6 +3404,40 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun saveToolchainSelection(ids: Set<ToolchainItemId>) {
+        viewModelScope.launch {
+            preferences.saveSelectedToolchainIds(ids.map { it.id }.toSet())
+        }
+    }
+
+    fun setKeepScreenOnDuringTasks(enabled: Boolean) {
+        viewModelScope.launch { preferences.setKeepScreenOnDuringTasks(enabled) }
+    }
+
+    fun setNotifyOnTaskCompletion(enabled: Boolean) {
+        viewModelScope.launch { preferences.setNotifyOnTaskCompletion(enabled) }
+    }
+
+    fun refreshDebianDiskUsage() {
+        val current = _debianState.value
+        if (current !is DebianInstallState.Installed || !current.isFullRootfs) return
+        viewModelScope.launch {
+            val res = prootManager.executeCommand(ToolchainCatalog.buildDiskUsageCommand(), timeoutMs = 20_000L)
+            _debianDiskUsageText.value = res.stdout.ifBlank { res.stderr }.ifBlank { "Sin datos de espacio." }
+        }
+    }
+
+    fun cleanDebianCaches() {
+        val current = _debianState.value
+        if (current !is DebianInstallState.Installed || !current.isFullRootfs) return
+        viewModelScope.launch {
+            _statusToast.value = "Limpiando caché de apt/npm/pip..."
+            val res = prootManager.executeCommand(ToolchainCatalog.buildCacheCleanCommand(), timeoutMs = 60_000L)
+            _debianDiskUsageText.value = res.stdout.ifBlank { res.stderr }.ifBlank { "Caché limpiada." }
+            _statusToast.value = if (res.exitCode == 0) "Caché de Debian limpiada." else "Limpieza finalizada con avisos."
+        }
+    }
+
     fun cancelToolchainInstall() {
         toolchainJob?.cancel()
         toolchainJob = null
@@ -3437,7 +3476,8 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
             totalSteps = totalSteps,
             progress = 0f,
             logLines = listOf("[toolchain] Iniciando instalación de ${ordered.size} componente(s): ${ordered.joinToString(", ") { it.title }}"),
-            installedVersions = _toolchainState.value.installedVersions
+            installedVersions = _toolchainState.value.installedVersions,
+            stepStatuses = ordered.associate { it.id to "pending" }
         )
 
         toolchainJob = viewModelScope.launch {
@@ -3473,11 +3513,14 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                         return@launch
                     }
                     val stepNum = completed + 1
-                    _toolchainState.value = _toolchainState.value.copy(
-                        currentStepLabel = "Paso $stepNum/$totalSteps · Instalando ${spec.title}...",
-                        completedSteps = completed,
-                        progress = completed.toFloat() / totalSteps.coerceAtLeast(1)
-                    )
+                    _toolchainState.update { cur ->
+                        cur.copy(
+                            currentStepLabel = "Paso $stepNum/$totalSteps · Instalando ${spec.title}...",
+                            completedSteps = completed,
+                            progress = completed.toFloat() / totalSteps.coerceAtLeast(1),
+                            stepStatuses = cur.stepStatuses + (spec.id to "running")
+                        )
+                    }
                     TerminalForegroundService.startOrUpdate(
                         getApplication(),
                         "Toolchain ($stepNum/$totalSteps): ${spec.title}..."
@@ -3495,6 +3538,9 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                     if (res.exitCode != 0) {
                         failed.add(spec.id)
                         appendLog("[ERROR] Falló ${spec.title} (exit=${res.exitCode}).")
+                        _toolchainState.update { it.copy(stepStatuses = it.stepStatuses + (spec.id to "error")) }
+                    } else {
+                        _toolchainState.update { it.copy(stepStatuses = it.stepStatuses + (spec.id to "ok")) }
                     }
                     completed++
                 }
@@ -3541,6 +3587,13 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                     isError = failed.isNotEmpty()
                 )
                 _statusToast.value = summary
+                if (providerSettings.value.notifyOnTaskCompletion) {
+                    TerminalForegroundService.notifyTaskCompleted(
+                        getApplication(),
+                        if (failed.isEmpty()) "Toolchain lista" else "Toolchain con errores",
+                        summary
+                    )
+                }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 cancelToolchainInstall()
                 throw e

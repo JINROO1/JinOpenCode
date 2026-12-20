@@ -51,6 +51,24 @@ class MainActivity : ComponentActivity() {
         setContent {
             val openCodeViewModel: OpenCodeViewModel = viewModel()
             val settings by openCodeViewModel.providerSettings.collectAsStateWithLifecycle()
+            val isGenerating by openCodeViewModel.isGenerating.collectAsStateWithLifecycle()
+            val debianState by openCodeViewModel.debianState.collectAsStateWithLifecycle()
+            val toolchainState by openCodeViewModel.toolchainState.collectAsStateWithLifecycle()
+            val hasLongTask = isGenerating ||
+                toolchainState.isRunning ||
+                debianState is dev.jin.coder.proot.DebianInstallState.Downloading ||
+                debianState is dev.jin.coder.proot.DebianInstallState.Extracting
+            androidx.compose.runtime.DisposableEffect(settings.keepScreenOnDuringTasks, hasLongTask) {
+                val shouldKeepOn = settings.keepScreenOnDuringTasks && hasLongTask
+                if (shouldKeepOn) {
+                    window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                } else {
+                    window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+                onDispose {
+                    window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+            }
             var unlocked by rememberSaveable { mutableStateOf(false) }
 
             val keyguardManager = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager

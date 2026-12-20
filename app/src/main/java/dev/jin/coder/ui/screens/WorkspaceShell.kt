@@ -162,6 +162,7 @@ fun OpenCodeWorkspaceShell(
     val providerTestResults by viewModel.providerTestResults.collectAsStateWithLifecycle()
     val debianState by viewModel.debianState.collectAsStateWithLifecycle()
     val toolchainState by viewModel.toolchainState.collectAsStateWithLifecycle()
+    val debianDiskUsageText by viewModel.debianDiskUsageText.collectAsStateWithLifecycle()
     val compatReport by viewModel.compatibilityReport.collectAsStateWithLifecycle()
     val terminalLines by viewModel.terminalLines.collectAsStateWithLifecycle()
     val terminalCommandHistory by viewModel.terminalCommandHistory.collectAsStateWithLifecycle()
@@ -851,7 +852,14 @@ fun OpenCodeWorkspaceShell(
                                 viewModel.installSelectedToolchain(selected)
                             },
                             onCancelToolchain = { viewModel.cancelToolchainInstall() },
-                            onRefreshToolchain = { viewModel.refreshToolchainStatus() }
+                            onRefreshToolchain = { viewModel.refreshToolchainStatus() },
+                            persistedToolchainIds = providerSettings.selectedToolchainIds
+                                .mapNotNull { id -> dev.jin.coder.proot.ToolchainItemId.entries.firstOrNull { it.id == id } }
+                                .toSet(),
+                            onToolchainSelectionChange = { ids -> viewModel.saveToolchainSelection(ids) },
+                            debianDiskUsageText = debianDiskUsageText,
+                            onRefreshDiskUsage = { viewModel.refreshDebianDiskUsage() },
+                            onCleanDebianCaches = { viewModel.cleanDebianCaches() }
                         )
                         WorkspaceTab.PROVIDERS -> ProvidersSettingsPane(
                             settings = providerSettings,
@@ -878,6 +886,8 @@ fun OpenCodeWorkspaceShell(
                             onToggleTerminalFollowsTheme = { viewModel.setTerminalFollowsTheme(it) },
                             onSaveCustomTheme = { spec -> viewModel.saveCustomThemeSpec(spec) },
                             onToggleBiometricLock = { enabled -> viewModel.setBiometricLockEnabled(enabled) },
+                            onToggleKeepScreenOn = { enabled -> viewModel.setKeepScreenOnDuringTasks(enabled) },
+                            onToggleNotifyOnCompletion = { enabled -> viewModel.setNotifyOnTaskCompletion(enabled) },
                             testingProviderId = testingProviderId,
                             providerTestResults = providerTestResults,
                             onTestProviderConnection = { pId, key, url -> viewModel.testProviderConnection(pId, key, url) },
@@ -1369,6 +1379,18 @@ private fun OpenCodeDesktopSidebar(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
+                        Text(
+                            text = if (isPinned) "★" else "☆",
+                            color = if (isPinned) palette.primaryAccent else TextMuted,
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier.clickable { onTogglePinSession(session.id) }.padding(horizontal = 4.dp, vertical = 4.dp)
+                        )
+                        Text(
+                            text = if (isArchived) "↩" else "⇣",
+                            color = if (isArchived) palette.secondaryAccent else TextMuted,
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier.clickable { onToggleArchiveSession(session.id) }.padding(horizontal = 4.dp, vertical = 4.dp)
+                        )
                         IconButton(onClick = { onDeleteSession(session.id) }) {
                             Icon(
                                 imageVector = Icons.Default.DeleteOutline,
