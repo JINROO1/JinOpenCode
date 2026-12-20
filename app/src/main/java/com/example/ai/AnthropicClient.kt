@@ -266,8 +266,9 @@ class AnthropicClient(
                     }
                 }
 
-                if (streamFailure != null) {
-                    emit(AiStreamEvent.Error(streamFailure!!))
+                val failureMsg = streamFailure
+                if (failureMsg != null) {
+                    emit(AiStreamEvent.Error(failureMsg))
                 } else if (!completed) {
                     emit(AiStreamEvent.Error("Anthropic stream terminó antes del evento message_stop (unexpected end of stream)"))
                 }

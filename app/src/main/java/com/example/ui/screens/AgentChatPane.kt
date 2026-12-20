@@ -26,7 +26,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.text.ClickableText
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Build
@@ -100,8 +99,7 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -1385,7 +1383,7 @@ private fun MessageCard(
     onOpenWorkspaceFile: (WorkspaceFileEntry) -> Unit = {}
 ) {
     val palette = LocalOpenCodePalette.current
-    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     val role = runCatching { MessageRole.valueOf(msg.role) }.getOrDefault(MessageRole.ASSISTANT)
     val toolCalls = remember(msg.toolCallsJson) { ToolCallSerialization.decode(msg.toolCallsJson) }
     val attachments = remember(msg.attachmentsJson) { ToolCallSerialization.decodeAttachments(msg.attachmentsJson) }
@@ -1448,7 +1446,7 @@ private fun MessageCard(
                     modifier = Modifier.weight(1f)
                 )
                 if (msg.content.isNotBlank()) {
-                    IconButton(onClick = { clipboard.setText(AnnotatedString(msg.content)) }) {
+                    IconButton(onClick = { copyPlainTextToClipboard(context, msg.content) }) {
                         Icon(
                             imageVector = Icons.Default.ContentCopy,
                             contentDescription = "Copiar mensaje",
@@ -1611,7 +1609,7 @@ private sealed interface MarkdownSegment {
 @Composable
 private fun MarkdownMessageBody(text: String) {
     val palette = LocalOpenCodePalette.current
-    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     val segments = remember(text) { parseMarkdownSegments(text) }
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1679,7 +1677,7 @@ private fun MarkdownMessageBody(text: String) {
                                         tint = palette.secondaryAccent
                                     )
                                 }
-                                IconButton(onClick = { clipboard.setText(AnnotatedString(seg.code)) }) {
+                                IconButton(onClick = { copyPlainTextToClipboard(context, seg.code) }) {
                                     Icon(
                                         imageVector = Icons.Default.ContentCopy,
                                         contentDescription = "Copiar código",
@@ -1872,6 +1870,11 @@ private fun parseMarkdownSegments(input: String): List<MarkdownSegment> {
     return result
 }
 
+internal fun copyPlainTextToClipboard(context: android.content.Context, text: String) {
+    val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+    cm?.setPrimaryClip(android.content.ClipData.newPlainText("OpenCode", text))
+}
+
 @Composable
 private fun MarkdownInlineText(
     text: String,
@@ -1882,17 +1885,11 @@ private fun MarkdownInlineText(
     fontWeight: FontWeight? = null,
     modifier: Modifier = Modifier
 ) {
-    val uriHandler = LocalUriHandler.current
     val annotated = remember(text, accentColor, codeBg) { parseInlineMarkdown(text, accentColor, codeBg) }
-    ClickableText(
+    Text(
         text = annotated,
         style = style.copy(color = color, fontWeight = fontWeight ?: style.fontWeight),
-        modifier = modifier,
-        onClick = { offset ->
-            annotated.getStringAnnotations("URL", offset, offset).firstOrNull()?.item?.let { url ->
-                runCatching { uriHandler.openUri(url) }
-            }
-        }
+        modifier = modifier
     )
 }
 
@@ -1909,10 +1906,15 @@ private fun parseInlineMarkdown(
                 val urlEnd = if (labelEnd >= 0) line.indexOf(')', labelEnd + 2) else -1
                 val url = if (urlEnd > labelEnd) line.substring(labelEnd + 2, urlEnd) else ""
                 if (labelEnd > i + 1 && urlEnd > labelEnd && (url.startsWith("https://") || url.startsWith("http://"))) {
-                    pushStringAnnotation("URL", url)
-                    withStyle(SpanStyle(color = accentColor, textDecoration = TextDecoration.Underline)) {
-                        append(line.substring(i + 1, labelEnd))
-                    }
+                    pushLink(
+                        androidx.compose.ui.text.LinkAnnotation.Url(
+                            url = url,
+                            styles = androidx.compose.ui.text.TextLinkStyles(
+                                style = SpanStyle(color = accentColor, textDecoration = TextDecoration.Underline)
+                            )
+                        )
+                    )
+                    append(line.substring(i + 1, labelEnd))
                     pop()
                     i = urlEnd + 1
                 } else {
@@ -2053,7 +2055,7 @@ private fun AgentActivityTimeline(records: List<ToolCallUiRecord>) {
 @Composable
 private fun ToolExecutionCard(record: ToolCallUiRecord, modifier: Modifier = Modifier) {
     val palette = LocalOpenCodePalette.current
-    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     var expanded by rememberSaveable(record.id) { mutableStateOf(false) }
 
     Surface(
@@ -2088,7 +2090,7 @@ private fun ToolExecutionCard(record: ToolCallUiRecord, modifier: Modifier = Mod
                     modifier = Modifier.weight(1f)
                 )
                 IconButton(
-                    onClick = { clipboard.setText(AnnotatedString(record.output)) },
+                    onClick = { copyPlainTextToClipboard(context, record.output) },
                     modifier = Modifier.size(30.dp).testTag("copy_tool_output_${record.id}")
                 ) {
                     Icon(Icons.Default.ContentCopy, contentDescription = "Copiar salida de ${record.name}", tint = TextMuted, modifier = Modifier.size(15.dp))

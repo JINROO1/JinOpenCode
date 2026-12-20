@@ -202,11 +202,9 @@ class OpenCodeLocalServer(
             }
 
             val requiredToken = currentLanToken
-            val requiresAuth = requiredToken != null &&
-                method != "OPTIONS" &&
-                !(method == "GET" && (fullPath == "/global/health" || fullPath == "/"))
+            val isPublicHealth = method == "OPTIONS" || (method == "GET" && (fullPath == "/global/health" || fullPath == "/"))
 
-            if (requiresAuth && !isBearerAuthorized(authHeader, requiredToken!!)) {
+            if (requiredToken != null && !isPublicHealth && !isBearerAuthorized(authHeader, requiredToken)) {
                 writeJsonError(out, 401, "Se requiere Authorization: Bearer <token>")
                 return
             }

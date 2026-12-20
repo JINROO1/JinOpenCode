@@ -80,9 +80,10 @@ class SubagentExecutor(
                 content = buildString {
                     appendLine("Eres un subagente aislado de OpenCode ($subagentType) trabajando en $projectPathDebian.")
                     appendLine("Tarea asignada: $description")
-                    if (!customSpec?.prompt.isNullOrBlank()) {
+                    val customPrompt = customSpec?.prompt
+                    if (!customPrompt.isNullOrBlank()) {
                         appendLine("\n--- Instrucciones del subagente ($subagentType) ---")
-                        appendLine(customSpec!!.prompt)
+                        appendLine(customPrompt)
                     }
                     appendLine(
                         if (subMode == AgentMode.PLAN) {

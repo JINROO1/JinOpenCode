@@ -84,10 +84,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -1935,7 +1933,7 @@ private fun LocalServeCard(
 
         val activeToken = serverState.authToken
         if (serverState.isRunning && !activeToken.isNullOrBlank()) {
-            val clipboard = LocalClipboardManager.current
+            val context = LocalContext.current
             var revealToken by rememberSaveable { mutableStateOf(false) }
             var copied by remember { mutableStateOf(false) }
             Surface(
@@ -1974,7 +1972,7 @@ private fun LocalServeCard(
                         )
                     }
                     IconButton(onClick = {
-                        clipboard.setText(AnnotatedString(activeToken))
+                        copyPlainTextToClipboard(context, activeToken)
                         copied = true
                     }) {
                         Icon(
@@ -3008,7 +3006,7 @@ private fun ConfigBackupCard(
     onImportJson: (String) -> Unit
 ) {
     val palette = LocalOpenCodePalette.current
-    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     var exportedNotice by remember { mutableStateOf(false) }
     var showImportDialog by rememberSaveable { mutableStateOf(false) }
     var importInput by rememberSaveable { mutableStateOf("") }
@@ -3087,7 +3085,7 @@ private fun ConfigBackupCard(
             OutlinedButton(
                 onClick = {
                     val json = onExportJson()
-                    clipboard.setText(AnnotatedString(json))
+                    copyPlainTextToClipboard(context, json)
                     exportedNotice = true
                 },
                 border = BorderStroke(1.dp, palette.border),

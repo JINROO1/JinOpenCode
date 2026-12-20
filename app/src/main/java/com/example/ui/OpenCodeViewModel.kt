@@ -1861,10 +1861,11 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                         break
                     }
 
-                    if (streamError != null) {
+                    val errText = streamError
+                    if (errText != null) {
                         val latestEgressCfg = providerSettings.value.egressConfig
                         val patterns = egressManager.loadCustomPatterns()
-                        val category = LimitPatternMatcher.classifyError(streamError!!, patterns = patterns)
+                        val category = LimitPatternMatcher.classifyError(errText, patterns = patterns)
                         val canAutoHandle = latestEgressCfg.autoRotateOnLimit && latestEgressCfg.mode != EgressMode.NONE
                         val rotationCfg = when {
                             egressManager.isEgressBackendReady(latestEgressCfg.mode) -> latestEgressCfg
@@ -1880,7 +1881,7 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                         } else if (canAutoHandle && isBackendReady && category == ErrorCategory.ASK && egressManager.rateLimiter.canAskRateLimit()) {
                             val deferred = CompletableDeferred<Boolean>()
                             _pendingRateLimitRotation.value = PendingRateLimitRotation(
-                                errorSummary = streamError!!.take(220),
+                                errorSummary = errText.take(220),
                                 category = category,
                                 deferred = deferred
                             )
@@ -2670,8 +2671,8 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                 appendLine("\n--- Estructura del proyecto ---")
                 appendLine(projectLayout)
             }
-            if (!primaryAgentSpec?.prompt.isNullOrBlank()) {
-                appendLine("\n--- Instrucciones del agente (${primaryAgentSpec!!.name}) ---")
+            if (primaryAgentSpec != null && primaryAgentSpec.prompt.isNotBlank()) {
+                appendLine("\n--- Instrucciones del agente (${primaryAgentSpec.name}) ---")
                 appendLine(primaryAgentSpec.prompt)
             }
             if (projectConfig.skills.isNotEmpty()) {
