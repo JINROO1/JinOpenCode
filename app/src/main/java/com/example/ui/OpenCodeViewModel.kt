@@ -25,6 +25,9 @@ import com.example.agent.ToolCallUiRecord
 import com.example.agent.ToolExecutionOutcome
 import com.example.agent.ToolPermissionAction
 import com.example.agent.WorkspaceFileEntry
+import com.example.agent.WorkspaceProjectInfo
+import com.example.agent.WorkspaceProjectManager
+import com.example.agent.ProjectTemplate
 import com.example.agent.WorkspaceSnapshotManager
 import com.example.ai.AiRepository
 import com.example.ai.AiStreamEvent
@@ -172,6 +175,12 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
     private val _activeSessionId = MutableStateFlow<String?>(null)
     val activeSessionId: StateFlow<String?> = _activeSessionId.asStateFlow()
 
+    private val _isProjectSelected = MutableStateFlow(false)
+    val isProjectSelected: StateFlow<Boolean> = _isProjectSelected.asStateFlow()
+
+    private val _workspaceProjects = MutableStateFlow<List<WorkspaceProjectInfo>>(emptyList())
+    val workspaceProjects: StateFlow<List<WorkspaceProjectInfo>> = _workspaceProjects.asStateFlow()
+
     val sessions: StateFlow<List<SessionEntity>> = dao.observeSessions()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -302,6 +311,7 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
             }
             egressManager.refreshDetection(providerSettings.value.egressConfig.mode)
             ensureInitialSession()
+            refreshProjects()
             refreshWorkspaceFiles()
             reloadPlugins()
             if (combinedMcpServers(providerSettings.value).any { it.enabled }) {
@@ -389,10 +399,83 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
         _sharePayloadText.value = null
     }
 
+    fun refreshProjects() {
+        viewModelScope.launch {
+            val allSessions = dao.getSessionsOnce()
+            _workspaceProjects.value = WorkspaceProjectManager.listProjects(installer, allSessions)
+        }
+    }
+
+    fun returnToProjectHub() {
+        refreshProjects()
+        _isProjectSelected.value = false
+    }
+
+    fun createProject(
+        name: String,
+        template: ProjectTemplate,
+        initGit: Boolean,
+        initMemory: Boolean,
+        onError: (String) -> Unit
+    ) {
+        viewModelScope.launch {
+            val created = WorkspaceProjectManager.createProject(
+                installer = installer,
+                rawName = name,
+                template = template,
+                initMemoryFile = initMemory
+            )
+            created.onSuccess { info ->
+                if (initGit) {
+                    runCatching {
+                        val hasGit = prootManager.executeCommand("command -v git", workingDirDebian = info.debianPath)
+                        if (hasGit.exitCode == 0 && hasGit.stdout.isNotBlank()) {
+                            prootManager.executeCommand("git init", workingDirDebian = info.debianPath)
+                        }
+                    }
+                }
+                createSessionRecord(
+                    title = info.name,
+                    projectPath = info.debianPath
+                )
+                refreshProjects()
+                refreshWorkspaceFiles()
+                _isProjectSelected.value = true
+                _selectedTab.value = WorkspaceTab.AGENT
+                _statusToast.value = "Proyecto creado: ${info.name}"
+            }.onFailure { err ->
+                onError(err.localizedMessage ?: "No se pudo crear el proyecto.")
+            }
+        }
+    }
+
+    fun selectProject(projectPathDebian: String, startNewSession: Boolean = false) {
+        viewModelScope.launch {
+            val cleanPath = projectPathDebian.trim().trimEnd('/').ifBlank { WorkspaceProjectManager.ROOT_WORKSPACE_DEBIAN }
+            val allSessions = dao.getSessionsOnce()
+            val matching = allSessions.firstOrNull {
+                it.projectPath.trim().trimEnd('/').ifBlank { WorkspaceProjectManager.ROOT_WORKSPACE_DEBIAN } == cleanPath
+            }
+            if (startNewSession || matching == null) {
+                val label = WorkspaceProjectManager.displayNameForPath(cleanPath)
+                createSessionRecord(title = label, projectPath = cleanPath)
+            } else {
+                _activeSessionId.value = matching.id
+            }
+            _agentError.value = null
+            refreshProjects()
+            refreshWorkspaceFiles()
+            _isProjectSelected.value = true
+            _selectedTab.value = WorkspaceTab.AGENT
+        }
+    }
+
     fun createNewSession(title: String = "Sesión OpenCode") {
         viewModelScope.launch {
-            createSessionRecord(title = title)
+            createSessionRecord(title = title, projectPath = activeProjectPathDebian())
+            _isProjectSelected.value = true
             _selectedTab.value = WorkspaceTab.AGENT
+            refreshProjects()
             refreshWorkspaceFiles()
         }
     }
@@ -400,6 +483,7 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
     fun selectSession(sessionId: String) {
         _activeSessionId.value = sessionId
         _agentError.value = null
+        _isProjectSelected.value = true
         refreshWorkspaceFiles()
     }
 

@@ -1424,4 +1424,42 @@ class OpenCodeCoreUnitTest {
         assertTrue(DebianToolExecutor.PLAN_BLOCKED_BUILTIN_TOOLS.contains("bash"))
         assertFalse(DebianToolExecutor.PLAN_BLOCKED_BUILTIN_TOOLS.contains("read_file"))
     }
+
+    @Test
+    fun testWorkspaceProjectManagerCreateListAndValidation() {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val installer = DebianRootfsInstaller(app)
+        installer.initializeQuickWorkspace()
+
+        assertEquals("mi-app-web", com.example.agent.WorkspaceProjectManager.sanitizeSlug("Mi App Wéb!!"))
+        assertFalse(com.example.agent.WorkspaceProjectManager.isValidSlug("../escape"))
+        assertFalse(com.example.agent.WorkspaceProjectManager.isValidSlug(""))
+        assertEquals("Workspace raíz", com.example.agent.WorkspaceProjectManager.displayNameForPath("/root/workspace"))
+        assertEquals("demo-api", com.example.agent.WorkspaceProjectManager.displayNameForPath("/root/workspace/demo-api"))
+
+        val uniqueName = "Proyecto Test ${System.currentTimeMillis() % 100_000}"
+        val created = com.example.agent.WorkspaceProjectManager.createProject(
+            installer = installer,
+            rawName = uniqueName,
+            template = com.example.agent.ProjectTemplate.NODE,
+            initMemoryFile = true
+        )
+        assertTrue(created.isSuccess)
+        val info = created.getOrThrow()
+        assertTrue(File(installer.workspaceDir, "${info.slug}/package.json").exists())
+        assertTrue(File(installer.workspaceDir, "${info.slug}/.opencode/memory.md").exists())
+
+        // Duplicate project creation fails cleanly
+        val dup = com.example.agent.WorkspaceProjectManager.createProject(
+            installer = installer,
+            rawName = uniqueName,
+            template = com.example.agent.ProjectTemplate.EMPTY
+        )
+        assertTrue(dup.isFailure)
+
+        val listed = com.example.agent.WorkspaceProjectManager.listProjects(installer, emptyList())
+        assertTrue(listed.any { it.slug == info.slug && it.hasMemory })
+
+        File(installer.workspaceDir, info.slug).deleteRecursively()
+    }
 }

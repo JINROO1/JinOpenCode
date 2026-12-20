@@ -133,6 +133,8 @@ fun OpenCodeWorkspaceShell(
     val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
     val sessions by viewModel.sessions.collectAsStateWithLifecycle()
     val activeSessionId by viewModel.activeSessionId.collectAsStateWithLifecycle()
+    val isProjectSelected by viewModel.isProjectSelected.collectAsStateWithLifecycle()
+    val workspaceProjects by viewModel.workspaceProjects.collectAsStateWithLifecycle()
     val activeTodos by viewModel.activeTodos.collectAsStateWithLifecycle()
     val projectConfig by viewModel.projectConfig.collectAsStateWithLifecycle()
     val messages by viewModel.messages.collectAsStateWithLifecycle()
@@ -528,7 +530,21 @@ fun OpenCodeWorkspaceShell(
                         .imePadding()
                 ) {
                     when (selectedTab) {
-                        WorkspaceTab.AGENT -> AgentChatPane(
+                        WorkspaceTab.AGENT -> if (!isProjectSelected) {
+                            AgentProjectHubPane(
+                                projects = workspaceProjects,
+                                activeModelLabel = activeModel.displayName,
+                                modeLabel = activePrimaryAgentName ?: activeModeDefinition.label,
+                                onCreateProject = { name, template, initGit, initMemory, onError ->
+                                    viewModel.createProject(name, template, initGit, initMemory, onError)
+                                },
+                                onSelectProject = { debianPath, startNewSession ->
+                                    viewModel.selectProject(debianPath, startNewSession)
+                                },
+                                onRefreshProjects = { viewModel.refreshProjects() },
+                                onOpenProvidersTab = { viewModel.selectTab(WorkspaceTab.PROVIDERS) }
+                            )
+                        } else AgentChatPane(
                             messages = messages,
                             todos = activeTodos,
                             customCommands = projectConfig.customCommands,
@@ -570,7 +586,11 @@ fun OpenCodeWorkspaceShell(
                             onResetAntiLoopAndRotate = { viewModel.resetAntiLoopAndRotate() },
                             onSwitchToProxyAndRotate = { viewModel.switchToProxyAndRotate() },
                             onOpenDebianTab = { viewModel.selectTab(WorkspaceTab.DEBIAN) },
-                            onOpenProvidersTab = { viewModel.selectTab(WorkspaceTab.PROVIDERS) }
+                            onOpenProvidersTab = { viewModel.selectTab(WorkspaceTab.PROVIDERS) },
+                            activeProjectLabel = com.example.agent.WorkspaceProjectManager.displayNameForPath(
+                                activeSession?.projectPath.orEmpty()
+                            ),
+                            onReturnToProjectHub = { viewModel.returnToProjectHub() }
                         )
                         WorkspaceTab.DIFFS -> DiffAndFilesPane(
                             diffs = diffs,

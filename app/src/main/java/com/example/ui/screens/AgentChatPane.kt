@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Security
@@ -171,6 +172,8 @@ fun AgentChatPane(
     onSwitchToProxyAndRotate: () -> Unit = {},
     onOpenDebianTab: () -> Unit,
     onOpenProvidersTab: () -> Unit,
+    activeProjectLabel: String? = null,
+    onReturnToProjectHub: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var inputText by rememberSaveable { mutableStateOf("") }
@@ -291,6 +294,43 @@ fun AgentChatPane(
                     }
                 }
             } else {
+                if (onReturnToProjectHub != null) {
+                    Surface(
+                        color = palette.surfaceElevated,
+                        border = BorderStroke(1.dp, palette.border),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .testTag("agent_switch_project_button")
+                            .clickable { onReturnToProjectHub() }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Folder,
+                                contentDescription = null,
+                                tint = palette.primaryAccent,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = activeProjectLabel?.takeIf { it.isNotBlank() } ?: "Proyectos",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextPrimary,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 150.dp)
+                            )
+                            Text(
+                                text = "· Cambiar",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.secondaryAccent
+                            )
+                        }
+                    }
+                }
                 Spacer(Modifier.weight(1f))
                 IconButton(onClick = { searchOpen = true }) {
                     Icon(Icons.Default.Search, contentDescription = "Buscar en la conversación", tint = palette.secondaryAccent)
