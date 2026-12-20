@@ -1426,7 +1426,7 @@ class OpenCodeCoreUnitTest {
     }
 
     @Test
-    fun testWorkspaceProjectManagerCreateListAndValidation() {
+    fun testWorkspaceProjectManagerCreateListAndValidation() = kotlinx.coroutines.runBlocking<Unit> {
         val app = ApplicationProvider.getApplicationContext<android.app.Application>()
         val installer = DebianRootfsInstaller(app)
         installer.initializeQuickWorkspace()
@@ -1735,7 +1735,7 @@ class OpenCodeCoreUnitTest {
     }
 
     @Test
-    fun testWave3MobileAndAdvancedGitTools() = kotlinx.coroutines.runBlocking {
+    fun testWave3MobileAndAdvancedGitTools() = kotlinx.coroutines.runBlocking<Unit> {
         val app = ApplicationProvider.getApplicationContext<android.app.Application>()
         val installer = DebianRootfsInstaller(app)
         installer.initializeQuickWorkspace()

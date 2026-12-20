@@ -379,8 +379,7 @@ class DeveloperQualityTools(
         val contentType = headersObj?.optString("Content-Type")?.takeIf { it.isNotBlank() }
             ?: "application/json; charset=utf-8"
         val bodyStr = if (args.has("body") && !args.isNull("body")) {
-            val raw = args.opt("body")
-            if (raw is JSONObject || raw is JSONArray) raw.toString() else raw.toString()
+            args.opt("body")?.toString()
         } else null
 
         val requestBuilder = Request.Builder().url(url)
