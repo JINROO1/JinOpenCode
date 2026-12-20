@@ -1251,6 +1251,7 @@ private fun OpenCodeDesktopSidebar(
             )
         }
 
+        var sessionFilter by rememberSaveable { mutableStateOf(0) }
         Row(
             modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp)

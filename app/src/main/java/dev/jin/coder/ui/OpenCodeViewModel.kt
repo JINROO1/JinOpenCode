@@ -19,6 +19,7 @@ import dev.jin.coder.agent.OpencodeProjectConfigLoader
 import dev.jin.coder.agent.PluginHostManager
 import dev.jin.coder.agent.PluginHostState
 import dev.jin.coder.agent.SessionShareExporter
+import dev.jin.coder.agent.UnifiedDiffGenerator
 import dev.jin.coder.agent.SubagentExecutor
 import dev.jin.coder.agent.ToolCallSerialization
 import dev.jin.coder.agent.ToolCallUiRecord
