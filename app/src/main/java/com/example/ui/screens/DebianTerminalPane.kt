@@ -78,6 +78,7 @@ fun DebianTerminalPane(
     onResizeTerminal: (rows: Int, cols: Int) -> Unit = { _, _ -> },
     onSendOutputToChat: (String) -> Unit = {},
     onClearTerminal: () -> Unit,
+    activeProjectLabel: String? = null,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalOpenCodePalette.current
@@ -123,10 +124,11 @@ fun DebianTerminalPane(
                         color = TextPrimary
                     )
                     Text(
-                        text = "cwd: $workingDir · page=${compatibilityReport.pageSizeBytes}B · ANSI VT100",
+                        text = if (!activeProjectLabel.isNullOrBlank()) "$activeProjectLabel · cwd: $workingDir" else "cwd: $workingDir · page=${compatibilityReport.pageSizeBytes}B · ANSI VT100",
                         fontFamily = JetBrainsMonoFamily,
                         style = MaterialTheme.typography.labelSmall,
-                        color = TextMuted
+                        color = TextMuted,
+                        maxLines = 1
                     )
                 }
 

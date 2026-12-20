@@ -1833,4 +1833,73 @@ class OpenCodeCoreUnitTest {
         fileA.delete()
         fileB.delete()
     }
+
+    @Test
+    fun testProjectHubV2RenameDeleteZipAndGitUrlValidation() = kotlinx.coroutines.runBlocking<Unit> {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val installer = DebianRootfsInstaller(app)
+        installer.initializeQuickWorkspace()
+
+        // Git clone URL validation
+        assertTrue(com.example.agent.WorkspaceProjectManager.validateGitCloneUrl("https://github.com/user/repo.git"))
+        assertTrue(com.example.agent.WorkspaceProjectManager.validateGitCloneUrl("git@github.com:user/repo.git"))
+        assertFalse(com.example.agent.WorkspaceProjectManager.validateGitCloneUrl("https://github.com/user/repo.git;id"))
+        assertFalse(com.example.agent.WorkspaceProjectManager.validateGitCloneUrl("--upload-pack=sh"))
+        assertEquals("mi-repo", com.example.agent.WorkspaceProjectManager.deriveNameFromGitUrl("https://github.com/org/mi-repo.git"))
+        assertEquals("2.0 MB", com.example.agent.WorkspaceProjectManager.formatBytes(2L * 1024L * 1024L))
+
+        // Extra template: FastAPI
+        val baseName = "hubv2_api_${System.currentTimeMillis() % 100_000}"
+        val created = com.example.agent.WorkspaceProjectManager.createProject(
+            installer, baseName, com.example.agent.ProjectTemplate.FASTAPI, initMemoryFile = true
+        ).getOrThrow()
+        assertTrue(File(installer.workspaceDir, "${created.slug}/main.py").readText().contains("/health"))
+
+        // Pinned sorting
+        val listedPinned = com.example.agent.WorkspaceProjectManager.listProjects(
+            installer, emptyList(), pinnedPaths = setOf(created.debianPath)
+        )
+        assertTrue(listedPinned.first().slug == created.slug && listedPinned.first().isPinned)
+
+        // Rename
+        val renamedSlug = "${baseName}_renamed"
+        val renamed = com.example.agent.WorkspaceProjectManager.renameProject(
+            installer, created.debianPath, renamedSlug
+        ).getOrThrow()
+        assertEquals(renamedSlug, renamed.slug)
+        assertFalse(File(installer.workspaceDir, created.slug).exists())
+        assertTrue(File(installer.workspaceDir, renamed.slug).exists())
+
+        // Export ZIP + re-import into a new project
+        val zipOut = File(installer.workspaceDir, "${renamedSlug}.zip")
+        val exportedCount = com.example.agent.WorkspaceProjectManager.exportProjectToZip(
+            installer, renamed.debianPath, zipOut
+        ).getOrThrow()
+        assertTrue(exportedCount >= 3 && zipOut.exists())
+
+        val importedName = "${baseName}_imp"
+        val imported = com.example.agent.WorkspaceProjectManager.importProjectFromZip(
+            installer, zipOut, importedName
+        ).getOrThrow()
+        assertTrue(File(installer.workspaceDir, "${imported.slug}/main.py").exists())
+
+        // Zip-Slip rejection
+        val maliciousZip = File(installer.workspaceDir, "evil_${System.currentTimeMillis() % 10_000}.zip")
+        java.util.zip.ZipOutputStream(maliciousZip.outputStream()).use { zos ->
+            zos.putNextEntry(java.util.zip.ZipEntry("../../escape.txt"))
+            zos.write("boom".toByteArray())
+            zos.closeEntry()
+        }
+        val badImport = com.example.agent.WorkspaceProjectManager.importProjectFromZip(
+            installer, maliciousZip, "evil_proj_${System.currentTimeMillis() % 10_000}"
+        )
+        assertTrue(badImport.isFailure)
+
+        // Delete projects & disallow deleting root
+        assertTrue(com.example.agent.WorkspaceProjectManager.deleteProject(installer, "/root/workspace").isFailure)
+        assertTrue(com.example.agent.WorkspaceProjectManager.deleteProject(installer, renamed.debianPath).isSuccess)
+        assertTrue(com.example.agent.WorkspaceProjectManager.deleteProject(installer, imported.debianPath).isSuccess)
+        zipOut.delete()
+        maliciousZip.delete()
+    }
 }

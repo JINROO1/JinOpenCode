@@ -481,7 +481,143 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
     fun refreshProjects() {
         viewModelScope.launch {
             val allSessions = dao.getSessionsOnce()
-            _workspaceProjects.value = WorkspaceProjectManager.listProjects(installer, allSessions)
+            _workspaceProjects.value = WorkspaceProjectManager.listProjects(
+                installer = installer,
+                sessions = allSessions,
+                pinnedPaths = providerSettings.value.pinnedProjectPaths
+            )
+        }
+    }
+
+    private fun syncTerminalWorkingDir(projectPathDebian: String) {
+        if (isShellRunning.value) {
+            viewModelScope.launch {
+                prootManager.sendTerminalInput("cd ${com.example.agent.DebianToolExecutor.shellQuote(projectPathDebian)}")
+            }
+        }
+    }
+
+    fun cloneProjectFromGit(
+        gitUrl: String,
+        optionalName: String,
+        onError: (String) -> Unit
+    ) {
+        val cleanUrl = gitUrl.trim()
+        if (!WorkspaceProjectManager.validateGitCloneUrl(cleanUrl)) {
+            onError("URL Git inválida. Usa https://, http:// o git@host:usuario/repo.git sin espacios ni caracteres especiales.")
+            return
+        }
+        val targetSlug = WorkspaceProjectManager.sanitizeSlug(
+            optionalName.trim().ifBlank { WorkspaceProjectManager.deriveNameFromGitUrl(cleanUrl) }
+        )
+        if (!WorkspaceProjectManager.isValidSlug(targetSlug)) {
+            onError("Nombre de carpeta destino inválido.")
+            return
+        }
+        val destDebian = "${WorkspaceProjectManager.ROOT_WORKSPACE_DEBIAN}/$targetSlug"
+        val destHost = java.io.File(installer.workspaceDir, targetSlug)
+        if (destHost.exists()) {
+            onError("Ya existe la carpeta '$targetSlug' en /root/workspace.")
+            return
+        }
+        viewModelScope.launch {
+            _statusToast.value = "Clonando $targetSlug…"
+            val cmd = "git clone ${com.example.agent.DebianToolExecutor.shellQuote(cleanUrl)} ${com.example.agent.DebianToolExecutor.shellQuote(destDebian)}"
+            val res = prootManager.executeCommand(cmd, workingDirDebian = WorkspaceProjectManager.ROOT_WORKSPACE_DEBIAN, timeoutMs = 120_000L)
+            if (res.exitCode != 0) {
+                onError("Error al clonar: ${(res.stderr + "\n" + res.stdout).trim().take(260)}")
+                return@launch
+            }
+            createSessionRecord(title = targetSlug, projectPath = destDebian)
+            refreshProjects()
+            refreshWorkspaceFiles()
+            syncTerminalWorkingDir(destDebian)
+            _isProjectSelected.value = true
+            _selectedTab.value = WorkspaceTab.AGENT
+            _statusToast.value = "Repositorio clonado: $targetSlug"
+        }
+    }
+
+    fun togglePinProject(debianPath: String) {
+        viewModelScope.launch {
+            val clean = debianPath.trim().trimEnd('/')
+            val current = providerSettings.value.pinnedProjectPaths
+            val updated = if (clean in current) current - clean else current + clean
+            preferences.setPinnedProjectPaths(updated)
+            _workspaceProjects.value = WorkspaceProjectManager.listProjects(
+                installer = installer,
+                sessions = dao.getSessionsOnce(),
+                pinnedPaths = updated
+            )
+        }
+    }
+
+    fun renameProject(
+        oldDebianPath: String,
+        newName: String,
+        onSuccess: () -> Unit,
+        onError: (String) -> Unit
+    ) {
+        viewModelScope.launch {
+            val result = WorkspaceProjectManager.renameProject(installer, oldDebianPath, newName)
+            result.onSuccess { updatedInfo ->
+                val cleanOld = oldDebianPath.trim().trimEnd('/')
+                dao.getSessionsOnce()
+                    .filter { it.projectPath.trim().trimEnd('/') == cleanOld }
+                    .forEach { sess ->
+                        dao.updateSession(sess.copy(projectPath = updatedInfo.debianPath, updatedAt = System.currentTimeMillis()))
+                    }
+                val pins = providerSettings.value.pinnedProjectPaths
+                if (cleanOld in pins) {
+                    preferences.setPinnedProjectPaths((pins - cleanOld) + updatedInfo.debianPath)
+                }
+                refreshProjects()
+                refreshWorkspaceFiles()
+                _statusToast.value = "Proyecto renombrado a ${updatedInfo.slug}"
+                onSuccess()
+            }.onFailure { err ->
+                onError(err.localizedMessage ?: "No se pudo renombrar el proyecto.")
+            }
+        }
+    }
+
+    fun deleteProject(debianPath: String, deleteSessions: Boolean) {
+        viewModelScope.launch {
+            val clean = debianPath.trim().trimEnd('/')
+            val res = WorkspaceProjectManager.deleteProject(installer, clean)
+            res.onSuccess {
+                if (deleteSessions) {
+                    dao.getSessionsOnce()
+                        .filter { it.projectPath.trim().trimEnd('/') == clean }
+                        .forEach { dao.deleteSession(it.id) }
+                }
+                val pins = providerSettings.value.pinnedProjectPaths
+                if (clean in pins) {
+                    preferences.setPinnedProjectPaths(pins - clean)
+                }
+                if (activeProjectPathDebian().trim().trimEnd('/') == clean) {
+                    _isProjectSelected.value = false
+                }
+                refreshProjects()
+                refreshWorkspaceFiles()
+                _statusToast.value = "Proyecto eliminado"
+            }.onFailure { err ->
+                _statusToast.value = "Error eliminando proyecto: ${err.localizedMessage}"
+            }
+        }
+    }
+
+    fun exportProjectZip(debianPath: String) {
+        viewModelScope.launch {
+            val slug = WorkspaceProjectManager.sanitizeSlug(WorkspaceProjectManager.displayNameForPath(debianPath)).ifBlank { "proyecto" }
+            val outZip = java.io.File(installer.workspaceDir, ".opencode/shares/${slug}_backup.zip")
+            WorkspaceProjectManager.exportProjectToZip(installer, debianPath, outZip)
+                .onSuccess { count ->
+                    _statusToast.value = "Exportado ($count arch.): /root/workspace/.opencode/shares/${outZip.name}"
+                }
+                .onFailure { err ->
+                    _statusToast.value = "Error exportando ZIP: ${err.localizedMessage}"
+                }
         }
     }
 
@@ -519,6 +655,7 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                 )
                 refreshProjects()
                 refreshWorkspaceFiles()
+                syncTerminalWorkingDir(info.debianPath)
                 _isProjectSelected.value = true
                 _selectedTab.value = WorkspaceTab.AGENT
                 _statusToast.value = "Proyecto creado: ${info.name}"
@@ -544,6 +681,7 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
             _agentError.value = null
             refreshProjects()
             refreshWorkspaceFiles()
+            syncTerminalWorkingDir(cleanPath)
             _isProjectSelected.value = true
             _selectedTab.value = WorkspaceTab.AGENT
         }

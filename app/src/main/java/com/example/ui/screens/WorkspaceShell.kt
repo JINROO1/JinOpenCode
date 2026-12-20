@@ -542,9 +542,18 @@ fun OpenCodeWorkspaceShell(
                                 onCreateProject = { name, template, initGit, initMemory, onError ->
                                     viewModel.createProject(name, template, initGit, initMemory, onError)
                                 },
+                                onCloneGitProject = { url, optName, onError ->
+                                    viewModel.cloneProjectFromGit(url, optName, onError)
+                                },
                                 onSelectProject = { debianPath, startNewSession ->
                                     viewModel.selectProject(debianPath, startNewSession)
                                 },
+                                onTogglePinProject = { path -> viewModel.togglePinProject(path) },
+                                onRenameProject = { oldPath, newName, onSuccess, onError ->
+                                    viewModel.renameProject(oldPath, newName, onSuccess, onError)
+                                },
+                                onDeleteProject = { path, delSess -> viewModel.deleteProject(path, delSess) },
+                                onExportProjectZip = { path -> viewModel.exportProjectZip(path) },
                                 onRefreshProjects = { viewModel.refreshProjects() },
                                 onOpenProvidersTab = { viewModel.selectTab(WorkspaceTab.PROVIDERS) }
                             )
@@ -606,6 +615,7 @@ fun OpenCodeWorkspaceShell(
                             workspaceFiles = workspaceFiles,
                             previewFile = previewFile,
                             gitDiffOutput = gitDiffOutput,
+                            activeProjectLabel = activeProjectLabel,
                             onRefreshFiles = { viewModel.refreshWorkspaceFiles() },
                             onOpenFile = { viewModel.openWorkspaceFile(it) },
                             onClosePreview = { viewModel.closeFilePreview() },
@@ -632,7 +642,8 @@ fun OpenCodeWorkspaceShell(
                             onSendControl = { viewModel.sendTerminalControl(it) },
                             onResizeTerminal = { r, c -> viewModel.resizeTerminal(r, c) },
                             onSendOutputToChat = { snippet -> viewModel.sendTerminalOutputToChat(snippet) },
-                            onClearTerminal = { viewModel.clearTerminal() }
+                            onClearTerminal = { viewModel.clearTerminal() },
+                            activeProjectLabel = activeProjectLabel
                         )
                         WorkspaceTab.DEBIAN -> DebianSetupPane(
                             debianState = debianState,

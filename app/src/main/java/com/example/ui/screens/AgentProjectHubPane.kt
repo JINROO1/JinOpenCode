@@ -28,12 +28,20 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.CreateNewFolder
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.FolderZip
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -84,7 +92,12 @@ fun AgentProjectHubPane(
     activeModelLabel: String,
     modeLabel: String,
     onCreateProject: (name: String, template: ProjectTemplate, initGit: Boolean, initMemory: Boolean, onError: (String) -> Unit) -> Unit,
+    onCloneGitProject: ((gitUrl: String, optionalName: String, onError: (String) -> Unit) -> Unit)? = null,
     onSelectProject: (debianPath: String, startNewSession: Boolean) -> Unit,
+    onTogglePinProject: ((debianPath: String) -> Unit)? = null,
+    onRenameProject: ((debianPath: String, newName: String, onSuccess: () -> Unit, onError: (String) -> Unit) -> Unit)? = null,
+    onDeleteProject: ((debianPath: String, deleteSessions: Boolean) -> Unit)? = null,
+    onExportProjectZip: ((debianPath: String) -> Unit)? = null,
     onRefreshProjects: () -> Unit,
     onOpenProvidersTab: () -> Unit,
     modifier: Modifier = Modifier
@@ -93,11 +106,19 @@ fun AgentProjectHubPane(
     var hubView by rememberSaveable { mutableStateOf(ProjectHubView.HOME) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
 
+    var createFromGit by rememberSaveable { mutableStateOf(false) }
+    var gitUrlInput by rememberSaveable { mutableStateOf("") }
     var projectName by rememberSaveable { mutableStateOf("") }
     var selectedTemplateId by rememberSaveable { mutableStateOf(ProjectTemplate.EMPTY.id) }
     var initGit by rememberSaveable { mutableStateOf(true) }
     var initMemory by rememberSaveable { mutableStateOf(true) }
     var createError by rememberSaveable { mutableStateOf<String?>(null) }
+
+    var renameTarget by remember { mutableStateOf<WorkspaceProjectInfo?>(null) }
+    var renameText by rememberSaveable { mutableStateOf("") }
+    var renameError by rememberSaveable { mutableStateOf<String?>(null) }
+    var deleteTarget by remember { mutableStateOf<WorkspaceProjectInfo?>(null) }
+    var deleteWithSessions by rememberSaveable { mutableStateOf(false) }
 
     val selectedTemplate = ProjectTemplate.entries.firstOrNull { it.id == selectedTemplateId } ?: ProjectTemplate.EMPTY
     val previewSlug = WorkspaceProjectManager.sanitizeSlug(projectName)
@@ -256,8 +277,88 @@ fun AgentProjectHubPane(
                         )
                     }
 
-                    OutlinedTextField(
-                        value = projectName,
+                    if (onCloneGitProject != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf(false to "Desde plantilla", true to "Clonar Git").forEach { (isGitMode, label) ->
+                                val active = createFromGit == isGitMode
+                                Surface(
+                                    color = if (active) palette.primaryContainer else palette.surface,
+                                    border = BorderStroke(1.dp, if (active) palette.primaryAccent else palette.border),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.weight(1f).clickable {
+                                        createFromGit = isGitMode
+                                        createError = null
+                                    }
+                                ) {
+                                    Text(
+                                        text = label,
+                                        modifier = Modifier.padding(vertical = 10.dp, horizontal = 12.dp),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (active) palette.primaryAccent else TextSecondary,
+                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Normal
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (createFromGit && onCloneGitProject != null) {
+                        OutlinedTextField(
+                            value = gitUrlInput,
+                            onValueChange = { gitUrlInput = it; createError = null },
+                            modifier = Modifier.fillMaxWidth().testTag("hub_git_url_input"),
+                            singleLine = true,
+                            label = { Text("URL del repositorio Git") },
+                            placeholder = { Text("https://github.com/usuario/repo.git") },
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = palette.primaryAccent,
+                                unfocusedBorderColor = palette.border,
+                                focusedTextColor = TextPrimary,
+                                unfocusedTextColor = TextPrimary
+                            )
+                        )
+                        OutlinedTextField(
+                            value = projectName,
+                            onValueChange = { projectName = it; createError = null },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            label = { Text("Nombre de carpeta (opcional)") },
+                            placeholder = { Text(WorkspaceProjectManager.deriveNameFromGitUrl(gitUrlInput)) },
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = palette.primaryAccent,
+                                unfocusedBorderColor = palette.border,
+                                focusedTextColor = TextPrimary,
+                                unfocusedTextColor = TextPrimary
+                            )
+                        )
+                        if (!createError.isNullOrBlank()) {
+                            Surface(
+                                color = StatusError.copy(alpha = 0.12f),
+                                border = BorderStroke(1.dp, StatusError.copy(alpha = 0.45f)),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(createError.orEmpty(), color = StatusError, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(12.dp))
+                            }
+                        }
+                        Button(
+                            onClick = {
+                                onCloneGitProject(gitUrlInput, projectName) { err -> createError = err }
+                            },
+                            modifier = Modifier.fillMaxWidth().testTag("hub_confirm_clone_project"),
+                            colors = ButtonDefaults.buttonColors(containerColor = palette.primaryAccent, contentColor = palette.bg),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Clonar y abrir proyecto", fontWeight = FontWeight.Bold)
+                        }
+                    } else {
+                        OutlinedTextField(
+                            value = projectName,
                         onValueChange = {
                             projectName = it
                             createError = null
@@ -417,6 +518,7 @@ fun AgentProjectHubPane(
                         Spacer(Modifier.width(8.dp))
                         Text("Crear y abrir proyecto", fontWeight = FontWeight.Bold)
                     }
+                    }
                 }
             }
 
@@ -536,12 +638,101 @@ fun AgentProjectHubPane(
                             ProjectListCard(
                                 project = project,
                                 onOpen = { onSelectProject(project.debianPath, false) },
-                                onNewSession = { onSelectProject(project.debianPath, true) }
+                                onNewSession = { onSelectProject(project.debianPath, true) },
+                                onTogglePin = onTogglePinProject?.let { cb -> { cb(project.debianPath) } },
+                                onRename = if (!project.isRootWorkspace && onRenameProject != null) ({
+                                    renameTarget = project
+                                    renameText = project.name
+                                    renameError = null
+                                }) else null,
+                                onExportZip = onExportProjectZip?.let { cb -> { cb(project.debianPath) } },
+                                onDelete = if (!project.isRootWorkspace && onDeleteProject != null) ({
+                                    deleteTarget = project
+                                    deleteWithSessions = false
+                                }) else null
                             )
                         }
                     }
                 }
             }
+        }
+
+        val activeRename = renameTarget
+        if (activeRename != null && onRenameProject != null) {
+            AlertDialog(
+                onDismissRequest = { renameTarget = null },
+                containerColor = palette.surface,
+                title = { Text("Renombrar proyecto", color = TextPrimary, fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = renameText,
+                            onValueChange = { renameText = it; renameError = null },
+                            singleLine = true,
+                            label = { Text("Nuevo nombre") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text(
+                            "Nueva ruta: /root/workspace/${WorkspaceProjectManager.sanitizeSlug(renameText)}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                            color = TextMuted
+                        )
+                        if (!renameError.isNullOrBlank()) {
+                            Text(renameError.orEmpty(), color = StatusError, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                },
+                dismissButton = { TextButton(onClick = { renameTarget = null }) { Text("Cancelar") } },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            onRenameProject(
+                                activeRename.debianPath,
+                                renameText,
+                                { renameTarget = null },
+                                { err -> renameError = err }
+                            )
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.primaryAccent, contentColor = palette.bg)
+                    ) { Text("Renombrar") }
+                }
+            )
+        }
+
+        val activeDelete = deleteTarget
+        if (activeDelete != null && onDeleteProject != null) {
+            AlertDialog(
+                onDismissRequest = { deleteTarget = null },
+                containerColor = palette.surface,
+                title = { Text("Eliminar proyecto", color = StatusError, fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            "¿Seguro que deseas eliminar '${activeDelete.name}' y todos los archivos en ${activeDelete.debianPath}? Esta acción no se puede deshacer.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Eliminar también sus ${activeDelete.sessionCount} sesión(es)", style = MaterialTheme.typography.labelSmall, color = TextPrimary, modifier = Modifier.weight(1f))
+                            Switch(checked = deleteWithSessions, onCheckedChange = { deleteWithSessions = it })
+                        }
+                    }
+                },
+                dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("Cancelar") } },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            onDeleteProject(activeDelete.debianPath, deleteWithSessions)
+                            deleteTarget = null
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = StatusError, contentColor = palette.bg)
+                    ) { Text("Eliminar") }
+                }
+            )
         }
     }
 }
@@ -620,9 +811,14 @@ private fun ProjectHubHeroCard(
 private fun ProjectListCard(
     project: WorkspaceProjectInfo,
     onOpen: () -> Unit,
-    onNewSession: () -> Unit
+    onNewSession: () -> Unit,
+    onTogglePin: (() -> Unit)? = null,
+    onRename: (() -> Unit)? = null,
+    onExportZip: (() -> Unit)? = null,
+    onDelete: (() -> Unit)? = null
 ) {
     val palette = LocalOpenCodePalette.current
+    var menuOpen by remember { mutableStateOf(false) }
     val dateText = remember(project.lastModifiedMillis) {
         if (project.lastModifiedMillis <= 0L) "Sin actividad"
         else SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(Date(project.lastModifiedMillis))
@@ -630,7 +826,7 @@ private fun ProjectListCard(
 
     Surface(
         color = palette.surface,
-        border = BorderStroke(1.dp, palette.border),
+        border = BorderStroke(1.dp, if (project.isPinned) palette.primaryAccent.copy(alpha = 0.55f) else palette.border),
         shape = RoundedCornerShape(12.dp),
         modifier = Modifier
             .fillMaxWidth()
@@ -651,14 +847,19 @@ private fun ProjectListCard(
                     modifier = Modifier.size(22.dp)
                 )
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = project.name,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = TextPrimary,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        if (project.isPinned) {
+                            Icon(Icons.Default.PushPin, contentDescription = "Favorito", tint = palette.primaryAccent, modifier = Modifier.size(13.dp))
+                        }
+                        Text(
+                            text = project.name,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = TextPrimary,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                     Text(
                         text = project.debianPath,
                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
@@ -667,19 +868,57 @@ private fun ProjectListCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                Icon(Icons.Default.ChevronRight, contentDescription = null, tint = TextMuted)
+                if (onTogglePin != null || onRename != null || onExportZip != null || onDelete != null) {
+                    Box {
+                        IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(32.dp)) {
+                            Icon(Icons.Default.MoreVert, contentDescription = "Opciones del proyecto", tint = TextSecondary, modifier = Modifier.size(18.dp))
+                        }
+                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                            onTogglePin?.let { cb ->
+                                DropdownMenuItem(
+                                    text = { Text(if (project.isPinned) "Desfijar" else "Fijar favorito") },
+                                    leadingIcon = { Icon(Icons.Default.PushPin, contentDescription = null) },
+                                    onClick = { menuOpen = false; cb() }
+                                )
+                            }
+                            onRename?.let { cb ->
+                                DropdownMenuItem(
+                                    text = { Text("Renombrar") },
+                                    leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
+                                    onClick = { menuOpen = false; cb() }
+                                )
+                            }
+                            onExportZip?.let { cb ->
+                                DropdownMenuItem(
+                                    text = { Text("Exportar .zip") },
+                                    leadingIcon = { Icon(Icons.Default.FolderZip, contentDescription = null) },
+                                    onClick = { menuOpen = false; cb() }
+                                )
+                            }
+                            onDelete?.let { cb ->
+                                DropdownMenuItem(
+                                    text = { Text("Eliminar", color = StatusError) },
+                                    leadingIcon = { Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = StatusError) },
+                                    onClick = { menuOpen = false; cb() }
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    Icon(Icons.Default.ChevronRight, contentDescription = null, tint = TextMuted)
+                }
             }
 
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 ProjectMetaBadge("${project.fileCount} arch.", palette.secondaryAccent)
+                ProjectMetaBadge(WorkspaceProjectManager.formatBytes(project.sizeBytes), TextSecondary)
                 ProjectMetaBadge("${project.sessionCount} ses.", palette.primaryAccent)
                 if (project.hasGit) ProjectMetaBadge("Git", StatusSuccess)
                 if (project.hasMemory) ProjectMetaBadge("Memoria", palette.secondaryAccent)
-                Spacer(Modifier.weight(1f))
                 Text(
                     text = dateText,
                     style = MaterialTheme.typography.labelSmall,

@@ -93,6 +93,7 @@ fun DiffAndFilesPane(
     onSaveFile: (debianPath: String, content: String) -> Unit = { _, _ -> },
     onRefreshGitDiff: () -> Unit = {},
     onClearGitDiff: () -> Unit = {},
+    activeProjectLabel: String? = null,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalOpenCodePalette.current
@@ -210,13 +211,24 @@ fun DiffAndFilesPane(
             border = BorderStroke(1.dp, palette.border),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
+            Column {
+                if (!activeProjectLabel.isNullOrBlank()) {
+                    Text(
+                        text = "Proyecto: $activeProjectLabel",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                        color = palette.secondaryAccent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 6.dp)
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                 Surface(
                     color = if (!showFilesTree) palette.surfaceElevated else Color.Transparent,
                     border = BorderStroke(1.dp, if (!showFilesTree) palette.primaryAccent else palette.border),
@@ -290,6 +302,7 @@ fun DiffAndFilesPane(
                         modifier = Modifier.size(20.dp)
                     )
                 }
+            }
             }
         }
 

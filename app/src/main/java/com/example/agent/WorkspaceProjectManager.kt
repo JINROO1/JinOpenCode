@@ -4,6 +4,9 @@ import com.example.data.SessionEntity
 import com.example.proot.DebianRootfsInstaller
 import java.io.File
 import java.text.Normalizer
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 
 enum class ProjectTemplate(
     val id: String,
@@ -13,7 +16,10 @@ enum class ProjectTemplate(
     EMPTY("empty", "Vacío", "Estructura limpia con README.md y .gitignore"),
     WEB("web", "Web (HTML/JS)", "index.html, styles.css y app.js listos para vista previa"),
     NODE("node", "Node.js", "package.json e index.js con script de inicio"),
-    PYTHON("python", "Python", "main.py, requirements.txt y estructura básica")
+    EXPRESS("express", "Express API", "Servidor REST minimalista con Express y healthcheck"),
+    REACT_VITE("vite", "React / Vite", "Base moderna con index.html, package.json y src/App.jsx"),
+    PYTHON("python", "Python", "main.py, requirements.txt y estructura básica"),
+    FASTAPI("fastapi", "FastAPI", "API REST en Python con endpoint /health")
 }
 
 data class WorkspaceProjectInfo(
@@ -25,7 +31,9 @@ data class WorkspaceProjectInfo(
     val hasGit: Boolean,
     val hasMemory: Boolean,
     val isRootWorkspace: Boolean,
-    val lastModifiedMillis: Long
+    val lastModifiedMillis: Long,
+    val sizeBytes: Long = 0L,
+    val isPinned: Boolean = false
 )
 
 object WorkspaceProjectManager {
@@ -35,20 +43,38 @@ object WorkspaceProjectManager {
         "__pycache__", ".venv", "venv", "dist", "out", "target"
     )
     private val VALID_SLUG_REGEX = Regex("^[a-z0-9][a-z0-9_-]{0,47}$")
+    private val SAFE_GIT_URL_REGEX = Regex("^(https?://|git@[A-Za-z0-9.-]+:)[^\\s;&|`$()<>\"'\\\\]+$")
 
     fun sanitizeSlug(rawName: String): String {
-        val normalized = Normalizer.normalize(rawName.trim(), Normalizer.Form.NFD)
+        return Normalizer.normalize(rawName.trim(), Normalizer.Form.NFD)
             .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
             .lowercase()
             .replace(Regex("[^a-z0-9_-]+"), "-")
             .replace(Regex("-+"), "-")
             .trim('-', '_')
             .take(48)
-        return normalized
     }
 
     fun isValidSlug(slug: String): Boolean =
         slug.isNotBlank() && VALID_SLUG_REGEX.matches(slug) && !slug.contains("..")
+
+    fun validateGitCloneUrl(url: String): Boolean {
+        val clean = url.trim()
+        if (clean.isEmpty() || clean.startsWith("-") || clean.length > 300) return false
+        return SAFE_GIT_URL_REGEX.matches(clean)
+    }
+
+    fun deriveNameFromGitUrl(url: String): String {
+        val clean = url.trim().trimEnd('/').removeSuffix(".git")
+        val tail = clean.substringAfterLast('/').substringAfterLast(':')
+        return sanitizeSlug(tail).ifBlank { "repo" }
+    }
+
+    fun formatBytes(bytes: Long): String = when {
+        bytes >= 1024L * 1024L -> String.format(java.util.Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+        bytes >= 1024L -> "${bytes / 1024L} KB"
+        else -> "$bytes B"
+    }
 
     fun projectDebianPath(slug: String): String {
         require(isValidSlug(slug)) { "Nombre de proyecto inválido: $slug" }
@@ -58,8 +84,7 @@ object WorkspaceProjectManager {
     fun displayNameForPath(projectPathDebian: String): String {
         val clean = projectPathDebian.trim().trimEnd('/')
         if (clean.isBlank() || clean == ROOT_WORKSPACE_DEBIAN) return "Workspace raíz"
-        return clean.substringAfterLast('/')
-            .ifBlank { "Workspace raíz" }
+        return clean.substringAfterLast('/').ifBlank { "Workspace raíz" }
     }
 
     fun resolveHostProjectDir(installer: DebianRootfsInstaller, projectPathDebian: String): File {
@@ -80,9 +105,11 @@ object WorkspaceProjectManager {
 
     fun listProjects(
         installer: DebianRootfsInstaller,
-        sessions: List<SessionEntity>
+        sessions: List<SessionEntity>,
+        pinnedPaths: Set<String> = emptySet()
     ): List<WorkspaceProjectInfo> {
         val rootDir = installer.workspaceDir.apply { mkdirs() }
+        val normalizedPins = pinnedPaths.map { normalizeProjectPath(it) }.toSet()
         val sessionsByPath = sessions.groupBy { normalizeProjectPath(it.projectPath) }
         val results = mutableListOf<WorkspaceProjectInfo>()
 
@@ -92,14 +119,11 @@ object WorkspaceProjectManager {
 
         for (dir in subDirs) {
             val debianPath = "$ROOT_WORKSPACE_DEBIAN/${dir.name}"
-            val fileCount = countProjectFiles(dir)
+            val (fileCount, sizeBytes) = countFilesAndSize(dir)
             val hasGit = File(dir, ".git").exists()
             val hasMemory = File(dir, ".opencode/memory.md").exists()
             val matchedSessions = sessionsByPath[debianPath].orEmpty()
-            val lastMod = maxOf(
-                dir.lastModified(),
-                matchedSessions.maxOfOrNull { it.updatedAt } ?: 0L
-            )
+            val lastMod = maxOf(dir.lastModified(), matchedSessions.maxOfOrNull { it.updatedAt } ?: 0L)
             results.add(
                 WorkspaceProjectInfo(
                     name = dir.name,
@@ -110,12 +134,13 @@ object WorkspaceProjectManager {
                     hasGit = hasGit,
                     hasMemory = hasMemory,
                     isRootWorkspace = false,
-                    lastModifiedMillis = lastMod
+                    lastModifiedMillis = lastMod,
+                    sizeBytes = sizeBytes,
+                    isPinned = debianPath in normalizedPins
                 )
             )
         }
 
-        // Also surface any custom project path referenced by existing sessions inside /root/workspace
         val discoveredPaths = results.map { it.debianPath }.toSet()
         for ((path, list) in sessionsByPath) {
             if (path == ROOT_WORKSPACE_DEBIAN || path in discoveredPaths) continue
@@ -123,28 +148,32 @@ object WorkspaceProjectManager {
             val slug = path.removePrefix("$ROOT_WORKSPACE_DEBIAN/").substringBefore('/')
             if (!isValidSlug(slug)) continue
             val hostDir = resolveHostProjectDir(installer, path)
+            val (fc, sz) = if (hostDir.exists()) countFilesAndSize(hostDir) else (0 to 0L)
             results.add(
                 WorkspaceProjectInfo(
                     name = slug,
                     slug = slug,
                     debianPath = path,
-                    fileCount = if (hostDir.exists()) countProjectFiles(hostDir) else 0,
+                    fileCount = fc,
                     sessionCount = list.size,
                     hasGit = File(hostDir, ".git").exists(),
                     hasMemory = File(hostDir, ".opencode/memory.md").exists(),
                     isRootWorkspace = false,
-                    lastModifiedMillis = list.maxOfOrNull { it.updatedAt } ?: 0L
+                    lastModifiedMillis = list.maxOfOrNull { it.updatedAt } ?: 0L,
+                    sizeBytes = sz,
+                    isPinned = path in normalizedPins
                 )
             )
         }
 
-        val sortedSubs = results.sortedByDescending { it.lastModifiedMillis }
+        val sortedSubs = results.sortedWith(
+            compareByDescending<WorkspaceProjectInfo> { it.isPinned }
+                .thenByDescending { it.lastModifiedMillis }
+        )
 
-        // Surface root /root/workspace if it contains loose files, .git, or sessions
         val rootSessions = sessionsByPath[ROOT_WORKSPACE_DEBIAN].orEmpty()
-        val rootLooseFiles = rootDir.listFiles()
-            ?.count { it.isFile && !it.name.startsWith(".") } ?: 0
-        val includeRoot = rootLooseFiles > 0 || rootSessions.isNotEmpty() || File(rootDir, ".git").exists()
+        val rootLoose = rootDir.listFiles()?.filter { it.isFile && !it.name.startsWith(".") }.orEmpty()
+        val includeRoot = rootLoose.isNotEmpty() || rootSessions.isNotEmpty() || File(rootDir, ".git").exists()
         val all = mutableListOf<WorkspaceProjectInfo>()
         all.addAll(sortedSubs)
         if (includeRoot) {
@@ -153,15 +182,14 @@ object WorkspaceProjectManager {
                     name = "Workspace raíz",
                     slug = "workspace",
                     debianPath = ROOT_WORKSPACE_DEBIAN,
-                    fileCount = rootLooseFiles,
+                    fileCount = rootLoose.size,
                     sessionCount = rootSessions.size,
                     hasGit = File(rootDir, ".git").exists(),
                     hasMemory = File(rootDir, ".opencode/memory.md").exists(),
                     isRootWorkspace = true,
-                    lastModifiedMillis = maxOf(
-                        rootDir.lastModified(),
-                        rootSessions.maxOfOrNull { it.updatedAt } ?: 0L
-                    )
+                    lastModifiedMillis = maxOf(rootDir.lastModified(), rootSessions.maxOfOrNull { it.updatedAt } ?: 0L),
+                    sizeBytes = rootLoose.sumOf { it.length() },
+                    isPinned = ROOT_WORKSPACE_DEBIAN in normalizedPins
                 )
             )
         }
@@ -175,13 +203,9 @@ object WorkspaceProjectManager {
         initMemoryFile: Boolean = true
     ): Result<WorkspaceProjectInfo> = runCatching {
         val displayName = rawName.trim()
-        if (displayName.isEmpty()) {
-            throw IllegalArgumentException("Escribe un nombre para el proyecto.")
-        }
+        if (displayName.isEmpty()) throw IllegalArgumentException("Escribe un nombre para el proyecto.")
         val slug = sanitizeSlug(displayName)
-        if (!isValidSlug(slug)) {
-            throw IllegalArgumentException("Usa letras, números, guiones o guiones bajos para el nombre.")
-        }
+        if (!isValidSlug(slug)) throw IllegalArgumentException("Usa letras, números, guiones o guiones bajos para el nombre.")
         val rootCanonical = installer.workspaceDir.apply { mkdirs() }.canonicalFile
         val projectDir = File(rootCanonical, slug).canonicalFile
         if (!projectDir.path.startsWith(rootCanonical.path + File.separator)) {
@@ -190,9 +214,7 @@ object WorkspaceProjectManager {
         if (projectDir.exists()) {
             throw IllegalStateException("Ya existe una carpeta '$slug' en /root/workspace. Selecciónala o usa otro nombre.")
         }
-        if (!projectDir.mkdirs()) {
-            throw IllegalStateException("No se pudo crear el directorio '$slug'.")
-        }
+        if (!projectDir.mkdirs()) throw IllegalStateException("No se pudo crear el directorio '$slug'.")
 
         writeTemplateFiles(projectDir, displayName, template)
         if (initMemoryFile) {
@@ -210,17 +232,163 @@ object WorkspaceProjectManager {
             )
         }
 
-        val debianPath = "$ROOT_WORKSPACE_DEBIAN/$slug"
+        val (fc, sz) = countFilesAndSize(projectDir)
         WorkspaceProjectInfo(
             name = displayName,
             slug = slug,
-            debianPath = debianPath,
-            fileCount = countProjectFiles(projectDir),
+            debianPath = "$ROOT_WORKSPACE_DEBIAN/$slug",
+            fileCount = fc,
             sessionCount = 0,
             hasGit = false,
             hasMemory = initMemoryFile,
             isRootWorkspace = false,
-            lastModifiedMillis = System.currentTimeMillis()
+            lastModifiedMillis = System.currentTimeMillis(),
+            sizeBytes = sz
+        )
+    }
+
+    fun renameProject(
+        installer: DebianRootfsInstaller,
+        oldDebianPath: String,
+        rawNewName: String
+    ): Result<WorkspaceProjectInfo> = runCatching {
+        val cleanOld = normalizeProjectPath(oldDebianPath)
+        if (cleanOld == ROOT_WORKSPACE_DEBIAN) {
+            throw IllegalArgumentException("No se puede renombrar el workspace raíz.")
+        }
+        val newSlug = sanitizeSlug(rawNewName)
+        if (!isValidSlug(newSlug)) {
+            throw IllegalArgumentException("Nombre de proyecto inválido.")
+        }
+        val rootCanonical = installer.workspaceDir.canonicalFile
+        val oldDir = resolveHostProjectDir(installer, cleanOld).canonicalFile
+        if (!oldDir.path.startsWith(rootCanonical.path + File.separator) || !oldDir.exists()) {
+            throw IllegalStateException("Proyecto origen no encontrado.")
+        }
+        val newDir = File(rootCanonical, newSlug).canonicalFile
+        if (!newDir.path.startsWith(rootCanonical.path + File.separator)) {
+            throw SecurityException("Ruta destino inválida.")
+        }
+        if (newDir.exists() && newDir != oldDir) {
+            throw IllegalStateException("Ya existe un proyecto llamado '$newSlug'.")
+        }
+        if (oldDir != newDir && !oldDir.renameTo(newDir)) {
+            oldDir.copyRecursively(newDir, overwrite = true)
+            oldDir.deleteRecursively()
+        }
+        val (fc, sz) = countFilesAndSize(newDir)
+        WorkspaceProjectInfo(
+            name = newSlug,
+            slug = newSlug,
+            debianPath = "$ROOT_WORKSPACE_DEBIAN/$newSlug",
+            fileCount = fc,
+            sessionCount = 0,
+            hasGit = File(newDir, ".git").exists(),
+            hasMemory = File(newDir, ".opencode/memory.md").exists(),
+            isRootWorkspace = false,
+            lastModifiedMillis = System.currentTimeMillis(),
+            sizeBytes = sz
+        )
+    }
+
+    fun deleteProject(installer: DebianRootfsInstaller, debianPath: String): Result<Unit> = runCatching {
+        val clean = normalizeProjectPath(debianPath)
+        if (clean == ROOT_WORKSPACE_DEBIAN) {
+            throw IllegalArgumentException("No se puede eliminar el workspace raíz.")
+        }
+        val rootCanonical = installer.workspaceDir.canonicalFile
+        val dir = resolveHostProjectDir(installer, clean).canonicalFile
+        if (!dir.path.startsWith(rootCanonical.path + File.separator)) {
+            throw SecurityException("Ruta de proyecto fuera del workspace.")
+        }
+        if (dir.exists() && !dir.deleteRecursively()) {
+            throw IllegalStateException("No se pudo eliminar la carpeta '${dir.name}'.")
+        }
+    }
+
+    fun exportProjectToZip(
+        installer: DebianRootfsInstaller,
+        debianPath: String,
+        targetZipFile: File
+    ): Result<Int> = runCatching {
+        val dir = resolveHostProjectDir(installer, debianPath).canonicalFile
+        if (!dir.exists() || !dir.isDirectory) {
+            throw IllegalStateException("Carpeta de proyecto no encontrada.")
+        }
+        targetZipFile.parentFile?.mkdirs()
+        var count = 0
+        ZipOutputStream(targetZipFile.outputStream()).use { zos ->
+            dir.walkTopDown()
+                .onEnter { sub -> sub == dir || sub.name !in SKIP_DIR_NAMES }
+                .filter { it.isFile && it.canonicalFile != targetZipFile.canonicalFile }
+                .forEach { file ->
+                    val entryName = file.relativeTo(dir).path.replace("\\", "/")
+                    zos.putNextEntry(ZipEntry(entryName))
+                    file.inputStream().use { it.copyTo(zos) }
+                    zos.closeEntry()
+                    count++
+                }
+        }
+        count
+    }
+
+    fun importProjectFromZip(
+        installer: DebianRootfsInstaller,
+        zipFile: File,
+        rawName: String
+    ): Result<WorkspaceProjectInfo> = runCatching {
+        if (!zipFile.exists() || !zipFile.isFile) {
+            throw IllegalStateException("Archivo ZIP no encontrado.")
+        }
+        val slug = sanitizeSlug(rawName)
+        if (!isValidSlug(slug)) {
+            throw IllegalArgumentException("Nombre de proyecto inválido.")
+        }
+        val rootCanonical = installer.workspaceDir.apply { mkdirs() }.canonicalFile
+        val projectDir = File(rootCanonical, slug).canonicalFile
+        if (!projectDir.path.startsWith(rootCanonical.path + File.separator)) {
+            throw SecurityException("Ruta destino inválida.")
+        }
+        if (projectDir.exists()) {
+            throw IllegalStateException("Ya existe un proyecto '$slug'.")
+        }
+        projectDir.mkdirs()
+
+        val canonicalBase = projectDir.canonicalPath + File.separator
+        ZipInputStream(zipFile.inputStream()).use { zis ->
+            var entry: ZipEntry? = zis.nextEntry
+            var filesExtracted = 0
+            while (entry != null) {
+                val outFile = File(projectDir, entry.name).canonicalFile
+                if (!outFile.path.startsWith(canonicalBase)) {
+                    projectDir.deleteRecursively()
+                    throw SecurityException("Entrada ZIP insegura (Zip-Slip detectado): ${entry.name}")
+                }
+                if (entry.isDirectory) {
+                    outFile.mkdirs()
+                } else {
+                    outFile.parentFile?.mkdirs()
+                    outFile.outputStream().use { zis.copyTo(it) }
+                    filesExtracted++
+                }
+                if (filesExtracted > 2_000) break
+                zis.closeEntry()
+                entry = zis.nextEntry
+            }
+        }
+
+        val (fc, sz) = countFilesAndSize(projectDir)
+        WorkspaceProjectInfo(
+            name = slug,
+            slug = slug,
+            debianPath = "$ROOT_WORKSPACE_DEBIAN/$slug",
+            fileCount = fc,
+            sessionCount = 0,
+            hasGit = File(projectDir, ".git").exists(),
+            hasMemory = File(projectDir, ".opencode/memory.md").exists(),
+            isRootWorkspace = false,
+            lastModifiedMillis = System.currentTimeMillis(),
+            sizeBytes = sz
         )
     }
 
@@ -229,23 +397,28 @@ object WorkspaceProjectManager {
         return if (clean.isBlank()) ROOT_WORKSPACE_DEBIAN else clean
     }
 
-    private fun countProjectFiles(dir: File): Int {
-        if (!dir.exists() || !dir.isDirectory) return 0
+    private fun countFilesAndSize(dir: File): Pair<Int, Long> {
+        if (!dir.exists() || !dir.isDirectory) return 0 to 0L
         var count = 0
+        var totalSize = 0L
         dir.walkTopDown()
             .onEnter { sub ->
                 sub == dir || (sub.name !in SKIP_DIR_NAMES && !sub.name.startsWith("."))
             }
             .maxDepth(4)
             .forEach { f ->
-                if (f.isFile && count < 5000) count++
+                if (f.isFile && count < 5000) {
+                    count++
+                    totalSize += f.length()
+                }
             }
-        return count
+        return count to totalSize
     }
 
     private fun writeTemplateFiles(dir: File, displayName: String, template: ProjectTemplate) {
         val gitignore = "node_modules/\nbuild/\ndist/\n.venv/\n__pycache__/\n.env\n*.log\n"
         File(dir, ".gitignore").writeText(gitignore)
+        val pkgName = sanitizeSlug(displayName).ifBlank { "app" }
         when (template) {
             ProjectTemplate.EMPTY -> {
                 File(dir, "README.md").writeText("# $displayName\n\nProyecto creado en JinOpenCode.\n")
@@ -297,7 +470,6 @@ object WorkspaceProjectManager {
                 )
             }
             ProjectTemplate.NODE -> {
-                val pkgName = sanitizeSlug(displayName).ifBlank { "app" }
                 File(dir, "README.md").writeText("# $displayName\n\nEjecuta `npm start` o `npm test`.\n")
                 File(dir, "package.json").writeText(
                     """
@@ -314,6 +486,50 @@ object WorkspaceProjectManager {
                 )
                 File(dir, "index.js").writeText("console.log('Hola desde $displayName');\n")
             }
+            ProjectTemplate.EXPRESS -> {
+                File(dir, "README.md").writeText("# $displayName\n\nEjecuta `npm install && npm start`.\n")
+                File(dir, "package.json").writeText(
+                    """
+                    {
+                      "name": "$pkgName",
+                      "version": "1.0.0",
+                      "type": "module",
+                      "scripts": { "start": "node server.js" },
+                      "dependencies": { "express": "^4.21.0" }
+                    }
+                    """.trimIndent() + "\n"
+                )
+                File(dir, "server.js").writeText(
+                    """
+                    import express from 'express';
+                    const app = express();
+                    const port = process.env.PORT || 3000;
+                    app.use(express.json());
+                    app.get('/health', (_req, res) => res.json({ status: 'ok', app: '$pkgName' }));
+                    app.listen(port, '0.0.0.0', () => console.log(`Servidor en http://localhost:${'$'}{port}`));
+                    """.trimIndent() + "\n"
+                )
+            }
+            ProjectTemplate.REACT_VITE -> {
+                File(dir, "README.md").writeText("# $displayName\n\nEjecuta `npm install && npm run dev`.\n")
+                File(dir, "package.json").writeText(
+                    """
+                    {
+                      "name": "$pkgName",
+                      "private": true,
+                      "version": "0.1.0",
+                      "type": "module",
+                      "scripts": { "dev": "vite --host 0.0.0.0", "build": "vite build" },
+                      "dependencies": { "react": "^18.3.1", "react-dom": "^18.3.1" },
+                      "devDependencies": { "@vitejs/plugin-react": "^4.3.0", "vite": "^6.0.0" }
+                    }
+                    """.trimIndent() + "\n"
+                )
+                File(dir, "index.html").writeText("<!doctype html><html><body><div id=\"root\"></div><script type=\"module\" src=\"/src/main.jsx\"></script></body></html>\n")
+                File(dir, "src").mkdirs()
+                File(dir, "src/main.jsx").writeText("import React from 'react';\nimport { createRoot } from 'react-dom/client';\nimport App from './App.jsx';\ncreateRoot(document.getElementById('root')).render(<App />);\n")
+                File(dir, "src/App.jsx").writeText("import React from 'react';\nexport default function App() {\n  return <main><h1>$displayName</h1></main>;\n}\n")
+            }
             ProjectTemplate.PYTHON -> {
                 File(dir, "README.md").writeText("# $displayName\n\nEjecuta `python3 main.py`.\n")
                 File(dir, "requirements.txt").writeText("# Añade dependencias aquí\n")
@@ -325,6 +541,22 @@ object WorkspaceProjectManager {
 
                     if __name__ == "__main__":
                         main()
+                    """.trimIndent() + "\n"
+                )
+            }
+            ProjectTemplate.FASTAPI -> {
+                File(dir, "README.md").writeText("# $displayName\n\nEjecuta `pip install -r requirements.txt && uvicorn main:app --reload --host 0.0.0.0`.\n")
+                File(dir, "requirements.txt").writeText("fastapi>=0.115.0\nuvicorn>=0.30.0\n")
+                File(dir, "main.py").writeText(
+                    """
+                    from fastapi import FastAPI
+
+                    app = FastAPI(title="$displayName")
+
+
+                    @app.get("/health")
+                    def health() -> dict[str, str]:
+                        return {"status": "ok", "app": "$pkgName"}
                     """.trimIndent() + "\n"
                 )
             }
