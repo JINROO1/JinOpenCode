@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -38,6 +39,7 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Security
@@ -188,6 +190,14 @@ fun AgentChatPane(
     queuedPrompts: List<String> = emptyList(),
     onEnqueuePrompt: ((String) -> Unit)? = null,
     onRemoveQueuedPrompt: ((Int) -> Unit)? = null,
+    savedPrompts: List<dev.jin.coder.data.SavedPromptTemplate> = emptyList(),
+    customSystemPrompt: String = "",
+    autoCompactEnabled: Boolean = true,
+    autoCompactThresholdPercent: Int = 80,
+    onSavePromptTemplate: ((title: String, prompt: String) -> Unit)? = null,
+    onDeletePromptTemplate: ((id: String) -> Unit)? = null,
+    onSaveCustomSystemPrompt: ((String) -> Unit)? = null,
+    onSaveAutoCompact: ((enabled: Boolean, thresholdPercent: Int) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var inputText by rememberSaveable { mutableStateOf("") }
@@ -195,6 +205,25 @@ fun AgentChatPane(
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var showToolsetsDialog by rememberSaveable { mutableStateOf(false) }
     var showMetricsDialog by rememberSaveable { mutableStateOf(false) }
+    var showPromptsDialog by rememberSaveable { mutableStateOf(false) }
+    var newPromptTitle by rememberSaveable { mutableStateOf("") }
+    var newPromptBody by rememberSaveable { mutableStateOf("") }
+    var sysPromptDraft by rememberSaveable(customSystemPrompt) { mutableStateOf(customSystemPrompt) }
+    var voiceErrorNotice by remember { mutableStateOf<String?>(null) }
+    val speechLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == android.app.Activity.RESULT_OK) {
+            val spoken = result.data
+                ?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull()
+                ?.trim()
+                .orEmpty()
+            if (spoken.isNotEmpty()) {
+                inputText = if (inputText.isBlank()) spoken else "$inputText $spoken"
+            }
+        }
+    }
     var selectedQuickActions by rememberSaveable { mutableStateOf(listOf("/help", "/compact", "/undo", "/fork")) }
     var quickActionsMenuExpanded by rememberSaveable { mutableStateOf(false) }
     val listState = rememberLazyListState()
@@ -482,6 +511,155 @@ fun AgentChatPane(
                 confirmButton = {
                     TextButton(onClick = { showToolsetsDialog = false }) { Text("Cerrar") }
                 }
+            )
+        }
+
+        if (voiceErrorNotice != null) {
+            AlertDialog(
+                onDismissRequest = { voiceErrorNotice = null },
+                containerColor = palette.surface,
+                title = { Text("Dictado por voz", color = TextPrimary) },
+                text = { Text(voiceErrorNotice.orEmpty(), color = TextSecondary, style = MaterialTheme.typography.bodySmall) },
+                confirmButton = { TextButton(onClick = { voiceErrorNotice = null }) { Text("Entendido") } }
+            )
+        }
+
+        if (showPromptsDialog) {
+            val builtInPresets = listOf(
+                "Revisar seguridad" to "Audita el proyecto buscando vulnerabilidades, secretos expuestos o entradas sin validar.",
+                "Generar tests" to "Escribe tests unitarios concisos para las funciones clave modificadas recientemente.",
+                "Optimizar" to "Analiza cuellos de botella de rendimiento y sugiere mejoras seguras sin romper contratos."
+            )
+            AlertDialog(
+                onDismissRequest = { showPromptsDialog = false },
+                containerColor = palette.surface,
+                title = { Text("Prompts, Reglas y Auto-Compact", color = TextPrimary) },
+                text = {
+                    Column(
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        if (onSaveAutoCompact != null) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text("Auto-compactar contexto", color = TextPrimary, style = MaterialTheme.typography.labelMedium)
+                                Switch(
+                                    checked = autoCompactEnabled,
+                                    onCheckedChange = { onSaveAutoCompact(it, autoCompactThresholdPercent) }
+                                )
+                            }
+                            if (autoCompactEnabled) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    listOf(70, 80, 90).forEach { pct ->
+                                        val active = autoCompactThresholdPercent == pct
+                                        Surface(
+                                            color = if (active) palette.primaryContainer else palette.bg,
+                                            border = BorderStroke(1.dp, if (active) palette.primaryAccent else palette.border),
+                                            shape = RoundedCornerShape(999.dp),
+                                            modifier = Modifier.clickable { onSaveAutoCompact(true, pct) }
+                                        ) {
+                                            Text("$pct%", style = MaterialTheme.typography.labelSmall, color = if (active) palette.primaryAccent else TextSecondary, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (onSaveCustomSystemPrompt != null) {
+                            OutlinedTextField(
+                                value = sysPromptDraft,
+                                onValueChange = { sysPromptDraft = it },
+                                label = { Text("System prompt global") },
+                                minLines = 2,
+                                maxLines = 4,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            TextButton(onClick = { onSaveCustomSystemPrompt(sysPromptDraft) }) {
+                                Text("Guardar system prompt", style = MaterialTheme.typography.labelSmall, color = palette.secondaryAccent)
+                            }
+                        }
+
+                        Text("Plantillas rápidas", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+                        builtInPresets.forEach { (title, body) ->
+                            Surface(
+                                color = palette.bg,
+                                border = BorderStroke(1.dp, palette.border),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.fillMaxWidth().clickable {
+                                    inputText = body
+                                    showPromptsDialog = false
+                                }
+                            ) {
+                                Column(Modifier.padding(8.dp)) {
+                                    Text(title, style = MaterialTheme.typography.labelSmall, color = palette.primaryAccent, fontWeight = FontWeight.Bold)
+                                    Text(body, style = MaterialTheme.typography.bodySmall, color = TextSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+
+                        if (savedPrompts.isNotEmpty()) {
+                            Text("Mis prompts (${savedPrompts.size})", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+                            savedPrompts.forEach { item ->
+                                Surface(
+                                    color = palette.surfaceElevated,
+                                    border = BorderStroke(1.dp, palette.border),
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier.fillMaxWidth().clickable {
+                                        inputText = item.prompt
+                                        showPromptsDialog = false
+                                    }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(item.title, style = MaterialTheme.typography.labelSmall, color = palette.primaryAccent, fontWeight = FontWeight.Bold)
+                                            Text(item.prompt, style = MaterialTheme.typography.bodySmall, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                        if (onDeletePromptTemplate != null) {
+                                            IconButton(onClick = { onDeletePromptTemplate(item.id) }, modifier = Modifier.size(26.dp)) {
+                                                Icon(Icons.Default.Close, contentDescription = "Eliminar prompt", tint = TextMuted, modifier = Modifier.size(14.dp))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (onSavePromptTemplate != null) {
+                            OutlinedTextField(
+                                value = newPromptTitle,
+                                onValueChange = { newPromptTitle = it },
+                                singleLine = true,
+                                label = { Text("Título del nuevo prompt") },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = newPromptBody,
+                                onValueChange = { newPromptBody = it },
+                                minLines = 2,
+                                maxLines = 3,
+                                label = { Text("Contenido") },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Button(
+                                onClick = {
+                                    onSavePromptTemplate(newPromptTitle, newPromptBody)
+                                    newPromptTitle = ""
+                                    newPromptBody = ""
+                                },
+                                enabled = newPromptTitle.isNotBlank() && newPromptBody.isNotBlank(),
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = ButtonDefaults.buttonColors(containerColor = palette.primaryAccent, contentColor = palette.bg)
+                            ) { Text("Añadir prompt") }
+                        }
+                    }
+                },
+                confirmButton = { TextButton(onClick = { showPromptsDialog = false }) { Text("Cerrar") } }
             )
         }
 
@@ -1021,6 +1199,41 @@ fun AgentChatPane(
                     .padding(horizontal = 6.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.Bottom
             ) {
+                IconButton(
+                    onClick = { showPromptsDialog = true },
+                    modifier = Modifier.testTag("prompt_library_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.BookmarkBorder,
+                        contentDescription = "Prompts guardados y reglas",
+                        tint = TextSecondary,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+
+                IconButton(
+                    onClick = {
+                        runCatching {
+                            val intent = android.content.Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                                putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, "Dicta tu instrucción para JinCoder…")
+                            }
+                            speechLauncher.launch(intent)
+                        }.onFailure {
+                            voiceErrorNotice = "No hay motor de voz disponible en este dispositivo."
+                        }
+                    },
+                    enabled = !isGenerating,
+                    modifier = Modifier.testTag("voice_input_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Mic,
+                        contentDescription = "Dictar por voz",
+                        tint = TextSecondary,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+
                 IconButton(
                     onClick = {
                         photoPickerLauncher.launch(

@@ -1990,4 +1990,29 @@ class OpenCodeCoreUnitTest {
         assertTrue(entries[2].statusCode == "??" && !entries[2].isStaged)
         assertEquals("new.kt", entries[3].path)
     }
+
+    @Test
+    fun testSavedPromptTemplateAndCustomThemeSpecJsonRoundTrip() {
+        val prompts = listOf(
+            dev.jin.coder.data.SavedPromptTemplate("p1", "Tests", "Genera tests unitarios"),
+            dev.jin.coder.data.SavedPromptTemplate("p2", "Seguridad", "Revisa secretos")
+        )
+        val encoded = dev.jin.coder.data.SavedPromptTemplate.encodeList(prompts)
+        val decoded = dev.jin.coder.data.SavedPromptTemplate.decodeList(encoded)
+        assertEquals(2, decoded.size)
+        assertEquals("Tests", decoded[0].title)
+        assertEquals("Revisa secretos", decoded[1].prompt)
+
+        val spec = dev.jin.coder.data.CustomThemeSpec(
+            name = "Neon Jin",
+            bgHex = "#05070A",
+            primaryAccentHex = "#00E5FF",
+            secondaryAccentHex = "#FF4081"
+        )
+        val parsed = dev.jin.coder.data.CustomThemeSpec.fromJson(spec.toJson())!!
+        assertEquals("Neon Jin", parsed.name)
+        assertEquals("#00E5FF", parsed.primaryAccentHex)
+        assertFalse(dev.jin.coder.data.CustomThemeSpec.isValidHex("not-a-hex"))
+        assertTrue(dev.jin.coder.data.CustomThemeSpec.isValidHex("#AABBCC"))
+    }
 }

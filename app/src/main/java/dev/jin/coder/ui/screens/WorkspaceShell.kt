@@ -712,7 +712,15 @@ fun OpenCodeWorkspaceShell(
                             onClearToolMetrics = { viewModel.clearToolMetrics() },
                             queuedPrompts = queuedPrompts,
                             onEnqueuePrompt = { text -> viewModel.enqueuePrompt(text) },
-                            onRemoveQueuedPrompt = { idx -> viewModel.removeQueuedPrompt(idx) }
+                            onRemoveQueuedPrompt = { idx -> viewModel.removeQueuedPrompt(idx) },
+                            savedPrompts = providerSettings.savedPrompts,
+                            customSystemPrompt = providerSettings.customSystemPrompt,
+                            autoCompactEnabled = providerSettings.autoCompactEnabled,
+                            autoCompactThresholdPercent = providerSettings.autoCompactThresholdPercent,
+                            onSavePromptTemplate = { t, p -> viewModel.savePromptTemplate(t, p) },
+                            onDeletePromptTemplate = { id -> viewModel.deletePromptTemplate(id) },
+                            onSaveCustomSystemPrompt = { p -> viewModel.setCustomSystemPrompt(p) },
+                            onSaveAutoCompact = { on, pct -> viewModel.setAutoCompactPreferences(on, pct) }
                         )
                         WorkspaceTab.DIFFS -> DiffAndFilesPane(
                             diffs = diffs,

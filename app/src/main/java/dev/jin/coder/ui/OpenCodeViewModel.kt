@@ -486,6 +486,58 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun setAutoCompactPreferences(enabled: Boolean, thresholdPercent: Int) {
+        viewModelScope.launch {
+            preferences.setAutoCompact(enabled, thresholdPercent)
+            _statusToast.value = if (enabled) "Auto-compactación al ${thresholdPercent.coerceIn(50, 95)}%" else "Auto-compactación desactivada"
+        }
+    }
+
+    fun setCustomSystemPrompt(prompt: String) {
+        viewModelScope.launch {
+            preferences.setCustomSystemPrompt(prompt)
+            _statusToast.value = "System prompt global guardado"
+        }
+    }
+
+    fun savePromptTemplate(title: String, prompt: String) {
+        val cleanTitle = title.trim()
+        val cleanPrompt = prompt.trim()
+        if (cleanTitle.isEmpty() || cleanPrompt.isEmpty()) return
+        viewModelScope.launch {
+            val updated = providerSettings.value.savedPrompts + dev.jin.coder.data.SavedPromptTemplate(
+                id = UUID.randomUUID().toString(),
+                title = cleanTitle.take(40),
+                prompt = cleanPrompt.take(3_000)
+            )
+            preferences.setSavedPrompts(updated)
+            _statusToast.value = "Prompt guardado: $cleanTitle"
+        }
+    }
+
+    fun deletePromptTemplate(id: String) {
+        viewModelScope.launch {
+            preferences.setSavedPrompts(providerSettings.value.savedPrompts.filterNot { it.id == id })
+        }
+    }
+
+    fun saveCustomThemeSpec(spec: dev.jin.coder.data.CustomThemeSpec, activate: Boolean = true) {
+        viewModelScope.launch {
+            preferences.setCustomThemeSpec(spec)
+            if (activate) {
+                preferences.setThemePreset("CUSTOM")
+            }
+            _statusToast.value = "Tema personalizado '${spec.name}' guardado"
+        }
+    }
+
+    fun setBiometricLockEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferences.setBiometricLockEnabled(enabled)
+            _statusToast.value = if (enabled) "Bloqueo por biometría/PIN activado" else "Bloqueo por biometría/PIN desactivado"
+        }
+    }
+
     fun clearToolMetrics() {
         _toolMetrics.value = emptyMap()
     }
@@ -2602,8 +2654,10 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
             return contentTokens + toolOutputTokens
         }
 
+        if (!force && !providerSettings.value.autoCompactEnabled) return
         val usableContextTokens = (resolvedModel.contextTokens - resolvedModel.maxOutputTokens).coerceAtLeast(16_000)
-        val compactionTriggerTokens = (usableContextTokens * 0.85).toInt()
+        val thresholdRatio = providerSettings.value.autoCompactThresholdPercent.coerceIn(50, 95) / 100.0
+        val compactionTriggerTokens = (usableContextTokens * thresholdRatio).toInt()
         val totalEstimatedTokens = allMsgs.sumOf(::estimateStoredMessageTokens)
         if (!force && totalEstimatedTokens < compactionTriggerTokens) return
 
@@ -2828,6 +2882,10 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
             appendLine("Entorno: $debianStatus | Modo ejecución: ${compat.executionModeLabel} | Página kernel: ${compat.pageSizeBytes}B.")
             appendLine("Directorio de trabajo: $projectPathDebian. Usa todowrite para planificar tareas de varios pasos y responde de forma concisa y precisa en el idioma del usuario.")
             append(dev.jin.coder.agent.AgentToolsets.promptHint())
+            if (providerSettings.value.customSystemPrompt.isNotBlank()) {
+                appendLine("\n--- Instrucciones globales del usuario ---")
+                appendLine(providerSettings.value.customSystemPrompt.trim().take(2_500))
+            }
             if (providerSettings.value.autoInjectMemory) {
                 val memFile = java.io.File(toolExecutor.resolveWorkspaceDirHost(projectPathDebian), ".opencode/memory.md")
                 if (memFile.exists() && memFile.isFile) {
