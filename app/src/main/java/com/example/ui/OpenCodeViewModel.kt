@@ -238,6 +238,11 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
         .flatMapLatest { id -> if (id == null) flowOf(emptyList()) else dao.observeDiffs(id) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    @Suppress("OPT_IN_USAGE")
+    val activeSnapshots: StateFlow<List<com.example.data.SnapshotEntity>> = _activeSessionId
+        .flatMapLatest { id -> if (id == null) flowOf(emptyList()) else dao.observeSnapshots(id) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val providerSettings: StateFlow<ProviderSettingsState> = preferences.settingsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ProviderSettingsState())
 
@@ -2953,6 +2958,125 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
             }.onFailure { err ->
                 _statusToast.value = "Error creando archivo: ${err.localizedMessage}"
             }
+        }
+    }
+
+    fun renameWorkspaceFile(debianPath: String, newRelativePath: String) {
+        val cleanNew = newRelativePath.trim().trimStart('/')
+        if (cleanNew.isBlank()) return
+        viewModelScope.launch {
+            val projectPath = activeProjectPathDebian()
+            val sessionId = _activeSessionId.value ?: return@launch
+            val oldRel = debianPath.removePrefix("$projectPath/").trimStart('/')
+            val out = toolExecutor.extendedTools.executeMoveOrCopyFile(
+                sessionId = sessionId,
+                args = JSONObject()
+                    .put("source", oldRel)
+                    .put("destination", cleanNew)
+                    .put("action", "move")
+                    .put("overwrite", false),
+                projectPathDebian = projectPath
+            )
+            refreshWorkspaceFiles()
+            _statusToast.value = out.output
+        }
+    }
+
+    fun deleteWorkspaceFile(debianPath: String) {
+        viewModelScope.launch {
+            val projectPath = activeProjectPathDebian()
+            val workspaceHost = toolExecutor.resolveWorkspaceDirHost(projectPath).canonicalFile
+            val target = toolExecutor.resolveWorkspaceOrDebianFile(debianPath, projectPath).canonicalFile
+            if (!target.path.startsWith(workspaceHost.path + java.io.File.separator) || !target.exists()) {
+                _statusToast.value = "No se pudo eliminar: ruta inválida."
+                return@launch
+            }
+            val sessionId = _activeSessionId.value
+            runCatching {
+                if (target.isFile && target.length() <= 256_000L && !sessionId.isNullOrBlank()) {
+                    val before = target.readText()
+                    val comp = com.example.agent.UnifiedDiffGenerator.compute(debianPath, before, "")
+                    dao.insertDiff(
+                        DiffRecordEntity(
+                            id = UUID.randomUUID().toString(),
+                            sessionId = sessionId,
+                            filePath = debianPath,
+                            beforeContent = before,
+                            afterContent = "",
+                            unifiedDiff = comp.unifiedDiff,
+                            additions = comp.additions,
+                            deletions = comp.deletions
+                        )
+                    )
+                }
+                if (target.isDirectory) target.deleteRecursively() else target.delete()
+            }.onSuccess {
+                if (_previewFileContent.value?.first == debianPath) _previewFileContent.value = null
+                refreshWorkspaceFiles()
+                _statusToast.value = "Eliminado: ${target.name}"
+            }.onFailure { err ->
+                _statusToast.value = "Error eliminando: ${err.localizedMessage}"
+            }
+        }
+    }
+
+    fun searchInActiveProject(query: String): List<Triple<WorkspaceFileEntry, Int, String>> {
+        val q = query.trim()
+        if (q.length < 2) return emptyList()
+        val projectPath = activeProjectPathDebian()
+        val hits = mutableListOf<Triple<WorkspaceFileEntry, Int, String>>()
+        for (entry in _workspaceFiles.value) {
+            if (entry.isDirectory || entry.sizeBytes > 256_000L || hits.size >= 60) continue
+            val file = toolExecutor.resolveWorkspaceOrDebianFile(entry.debianPath, projectPath)
+            if (!file.exists() || !file.isFile) continue
+            val text = runCatching { file.readText() }.getOrNull() ?: continue
+            if (text.contains('\u0000')) continue
+            text.lines().forEachIndexed { idx, line ->
+                if (hits.size < 60 && line.contains(q, ignoreCase = true)) {
+                    hits.add(Triple(entry, idx + 1, line.trim().take(120)))
+                }
+            }
+        }
+        return hits
+    }
+
+    fun createManualCheckpoint(label: String) {
+        val clean = label.trim().ifBlank { "manual_${System.currentTimeMillis() % 10_000}" }
+        viewModelScope.launch {
+            val sessionId = _activeSessionId.value ?: return@launch
+            snapshotManager.createNamedCheckpoint(sessionId, activeProjectPathDebian(), clean)
+            _statusToast.value = "Checkpoint creado: $clean"
+        }
+    }
+
+    fun restoreManualCheckpoint(label: String) {
+        viewModelScope.launch {
+            val sessionId = _activeSessionId.value ?: return@launch
+            val res = snapshotManager.restoreNamedCheckpoint(sessionId, label)
+            refreshWorkspaceFiles()
+            _statusToast.value = if (res != null) "Restaurado '${res.label}' (${res.restoredCount} arch.)" else "No se encontró el checkpoint."
+        }
+    }
+
+    fun deleteManualCheckpoint(snapshotId: String) {
+        viewModelScope.launch {
+            dao.deleteSnapshotById(snapshotId)
+            _statusToast.value = "Checkpoint eliminado"
+        }
+    }
+
+    fun loadProjectMemoryText(): String {
+        val memFile = java.io.File(toolExecutor.resolveWorkspaceDirHost(activeProjectPathDebian()), ".opencode/memory.md")
+        return if (memFile.exists()) runCatching { memFile.readText() }.getOrDefault("") else ""
+    }
+
+    fun saveProjectMemoryText(content: String) {
+        viewModelScope.launch {
+            val memFile = java.io.File(toolExecutor.resolveWorkspaceDirHost(activeProjectPathDebian()), ".opencode/memory.md")
+            memFile.parentFile?.mkdirs()
+            memFile.writeText(content.trimEnd() + "\n")
+            refreshProjects()
+            _statusToast.value = "Memoria (.opencode/memory.md) guardada"
         }
     }
 

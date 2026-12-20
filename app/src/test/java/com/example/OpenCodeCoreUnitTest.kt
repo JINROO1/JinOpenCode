@@ -1902,4 +1902,19 @@ class OpenCodeCoreUnitTest {
         zipOut.delete()
         maliciousZip.delete()
     }
+
+    @Test
+    fun testSyntaxHighlighterTokenization() {
+        val ktTokens = com.example.ui.screens.SyntaxHighlighter.tokenizeLine("val msg = \"fun 123\" // 456", "kt")
+        assertTrue(ktTokens.any { it.kind == com.example.ui.screens.SyntaxTokenKind.KEYWORD && it.start == 0 })
+        assertTrue(ktTokens.any { it.kind == com.example.ui.screens.SyntaxTokenKind.STRING })
+        assertTrue(ktTokens.any { it.kind == com.example.ui.screens.SyntaxTokenKind.COMMENT })
+        // Numbers and keywords inside strings must not be double-tokenized
+        assertFalse(ktTokens.any { it.kind == com.example.ui.screens.SyntaxTokenKind.NUMBER })
+
+        val pyTokens = com.example.ui.screens.SyntaxHighlighter.tokenizeLine("def calc(x): return 42 # comment", "py")
+        assertTrue(pyTokens.any { it.kind == com.example.ui.screens.SyntaxTokenKind.KEYWORD })
+        assertTrue(pyTokens.any { it.kind == com.example.ui.screens.SyntaxTokenKind.NUMBER })
+        assertTrue(pyTokens.any { it.kind == com.example.ui.screens.SyntaxTokenKind.COMMENT })
+    }
 }

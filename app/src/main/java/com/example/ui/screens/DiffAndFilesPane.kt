@@ -27,12 +27,14 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Difference
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
@@ -94,6 +96,16 @@ fun DiffAndFilesPane(
     onRefreshGitDiff: () -> Unit = {},
     onClearGitDiff: () -> Unit = {},
     activeProjectLabel: String? = null,
+    snapshots: List<com.example.data.SnapshotEntity> = emptyList(),
+    onRenameFile: ((debianPath: String, newRelativePath: String) -> Unit)? = null,
+    onDeleteFile: ((debianPath: String) -> Unit)? = null,
+    onSearchProject: ((query: String) -> List<Triple<WorkspaceFileEntry, Int, String>>)? = null,
+    onCreateCheckpoint: ((label: String) -> Unit)? = null,
+    onRestoreCheckpoint: ((label: String) -> Unit)? = null,
+    onDeleteCheckpoint: ((snapshotId: String) -> Unit)? = null,
+    onLoadProjectMemory: (() -> String)? = null,
+    onSaveProjectMemory: ((String) -> Unit)? = null,
+    onOpenWebPreview: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalOpenCodePalette.current
@@ -101,6 +113,14 @@ fun DiffAndFilesPane(
     var showCreateFileDialog by rememberSaveable { mutableStateOf(false) }
     var newFilePath by rememberSaveable { mutableStateOf("") }
     var newFileContent by rememberSaveable { mutableStateOf("") }
+    var globalQuery by rememberSaveable { mutableStateOf("") }
+    var renameFileTarget by remember { mutableStateOf<WorkspaceFileEntry?>(null) }
+    var renameFileInput by rememberSaveable { mutableStateOf("") }
+    var deleteFileTarget by remember { mutableStateOf<WorkspaceFileEntry?>(null) }
+    var showCheckpointsDialog by rememberSaveable { mutableStateOf(false) }
+    var newCheckpointLabel by rememberSaveable { mutableStateOf("") }
+    var memoryDraft by rememberSaveable { mutableStateOf("") }
+    var showMemoryTabInDialog by rememberSaveable { mutableStateOf(false) }
 
     if (showCreateFileDialog) {
         AlertDialog(
@@ -292,6 +312,21 @@ fun DiffAndFilesPane(
                 }
 
                 IconButton(
+                    onClick = {
+                        memoryDraft = onLoadProjectMemory?.invoke().orEmpty()
+                        showCheckpointsDialog = true
+                    },
+                    modifier = Modifier.testTag("checkpoints_memory_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.History,
+                        contentDescription = "Checkpoints y memoria",
+                        tint = palette.secondaryAccent,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+
+                IconButton(
                     onClick = onRefreshFiles,
                     modifier = Modifier.testTag("refresh_files_button")
                 ) {
@@ -314,19 +349,67 @@ fun DiffAndFilesPane(
                 onClose = onClosePreview
             )
         } else if (showFilesTree) {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(12.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                if (workspaceFiles.isEmpty()) {
-                    item {
-                        EmptyDiffOrFileNotice(
-                            title = "Workspace vacío",
-                            subtitle = "Pide al agente crear archivos en /root/workspace o descarga Debian."
-                        )
-                    }
-                } else {
+            Column(modifier = Modifier.fillMaxSize()) {
+                if (onSearchProject != null) {
+                    OutlinedTextField(
+                        value = globalQuery,
+                        onValueChange = { globalQuery = it },
+                        singleLine = true,
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                        trailingIcon = if (globalQuery.isNotEmpty()) ({
+                            IconButton(onClick = { globalQuery = "" }) {
+                                Icon(Icons.Default.Close, contentDescription = "Limpiar búsqueda")
+                            }
+                        }) else null,
+                        placeholder = { Text("Buscar texto en todo el proyecto…") },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = palette.primaryAccent,
+                            unfocusedBorderColor = palette.border,
+                            focusedTextColor = TextPrimary,
+                            unfocusedTextColor = TextPrimary
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                            .testTag("global_project_search")
+                    )
+                }
+                val searchHits = remember(globalQuery, workspaceFiles) {
+                    if (globalQuery.trim().length >= 2) onSearchProject?.invoke(globalQuery).orEmpty() else emptyList()
+                }
+                LazyColumn(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    contentPadding = PaddingValues(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (globalQuery.trim().length >= 2 && onSearchProject != null) {
+                        if (searchHits.isEmpty()) {
+                            item {
+                                Text("Sin coincidencias para «$globalQuery».", style = MaterialTheme.typography.bodySmall, color = TextMuted)
+                            }
+                        } else {
+                            items(searchHits) { (entry, lineNum, snippet) ->
+                                Surface(
+                                    color = palette.surfaceElevated,
+                                    border = BorderStroke(1.dp, palette.border),
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier.fillMaxWidth().clickable { onOpenFile(entry) }
+                                ) {
+                                    Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                                        Text("${entry.relativePath}:$lineNum", fontFamily = JetBrainsMonoFamily, style = MaterialTheme.typography.labelSmall, color = palette.primaryAccent)
+                                        Text(snippet, fontFamily = JetBrainsMonoFamily, style = MaterialTheme.typography.labelSmall, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            }
+                        }
+                    } else if (workspaceFiles.isEmpty()) {
+                        item {
+                            EmptyDiffOrFileNotice(
+                                title = "Workspace vacío",
+                                subtitle = "Pide al agente crear archivos en /root/workspace o descarga Debian."
+                            )
+                        }
+                    } else {
                     items(workspaceFiles, key = { it.debianPath }) { entry ->
                         Surface(
                             color = palette.surface,
@@ -337,7 +420,7 @@ fun DiffAndFilesPane(
                                 .clickable(enabled = !entry.isDirectory) { onOpenFile(entry) }
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                                modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(
@@ -362,10 +445,30 @@ fun DiffAndFilesPane(
                                         style = MaterialTheme.typography.labelSmall,
                                         color = TextMuted
                                     )
+                                    if (onRenameFile != null) {
+                                        IconButton(
+                                            onClick = {
+                                                renameFileTarget = entry
+                                                renameFileInput = entry.relativePath
+                                            },
+                                            modifier = Modifier.size(30.dp)
+                                        ) {
+                                            Icon(Icons.Default.Edit, contentDescription = "Renombrar archivo", tint = TextSecondary, modifier = Modifier.size(15.dp))
+                                        }
+                                    }
+                                    if (onDeleteFile != null) {
+                                        IconButton(
+                                            onClick = { deleteFileTarget = entry },
+                                            modifier = Modifier.size(30.dp)
+                                        ) {
+                                            Icon(Icons.Default.DeleteOutline, contentDescription = "Eliminar archivo", tint = com.example.ui.theme.StatusError, modifier = Modifier.size(15.dp))
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
+                }
                 }
             }
         } else {
@@ -387,6 +490,143 @@ fun DiffAndFilesPane(
                     }
                 }
             }
+        }
+
+        val activeRenameFile = renameFileTarget
+        if (activeRenameFile != null && onRenameFile != null) {
+            AlertDialog(
+                onDismissRequest = { renameFileTarget = null },
+                containerColor = palette.surface,
+                title = { Text("Renombrar / mover archivo", color = TextPrimary) },
+                text = {
+                    OutlinedTextField(
+                        value = renameFileInput,
+                        onValueChange = { renameFileInput = it },
+                        singleLine = true,
+                        label = { Text("Nueva ruta relativa") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                },
+                dismissButton = { TextButton(onClick = { renameFileTarget = null }) { Text("Cancelar") } },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            onRenameFile(activeRenameFile.debianPath, renameFileInput)
+                            renameFileTarget = null
+                        },
+                        enabled = renameFileInput.isNotBlank()
+                    ) { Text("Renombrar") }
+                }
+            )
+        }
+
+        val activeDeleteFile = deleteFileTarget
+        if (activeDeleteFile != null && onDeleteFile != null) {
+            AlertDialog(
+                onDismissRequest = { deleteFileTarget = null },
+                containerColor = palette.surface,
+                title = { Text("Eliminar archivo", color = com.example.ui.theme.StatusError) },
+                text = { Text("¿Eliminar '${activeDeleteFile.relativePath}'? Se registrará un diff reversible.", color = TextSecondary, style = MaterialTheme.typography.bodySmall) },
+                dismissButton = { TextButton(onClick = { deleteFileTarget = null }) { Text("Cancelar") } },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            onDeleteFile(activeDeleteFile.debianPath)
+                            deleteFileTarget = null
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = com.example.ui.theme.StatusError, contentColor = palette.bg)
+                    ) { Text("Eliminar") }
+                }
+            )
+        }
+
+        if (showCheckpointsDialog) {
+            AlertDialog(
+                onDismissRequest = { showCheckpointsDialog = false },
+                containerColor = palette.surface,
+                title = { Text("Checkpoints y Memoria", color = TextPrimary) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = { showMemoryTabInDialog = false },
+                                modifier = Modifier.weight(1f),
+                                border = BorderStroke(1.dp, if (!showMemoryTabInDialog) palette.primaryAccent else palette.border)
+                            ) { Text("Checkpoints (${snapshots.size})", style = MaterialTheme.typography.labelSmall) }
+                            OutlinedButton(
+                                onClick = {
+                                    memoryDraft = onLoadProjectMemory?.invoke().orEmpty()
+                                    showMemoryTabInDialog = true
+                                },
+                                modifier = Modifier.weight(1f),
+                                border = BorderStroke(1.dp, if (showMemoryTabInDialog) palette.primaryAccent else palette.border)
+                            ) { Text("memory.md", style = MaterialTheme.typography.labelSmall) }
+                        }
+
+                        if (showMemoryTabInDialog) {
+                            OutlinedTextField(
+                                value = memoryDraft,
+                                onValueChange = { memoryDraft = it },
+                                minLines = 5,
+                                maxLines = 10,
+                                label = { Text(".opencode/memory.md") },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Button(
+                                onClick = { onSaveProjectMemory?.invoke(memoryDraft); showCheckpointsDialog = false },
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = ButtonDefaults.buttonColors(containerColor = palette.primaryAccent, contentColor = palette.bg)
+                            ) { Text("Guardar memoria") }
+                        } else {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = newCheckpointLabel,
+                                    onValueChange = { newCheckpointLabel = it },
+                                    singleLine = true,
+                                    placeholder = { Text("Etiqueta…") },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Button(
+                                    onClick = {
+                                        onCreateCheckpoint?.invoke(newCheckpointLabel)
+                                        newCheckpointLabel = ""
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = palette.primaryAccent, contentColor = palette.bg)
+                                ) { Text("Crear") }
+                            }
+                            if (snapshots.isEmpty()) {
+                                Text("Sin checkpoints en esta sesión.", color = TextMuted, style = MaterialTheme.typography.bodySmall)
+                            } else {
+                                snapshots.take(8).forEach { snap ->
+                                    Surface(
+                                        color = palette.surfaceElevated,
+                                        border = BorderStroke(1.dp, palette.border),
+                                        shape = RoundedCornerShape(8.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(snap.label, style = MaterialTheme.typography.labelSmall, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                            TextButton(onClick = { onRestoreCheckpoint?.invoke(snap.label.removePrefix("[checkpoint]").trim()); showCheckpointsDialog = false }) {
+                                                Text("Restaurar", style = MaterialTheme.typography.labelSmall)
+                                            }
+                                            IconButton(onClick = { onDeleteCheckpoint?.invoke(snap.id) }, modifier = Modifier.size(28.dp)) {
+                                                Icon(Icons.Default.DeleteOutline, contentDescription = "Borrar checkpoint", tint = com.example.ui.theme.StatusError, modifier = Modifier.size(14.dp))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = { TextButton(onClick = { showCheckpointsDialog = false }) { Text("Cerrar") } }
+            )
         }
     }
 }
@@ -723,16 +963,41 @@ private fun FileContentPreviewCard(
                         isMatched -> palette.secondaryContainer
                         else -> Color.Transparent
                     }
+                    val ext = path.substringAfterLast('.', "").lowercase()
+                    val highlightedText = remember(lines[idx], ext, idx == highlightedLine, palette.primaryAccent, palette.secondaryAccent) {
+                        if (idx == highlightedLine) {
+                            androidx.compose.ui.text.AnnotatedString(lines[idx])
+                        } else {
+                            SyntaxHighlighter.highlightLine(
+                                line = lines[idx],
+                                fileExtension = ext,
+                                baseColor = TextPrimary,
+                                keywordColor = palette.primaryAccent,
+                                stringColor = DiffAddedText,
+                                commentColor = TextMuted,
+                                numberColor = palette.secondaryAccent
+                            )
+                        }
+                    }
                     SelectionContainer {
-                        Text(
-                            text = "${(idx + 1).toString().padStart(4)} │ ${lines[idx]}",
-                            fontFamily = JetBrainsMonoFamily,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (idx == highlightedLine) palette.primaryAccent else TextPrimary,
+                        Row(
                             modifier = Modifier
                                 .background(rowBg)
                                 .padding(horizontal = 4.dp, vertical = 1.dp)
-                        )
+                        ) {
+                            Text(
+                                text = "${(idx + 1).toString().padStart(4)} │ ",
+                                fontFamily = JetBrainsMonoFamily,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = TextMuted
+                            )
+                            Text(
+                                text = highlightedText,
+                                fontFamily = JetBrainsMonoFamily,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (idx == highlightedLine) palette.primaryAccent else TextPrimary
+                            )
+                        }
                     }
                 }
             }

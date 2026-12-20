@@ -139,6 +139,7 @@ fun OpenCodeWorkspaceShell(
     val projectConfig by viewModel.projectConfig.collectAsStateWithLifecycle()
     val messages by viewModel.messages.collectAsStateWithLifecycle()
     val diffs by viewModel.diffRecords.collectAsStateWithLifecycle()
+    val activeSnapshots by viewModel.activeSnapshots.collectAsStateWithLifecycle()
     val providerSettings by viewModel.providerSettings.collectAsStateWithLifecycle()
     val discoveredMcpTools by viewModel.discoveredMcpTools.collectAsStateWithLifecycle()
     val mcpStatusMessage by viewModel.mcpStatusMessage.collectAsStateWithLifecycle()
@@ -616,6 +617,15 @@ fun OpenCodeWorkspaceShell(
                             previewFile = previewFile,
                             gitDiffOutput = gitDiffOutput,
                             activeProjectLabel = activeProjectLabel,
+                            snapshots = activeSnapshots,
+                            onRenameFile = { p, newRel -> viewModel.renameWorkspaceFile(p, newRel) },
+                            onDeleteFile = { p -> viewModel.deleteWorkspaceFile(p) },
+                            onSearchProject = { q -> viewModel.searchInActiveProject(q) },
+                            onCreateCheckpoint = { lbl -> viewModel.createManualCheckpoint(lbl) },
+                            onRestoreCheckpoint = { lbl -> viewModel.restoreManualCheckpoint(lbl) },
+                            onDeleteCheckpoint = { id -> viewModel.deleteManualCheckpoint(id) },
+                            onLoadProjectMemory = { viewModel.loadProjectMemoryText() },
+                            onSaveProjectMemory = { text -> viewModel.saveProjectMemoryText(text) },
                             onRefreshFiles = { viewModel.refreshWorkspaceFiles() },
                             onOpenFile = { viewModel.openWorkspaceFile(it) },
                             onClosePreview = { viewModel.closeFilePreview() },
