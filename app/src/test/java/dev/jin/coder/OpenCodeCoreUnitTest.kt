@@ -2081,6 +2081,8 @@ class OpenCodeCoreUnitTest {
         assertTrue(nodeScript.contains("https://nodejs.org/dist/index.tab"))
         assertTrue(nodeScript.contains("SHASUMS256.txt"))
         assertTrue(nodeScript.contains("/usr/local/bin/node"))
+        assertFalse(nodeScript.contains("printf '%s\\n' \"\$INDEX_TAB\" |"))
+        assertFalse(nodeScript.contains("TMPDIR="))
         assertFalse(nodeScript.contains("v20.") || nodeScript.contains("v22."))
 
         val gitScript = dev.jin.coder.proot.ToolchainCatalog.buildInstallScriptForItem(

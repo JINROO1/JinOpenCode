@@ -3252,7 +3252,7 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
 
         fun appendLog(line: String) {
             _toolchainState.update { current ->
-                val updated = (current.logLines + line).let { if (it.size > 260) it.takeLast(260) else it }
+                val updated = (current.logLines + line).let { if (it.size > 400) it.takeLast(400) else it }
                 current.copy(logLines = updated)
             }
         }
@@ -3329,9 +3329,24 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                 appendLog("[toolchain] Verificando versiones instaladas...")
                 val probeRes = prootManager.executeCommand(
                     ToolchainCatalog.buildProbeCommand(),
-                    timeoutMs = 25_000L
+                    timeoutMs = 60_000L
                 )
                 val detected = ToolchainCatalog.parseProbeOutput(probeRes.stdout)
+                if (probeRes.exitCode != 0) {
+                    appendLog("[toolchain] Aviso: la verificación devolvió exit=${probeRes.exitCode}.")
+                }
+                if (detected.isEmpty()) {
+                    appendLog("[toolchain] No se detectaron herramientas instaladas.")
+                } else {
+                    ordered.forEach { spec ->
+                        val ver = detected[spec.id]
+                        if (ver != null) {
+                            appendLog("[toolchain] OK ${spec.title}: $ver")
+                        } else if (spec.id in failed) {
+                            appendLog("[toolchain] FALLÓ ${spec.title}")
+                        }
+                    }
+                }
                 reloadPlugins()
 
                 val summary = if (failed.isEmpty()) {
@@ -3340,6 +3355,7 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                     val names = failed.joinToString(", ") { ToolchainCatalog.byId(it).title }
                     "Instalación parcial: falló $names."
                 }
+                appendLog("[toolchain] $summary")
                 _toolchainState.value = _toolchainState.value.copy(
                     isRunning = false,
                     currentStepLabel = if (failed.isEmpty()) "Completado" else "Completado con errores",

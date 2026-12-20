@@ -242,11 +242,14 @@ object ToolchainCatalog {
                 ;;
             esac
 
+            WORK_DIR="${'$'}(mktemp -d /tmp/jincoder-node-lts.XXXXXX)"
+            trap 'rm -rf "${'$'}WORK_DIR"' EXIT
+
             echo "[node-lts] Consultando la última versión LTS en nodejs.org..."
-            INDEX_TAB="${'$'}(curl -fsSL --retry 2 --connect-timeout 20 https://nodejs.org/dist/index.tab)"
-            NODE_LINE="${'$'}(printf '%s\n' "${'$'}INDEX_TAB" | awk -F'\t' 'NR>1 && ${'$'}10!="-" && ${'$'}1 ~ /^v[0-9]+\.[0-9]+\.[0-9]+$/ {print ${'$'}1 "\t" ${'$'}10; exit}')"
-            NODE_VER="${'$'}(printf '%s' "${'$'}NODE_LINE" | cut -f1)"
-            NODE_CODENAME="${'$'}(printf '%s' "${'$'}NODE_LINE" | cut -f2)"
+            curl -fsSL --retry 2 --connect-timeout 20 https://nodejs.org/dist/index.tab -o "${'$'}WORK_DIR/index.tab"
+            NODE_LINE="${'$'}(awk -F'\t' 'NR>1 && ${'$'}10!="-" && ${'$'}1 ~ /^v[0-9]+\.[0-9]+\.[0-9]+$/ {print ${'$'}1 "\t" ${'$'}10; exit}' "${'$'}WORK_DIR/index.tab")"
+            NODE_VER="${'$'}(awk -F'\t' '{print ${'$'}1}' <<< "${'$'}NODE_LINE")"
+            NODE_CODENAME="${'$'}(awk -F'\t' '{print ${'$'}2}' <<< "${'$'}NODE_LINE")"
 
             if [ -z "${'$'}NODE_VER" ]; then
               echo "[node-lts] No se pudo determinar la última versión LTS de nodejs.org." >&2
@@ -260,20 +263,23 @@ object ToolchainCatalog {
             fi
 
             TARBALL="node-${'$'}NODE_VER-linux-${'$'}NODE_ARCH.tar.gz"
-            TMPDIR="${'$'}(mktemp -d /tmp/jincoder-node-lts.XXXXXX)"
-            trap 'rm -rf "${'$'}TMPDIR"' EXIT
 
             echo "[node-lts] Descargando Node.js ${'$'}NODE_VER (${'$'}NODE_CODENAME) para linux-${'$'}NODE_ARCH..."
-            curl -fsSL --retry 2 --connect-timeout 20 "https://nodejs.org/dist/${'$'}NODE_VER/${'$'}TARBALL" -o "${'$'}TMPDIR/${'$'}TARBALL"
-            curl -fsSL --retry 2 --connect-timeout 20 "https://nodejs.org/dist/${'$'}NODE_VER/SHASUMS256.txt" -o "${'$'}TMPDIR/SHASUMS256.txt"
+            curl -fsSL --retry 2 --connect-timeout 20 "https://nodejs.org/dist/${'$'}NODE_VER/${'$'}TARBALL" -o "${'$'}WORK_DIR/${'$'}TARBALL"
+            curl -fsSL --retry 2 --connect-timeout 20 "https://nodejs.org/dist/${'$'}NODE_VER/SHASUMS256.txt" -o "${'$'}WORK_DIR/SHASUMS256.txt"
 
             echo "[node-lts] Verificando checksum SHA-256..."
-            (cd "${'$'}TMPDIR" && grep "  ${'$'}TARBALL${'$'}" SHASUMS256.txt | sha256sum -c -)
+            HASH_LINE="${'$'}(awk -v f="${'$'}TARBALL" '${'$'}2 == f {print; exit}' "${'$'}WORK_DIR/SHASUMS256.txt")"
+            if [ -z "${'$'}HASH_LINE" ]; then
+              echo "[node-lts] No se encontró checksum SHA-256 para ${'$'}TARBALL." >&2
+              exit 1
+            fi
+            (cd "${'$'}WORK_DIR" && sha256sum -c - <<< "${'$'}HASH_LINE")
 
             echo "[node-lts] Extrayendo en /usr/local/lib/node-lts..."
             rm -rf /usr/local/lib/node-lts
             mkdir -p /usr/local/lib/node-lts /usr/local/bin
-            tar -xzf "${'$'}TMPDIR/${'$'}TARBALL" -C /usr/local/lib/node-lts --strip-components=1
+            tar -xzf "${'$'}WORK_DIR/${'$'}TARBALL" -C /usr/local/lib/node-lts --strip-components=1
 
             ln -sf /usr/local/lib/node-lts/bin/node /usr/local/bin/node
             ln -sf /usr/local/lib/node-lts/bin/npm /usr/local/bin/npm
