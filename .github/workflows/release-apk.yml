@@ -70,6 +70,19 @@ jobs:
       - name: Run Android unit tests
         run: ./gradlew :app:testDebugUnitTest --no-daemon
 
+      - name: Verify NativePtyBridge JNI symbol contract
+        run: |
+          for so in app/src/main/jniLibs/arm64-v8a/libopencode_pty.so app/src/main/jniLibs/x86_64/libopencode_pty.so; do
+            for sym in createSubprocess readFromPty writeToPty resizePty waitForProcess killProcess closeFd; do
+              strings "$so" | grep -q "Java_com_example_proot_NativePtyBridge_${sym}" || {
+                echo "::error::Missing JNI symbol Java_com_example_proot_NativePtyBridge_${sym} in $so"
+                exit 1
+              }
+            done
+          done
+          grep -q "package com.example.proot" app/src/main/java/com/example/proot/NativePtyBridge.kt
+          grep -q "com.example.proot.NativePtyBridge" app/proguard-rules.pro
+
       - name: Build Debug APK
         run: ./gradlew :app:assembleDebug --no-daemon
 

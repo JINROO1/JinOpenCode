@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import android.system.Os
 import android.system.OsConstants
+import com.example.proot.NativePtyBridge
 import java.io.File
 
 data class DeviceCompatibilityReport(

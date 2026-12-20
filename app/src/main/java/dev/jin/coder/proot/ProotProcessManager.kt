@@ -1,6 +1,7 @@
 package dev.jin.coder.proot
 
 import android.content.Context
+import com.example.proot.NativePtyBridge
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -61,7 +62,7 @@ class ProotProcessManager(
         ptyRows = safeRows
         ptyCols = safeCols
         if (ptyMasterFd >= 0 && NativePtyBridge.isLoaded) {
-            NativePtyBridge.resizePty(ptyMasterFd, safeRows, safeCols)
+            runCatching { NativePtyBridge.resizePty(ptyMasterFd, safeRows, safeCols) }
         }
     }
 
@@ -84,10 +85,18 @@ class ProotProcessManager(
             ensureAptTimeSkewTolerance(rootfsDir)
         }
 
-        TerminalForegroundService.startOrUpdate(
-            context,
-            if (usingProot) "Sesión Debian PRoot activa" else "Terminal Host Shell activa"
-        )
+        runCatching {
+            TerminalForegroundService.startOrUpdate(
+                context,
+                if (usingProot) "Sesión Debian PRoot activa" else "Terminal Host Shell activa"
+            )
+        }.onFailure { err ->
+            appendTerminalLine(
+                "Aviso: servicio en primer plano no iniciado (${err.javaClass.simpleName}: ${err.localizedMessage})",
+                isError = false,
+                isSystem = true
+            )
+        }
 
         if (NativePtyBridge.isLoaded) {
             val cmd: String
@@ -117,7 +126,16 @@ class ProotProcessManager(
                 cwd = workDirHost.absolutePath
             }
 
-            val procInfo = NativePtyBridge.createSubprocess(cmd, args, envVars, cwd, ptyRows, ptyCols)
+            val procInfo = try {
+                NativePtyBridge.createSubprocess(cmd, args, envVars, cwd, ptyRows, ptyCols)
+            } catch (err: Throwable) {
+                appendTerminalLine(
+                    "Aviso: fallo al iniciar PTY nativo (${err.javaClass.simpleName}). Usando pipe fallback.",
+                    isError = true,
+                    isSystem = true
+                )
+                null
+            }
             if (procInfo != null && procInfo.size == 2) {
                 ptyPid = procInfo[0]
                 ptyMasterFd = procInfo[1]
@@ -135,14 +153,18 @@ class ProotProcessManager(
                 Thread {
                     val buf = ByteArray(4096)
                     while (_isShellRunning.value && ptyMasterFd >= 0) {
-                        val n = NativePtyBridge.readFromPty(ptyMasterFd, buf)
+                        val n = try {
+                            NativePtyBridge.readFromPty(ptyMasterFd, buf)
+                        } catch (_: Throwable) {
+                            -1
+                        }
                         if (n <= 0) break
                         val chunk = String(buf, 0, n, StandardCharsets.UTF_8)
                         ansiBuffer.feedOutput(chunk)
                         _terminalLines.value = ansiBuffer.snapshotLines()
                     }
-                    val exitCode = NativePtyBridge.waitForProcess(ptyPid)
-                    NativePtyBridge.closeFd(ptyMasterFd)
+                    val exitCode = runCatching { NativePtyBridge.waitForProcess(ptyPid) }.getOrDefault(-1)
+                    runCatching { NativePtyBridge.closeFd(ptyMasterFd) }
                     ptyPid = -1
                     ptyMasterFd = -1
                     _isShellRunning.value = false
@@ -207,7 +229,9 @@ class ProotProcessManager(
         }
         if (ptyMasterFd >= 0 && NativePtyBridge.isLoaded) {
             val bytes = "$command\n".toByteArray(StandardCharsets.UTF_8)
-            NativePtyBridge.writeToPty(ptyMasterFd, bytes, bytes.size)
+            val written = runCatching { NativePtyBridge.writeToPty(ptyMasterFd, bytes, bytes.size) }
+            if (written.isSuccess) return@withContext
+            appendTerminalLine("Error escribiendo en PTY: ${written.exceptionOrNull()?.localizedMessage}", isError = true)
             return@withContext
         }
         val writer = fallbackWriter ?: return@withContext
@@ -236,14 +260,14 @@ class ProotProcessManager(
                 else -> null
             }
             if (rawBytes != null) {
-                NativePtyBridge.writeToPty(ptyMasterFd, rawBytes, rawBytes.size)
+                runCatching { NativePtyBridge.writeToPty(ptyMasterFd, rawBytes, rawBytes.size) }
                 if (ctrlChar.length == 1) appendTerminalLine("^$ctrlChar", isSystem = true)
                 return@withContext
             }
         }
         when (ctrlChar) {
             "C" -> {
-                if (ptyPid > 0) NativePtyBridge.killProcess(ptyPid, 2)
+                if (ptyPid > 0) runCatching { NativePtyBridge.killProcess(ptyPid, 2) }
                 fallbackProcess?.destroy()
                 appendTerminalLine("^C", isSystem = true)
             }

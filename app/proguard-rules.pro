@@ -59,6 +59,13 @@
 -dontwarn com.google.firebase.**
 -dontwarn com.google.android.gms.**
 
+# JNI native bridge: keep exact class & method names matching libopencode_pty.so exports
+-keep class com.example.proot.NativePtyBridge { *; }
+-keepclasseswithmembernames,includedescriptorclasses class * {
+    native <methods>;
+}
+-keep class dev.jin.coder.proot.** { *; }
+
 # Local WebView preview & Compose callbacks
 -keepclassmembers class * extends android.webkit.WebChromeClient { *; }
 -keepclassmembers class * extends android.webkit.WebViewClient { *; }

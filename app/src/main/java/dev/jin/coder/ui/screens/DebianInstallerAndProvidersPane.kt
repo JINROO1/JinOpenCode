@@ -107,7 +107,7 @@ import dev.jin.coder.egress.EgressRuntimeState
 import dev.jin.coder.proot.DebianInstallState
 import dev.jin.coder.proot.DebianRelease
 import dev.jin.coder.proot.DeviceCompatibilityReport
-import dev.jin.coder.proot.NativePtyBridge
+import com.example.proot.NativePtyBridge
 import dev.jin.coder.ui.GitHubOAuthUiState
 import dev.jin.coder.ui.theme.DiffAddedText
 import dev.jin.coder.ui.theme.DiffRemovedText

@@ -1938,4 +1938,20 @@ class OpenCodeCoreUnitTest {
             tmpDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun testNativePtyBridgeJniContract() {
+        val bridgeClass = Class.forName("com.example.proot.NativePtyBridge")
+        val methodNames = bridgeClass.declaredMethods.map { it.name }.toSet()
+        val expected = setOf(
+            "createSubprocess",
+            "readFromPty",
+            "writeToPty",
+            "resizePty",
+            "waitForProcess",
+            "killProcess",
+            "closeFd"
+        )
+        assertTrue("Missing JNI methods: ${expected - methodNames}", methodNames.containsAll(expected))
+    }
 }
