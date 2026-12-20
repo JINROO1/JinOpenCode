@@ -93,6 +93,15 @@ import org.json.JSONObject
 import java.io.File
 import java.util.UUID
 
+data class ToolMetricEntry(
+    val toolName: String,
+    val callCount: Int = 0,
+    val errorCount: Int = 0,
+    val totalDurationMillis: Long = 0L
+) {
+    val avgDurationMillis: Long get() = if (callCount > 0) totalDurationMillis / callCount else 0L
+}
+
 enum class WorkspaceTab {
     AGENT,
     DIFFS,
@@ -330,6 +339,9 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
     private val _statusToast = MutableStateFlow<String?>(null)
     val statusToast: StateFlow<String?> = _statusToast.asStateFlow()
 
+    private val _toolMetrics = MutableStateFlow<Map<String, ToolMetricEntry>>(emptyMap())
+    val toolMetrics: StateFlow<Map<String, ToolMetricEntry>> = _toolMetrics.asStateFlow()
+
     private var activeGenerationJob: Job? = null
     private var githubOAuthJob: Job? = null
 
@@ -354,6 +366,14 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                 .distinctUntilChanged()
                 .collectLatest { mode ->
                     egressManager.refreshDetection(mode)
+                }
+        }
+        viewModelScope.launch {
+            providerSettings
+                .map { it.enabledToolsets }
+                .distinctUntilChanged()
+                .collectLatest { enabled ->
+                    com.example.agent.AgentToolsets.setEnabledToolsets(enabled)
                 }
         }
     }
@@ -427,6 +447,35 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
 
     fun consumeSharePayload() {
         _sharePayloadText.value = null
+    }
+
+    fun toggleToolset(toolsetId: String, enabled: Boolean) {
+        viewModelScope.launch {
+            val current = providerSettings.value.enabledToolsets
+            val updated = if (enabled) current + toolsetId else current - toolsetId
+            com.example.agent.AgentToolsets.setEnabledToolsets(updated)
+            preferences.setEnabledToolsets(updated)
+        }
+    }
+
+    fun setAllToolsetsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            val updated = if (enabled) com.example.agent.AgentToolsets.ALL_TOOLSET_IDS else emptySet()
+            com.example.agent.AgentToolsets.setEnabledToolsets(updated)
+            preferences.setEnabledToolsets(updated)
+            _statusToast.value = if (enabled) "Todos los toolsets activados" else "Toolsets extendidos desactivados"
+        }
+    }
+
+    fun setAutoInjectMemory(enabled: Boolean) {
+        viewModelScope.launch {
+            preferences.setAutoInjectMemory(enabled)
+            _statusToast.value = if (enabled) "Auto-lectura de memory.md activada" else "Auto-lectura de memory.md desactivada"
+        }
+    }
+
+    fun clearToolMetrics() {
+        _toolMetrics.value = emptyMap()
     }
 
     fun refreshProjects() {
@@ -1967,6 +2016,24 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                         localServer.broadcastEvent("tool.executed", JSONObject().put("tool", effectiveTc.name))
                         val toolFinishedAtMillis = System.currentTimeMillis()
                         val toolFinishedAtElapsed = SystemClock.elapsedRealtime()
+                        val toolDurationMs = toolStartedAtElapsed?.let { (toolFinishedAtElapsed - it).coerceAtLeast(0L) } ?: 0L
+
+                        // Persist toolset updates triggered dynamically by the agent
+                        if (effectiveTc.name.equals("enable_toolset", ignoreCase = true) && !outcome.isError) {
+                            viewModelScope.launch {
+                                preferences.setEnabledToolsets(com.example.agent.AgentToolsets.getEnabledToolsets())
+                            }
+                        }
+
+                        // Lightweight session telemetry for tool success/failure/latency
+                        val prevMetric = _toolMetrics.value[effectiveTc.name] ?: ToolMetricEntry(effectiveTc.name)
+                        _toolMetrics.value = _toolMetrics.value + (
+                            effectiveTc.name to prevMetric.copy(
+                                callCount = prevMetric.callCount + 1,
+                                errorCount = prevMetric.errorCount + if (outcome.isError) 1 else 0,
+                                totalDurationMillis = prevMetric.totalDurationMillis + toolDurationMs
+                            )
+                        )
 
                         uiToolRecords.add(
                             ToolCallUiRecord(
@@ -1976,7 +2043,7 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                                 arguments = effectiveTc.argumentsJson,
                                 output = afterOutput,
                                 isError = outcome.isError,
-                                durationMillis = toolStartedAtElapsed?.let { (toolFinishedAtElapsed - it).coerceAtLeast(0L) } ?: 0L,
+                                durationMillis = toolDurationMs,
                                 finishedAtMillis = toolFinishedAtMillis,
                                 exitCode = if (effectiveTc.name.equals("bash", ignoreCase = true)) {
                                     Regex("\\[exit=(-?\\d+)").find(outcome.output)?.groupValues?.getOrNull(1)?.toIntOrNull()
@@ -2405,6 +2472,16 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
             appendLine("Entorno: $debianStatus | Modo ejecución: ${compat.executionModeLabel} | Página kernel: ${compat.pageSizeBytes}B.")
             appendLine("Directorio de trabajo: $projectPathDebian. Usa todowrite para planificar tareas de varios pasos y responde de forma concisa y precisa en el idioma del usuario.")
             append(com.example.agent.AgentToolsets.promptHint())
+            if (providerSettings.value.autoInjectMemory) {
+                val memFile = java.io.File(toolExecutor.resolveWorkspaceDirHost(projectPathDebian), ".opencode/memory.md")
+                if (memFile.exists() && memFile.isFile) {
+                    val memText = runCatching { memFile.readText().trim().take(1_500) }.getOrNull().orEmpty()
+                    if (memText.isNotBlank()) {
+                        appendLine("\n--- Memoria persistente del proyecto (.opencode/memory.md) ---")
+                        appendLine(memText)
+                    }
+                }
+            }
             appendLine("La documentación integrada de la aplicación se consulta bajo demanda con app_docs(topic): overview, plugin_architecture, modes_and_permissions, tools_and_workflows, ui_extensions, providers_and_streaming, sessions_and_storage, networking_and_local_api, testing_and_build. Antes de cambiar arquitectura, plugins, modos, permisos, herramientas o UI, carga el topic relevante; no supongas contratos no documentados.")
             val projectLayout = generateCompactWorkspaceSummary(projectPathDebian)
             if (projectLayout.isNotBlank()) {

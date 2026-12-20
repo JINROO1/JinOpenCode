@@ -178,6 +178,10 @@ fun OpenCodeWorkspaceShell(
 
     val palette = LocalOpenCodePalette.current
     val activeSession = sessions.firstOrNull { it.id == activeSessionId }
+    val activeProjectLabel = com.example.agent.WorkspaceProjectManager.displayNameForPath(
+        activeSession?.projectPath.orEmpty()
+    )
+    val toolMetrics by viewModel.toolMetrics.collectAsStateWithLifecycle()
     val modeOptions = remember(pluginState.modes) { AgentExtensionRegistry.allModes(pluginState.modes) }
     val availableAgents = remember(projectConfig.customAgents, pluginState.agents) {
         (projectConfig.customAgents + pluginState.agents).distinctBy { it.name.trim().lowercase() }
@@ -587,10 +591,15 @@ fun OpenCodeWorkspaceShell(
                             onSwitchToProxyAndRotate = { viewModel.switchToProxyAndRotate() },
                             onOpenDebianTab = { viewModel.selectTab(WorkspaceTab.DEBIAN) },
                             onOpenProvidersTab = { viewModel.selectTab(WorkspaceTab.PROVIDERS) },
-                            activeProjectLabel = com.example.agent.WorkspaceProjectManager.displayNameForPath(
-                                activeSession?.projectPath.orEmpty()
-                            ),
-                            onReturnToProjectHub = { viewModel.returnToProjectHub() }
+                            activeProjectLabel = activeProjectLabel,
+                            onReturnToProjectHub = { viewModel.returnToProjectHub() },
+                            enabledToolsets = providerSettings.enabledToolsets,
+                            autoInjectMemory = providerSettings.autoInjectMemory,
+                            toolMetrics = toolMetrics.values.toList(),
+                            onToggleToolset = { id, on -> viewModel.toggleToolset(id, on) },
+                            onSetAllToolsets = { on -> viewModel.setAllToolsetsEnabled(on) },
+                            onToggleAutoInjectMemory = { on -> viewModel.setAutoInjectMemory(on) },
+                            onClearToolMetrics = { viewModel.clearToolMetrics() }
                         )
                         WorkspaceTab.DIFFS -> DiffAndFilesPane(
                             diffs = diffs,

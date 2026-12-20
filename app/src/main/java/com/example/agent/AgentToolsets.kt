@@ -61,6 +61,21 @@ object AgentToolsets {
 
     fun getEnabledToolsets(): Set<String> = globalEnabledToolsets
 
+    fun setEnabledToolsets(ids: Set<String>): Set<String> {
+        val valid = ids.map { it.trim().lowercase() }.filter { it in ALL_TOOLSET_IDS }.toSet()
+        globalEnabledToolsets = valid
+        return globalEnabledToolsets
+    }
+
+    fun estimatedExtraTokens(activeToolsets: Set<String> = globalEnabledToolsets): Int {
+        var toolsCount = 0
+        for (spec in ALL_TOOLSETS) {
+            if (spec.id in activeToolsets) toolsCount += spec.toolNames.size
+        }
+        // ~115 tokens average per JSON function schema definition
+        return toolsCount * 115
+    }
+
     fun enable(toolsetId: String): Set<String> {
         val clean = toolsetId.trim().lowercase()
         globalEnabledToolsets = if (clean == "all") {

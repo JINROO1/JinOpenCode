@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -42,7 +43,9 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
@@ -55,7 +58,9 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -174,11 +179,20 @@ fun AgentChatPane(
     onOpenProvidersTab: () -> Unit,
     activeProjectLabel: String? = null,
     onReturnToProjectHub: (() -> Unit)? = null,
+    enabledToolsets: Set<String> = emptySet(),
+    autoInjectMemory: Boolean = true,
+    toolMetrics: List<com.example.ui.ToolMetricEntry> = emptyList(),
+    onToggleToolset: ((String, Boolean) -> Unit)? = null,
+    onSetAllToolsets: ((Boolean) -> Unit)? = null,
+    onToggleAutoInjectMemory: ((Boolean) -> Unit)? = null,
+    onClearToolMetrics: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var inputText by rememberSaveable { mutableStateOf("") }
     var conversationQuery by rememberSaveable { mutableStateOf("") }
     var searchOpen by rememberSaveable { mutableStateOf(false) }
+    var showToolsetsDialog by rememberSaveable { mutableStateOf(false) }
+    var showMetricsDialog by rememberSaveable { mutableStateOf(false) }
     var selectedQuickActions by rememberSaveable { mutableStateOf(listOf("/help", "/compact", "/undo", "/fork")) }
     var quickActionsMenuExpanded by rememberSaveable { mutableStateOf(false) }
     val listState = rememberLazyListState()
@@ -332,10 +346,182 @@ fun AgentChatPane(
                     }
                 }
                 Spacer(Modifier.weight(1f))
+                if (onToggleToolset != null) {
+                    val activeCount = enabledToolsets.size
+                    val estTokens = com.example.agent.AgentToolsets.estimatedExtraTokens(enabledToolsets)
+                    Surface(
+                        color = if (activeCount > 0) palette.primaryContainer else palette.surfaceElevated,
+                        border = BorderStroke(1.dp, if (activeCount > 0) palette.primaryAccent.copy(alpha = 0.45f) else palette.border),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .testTag("agent_toolsets_button")
+                            .clickable { showToolsetsDialog = true }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Tune,
+                                contentDescription = "Toolsets",
+                                tint = if (activeCount > 0) palette.primaryAccent else TextSecondary,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = if (activeCount > 0) "$activeCount/${com.example.agent.AgentToolsets.ALL_TOOLSET_IDS.size} · +${estTokens}t" else "Tools",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (activeCount > 0) palette.primaryAccent else TextSecondary,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+                if (toolMetrics.isNotEmpty()) {
+                    val totalCalls = toolMetrics.sumOf { it.callCount }
+                    val totalErrs = toolMetrics.sumOf { it.errorCount }
+                    Surface(
+                        color = if (totalErrs > 0) StatusWarning.copy(alpha = 0.12f) else palette.surfaceElevated,
+                        border = BorderStroke(1.dp, if (totalErrs > 0) StatusWarning.copy(alpha = 0.45f) else palette.border),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.clickable { showMetricsDialog = true }
+                    ) {
+                        Text(
+                            text = if (totalErrs > 0) "$totalCalls·${totalErrs}!" else "${totalCalls}x",
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 6.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (totalErrs > 0) StatusWarning else TextSecondary
+                        )
+                    }
+                }
                 IconButton(onClick = { searchOpen = true }) {
                     Icon(Icons.Default.Search, contentDescription = "Buscar en la conversación", tint = palette.secondaryAccent)
                 }
             }
+        }
+
+        if (showToolsetsDialog && onToggleToolset != null) {
+            val extraTokens = com.example.agent.AgentToolsets.estimatedExtraTokens(enabledToolsets)
+            AlertDialog(
+                onDismissRequest = { showToolsetsDialog = false },
+                containerColor = palette.surface,
+                title = { Text("Toolsets y Memoria", color = TextPrimary, fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Activa solo los grupos que necesites. Coste estimado extra por turno: +$extraTokens tokens.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary
+                        )
+                        if (onToggleAutoInjectMemory != null) {
+                            Surface(
+                                color = palette.surfaceElevated,
+                                border = BorderStroke(1.dp, palette.border),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Auto-leer memory.md", style = MaterialTheme.typography.labelMedium, color = TextPrimary, fontWeight = FontWeight.SemiBold)
+                                        Text("Inyecta hasta 1500 chars de .opencode/memory.md.", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                                    }
+                                    Switch(checked = autoInjectMemory, onCheckedChange = onToggleAutoInjectMemory)
+                                }
+                            }
+                        }
+                        com.example.agent.AgentToolsets.ALL_TOOLSETS.forEach { spec ->
+                            val isOn = spec.id in enabledToolsets
+                            Surface(
+                                color = if (isOn) palette.primaryContainer else palette.surfaceElevated,
+                                border = BorderStroke(1.dp, if (isOn) palette.primaryAccent.copy(alpha = 0.45f) else palette.border),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("${spec.label} (${spec.toolNames.size})", style = MaterialTheme.typography.labelMedium, color = TextPrimary, fontWeight = FontWeight.SemiBold)
+                                        Text(spec.description, style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                                        Text(spec.toolNames.sorted().joinToString(", "), style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily), color = TextMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    Switch(checked = isOn, onCheckedChange = { onToggleToolset(spec.id, it) })
+                                }
+                            }
+                        }
+                        if (onSetAllToolsets != null) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(onClick = { onSetAllToolsets(false) }, modifier = Modifier.weight(1f)) {
+                                    Text("Desactivar todos", style = MaterialTheme.typography.labelSmall)
+                                }
+                                Button(
+                                    onClick = { onSetAllToolsets(true) },
+                                    modifier = Modifier.weight(1f),
+                                    colors = ButtonDefaults.buttonColors(containerColor = palette.primaryAccent, contentColor = palette.bg)
+                                ) {
+                                    Text("Activar todos", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showToolsetsDialog = false }) { Text("Cerrar") }
+                }
+            )
+        }
+
+        if (showMetricsDialog) {
+            AlertDialog(
+                onDismissRequest = { showMetricsDialog = false },
+                containerColor = palette.surface,
+                title = { Text("Métricas de herramientas", color = TextPrimary, fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val totalCalls = toolMetrics.sumOf { it.callCount }
+                        val totalErrs = toolMetrics.sumOf { it.errorCount }
+                        Text("Total: $totalCalls llamadas · $totalErrs error(es)", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                        toolMetrics.sortedByDescending { it.callCount }.forEach { m ->
+                            Surface(
+                                color = palette.surfaceElevated,
+                                border = BorderStroke(1.dp, if (m.errorCount > 0) StatusWarning.copy(alpha = 0.4f) else palette.border),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(m.toolName, style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily), color = TextPrimary, modifier = Modifier.weight(1f))
+                                    Text("${m.callCount}x · ${m.errorCount} err · ${m.avgDurationMillis}ms", style = MaterialTheme.typography.labelSmall, color = if (m.errorCount > 0) StatusWarning else TextSecondary)
+                                }
+                            }
+                        }
+                    }
+                },
+                dismissButton = if (onClearToolMetrics != null) ({
+                    TextButton(onClick = { onClearToolMetrics(); showMetricsDialog = false }) { Text("Reiniciar") }
+                }) else null,
+                confirmButton = {
+                    TextButton(onClick = { showMetricsDialog = false }) { Text("Cerrar") }
+                }
+            )
         }
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {

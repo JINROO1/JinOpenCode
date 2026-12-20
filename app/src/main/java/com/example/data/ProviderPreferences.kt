@@ -28,6 +28,9 @@ data class ProviderSettingsState(
     val themePresetId: String = "OBSIDIAN",
     val amoledHighContrastText: Boolean = false,
     val terminalFollowsTheme: Boolean = false,
+    val enabledToolsets: Set<String> = emptySet(),
+    val autoInjectMemory: Boolean = true,
+    val pinnedProjectPaths: Set<String> = emptySet(),
     val egressConfig: EgressConfig = EgressConfig(),
     val reasoningEffortsByModel: Map<String, String> = emptyMap()
 ) {
@@ -45,6 +48,9 @@ class ProviderPreferences(private val context: Context) {
     private val themePresetKey = stringPreferencesKey("theme_preset_id")
     private val amoledHighContrastKey = booleanPreferencesKey("amoled_high_contrast_text")
     private val terminalFollowsThemeKey = booleanPreferencesKey("terminal_follows_theme")
+    private val enabledToolsetsKey = stringPreferencesKey("enabled_toolsets_csv")
+    private val autoInjectMemoryKey = booleanPreferencesKey("auto_inject_project_memory")
+    private val pinnedProjectsKey = stringPreferencesKey("pinned_project_paths_csv")
     private val reasoningEffortsKey = stringPreferencesKey("model_reasoning_efforts_json")
 
     private val egressModeKey = stringPreferencesKey("egress_mode")
@@ -109,6 +115,19 @@ class ProviderPreferences(private val context: Context) {
             themePresetId = prefs[themePresetKey] ?: "OBSIDIAN",
             amoledHighContrastText = prefs[amoledHighContrastKey] ?: false,
             terminalFollowsTheme = prefs[terminalFollowsThemeKey] ?: false,
+            enabledToolsets = prefs[enabledToolsetsKey]
+                .orEmpty()
+                .split(',')
+                .map { it.trim().lowercase() }
+                .filter { it.isNotBlank() }
+                .toSet(),
+            autoInjectMemory = prefs[autoInjectMemoryKey] ?: true,
+            pinnedProjectPaths = prefs[pinnedProjectsKey]
+                .orEmpty()
+                .split('\n')
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .toSet(),
             egressConfig = egressConfig,
             reasoningEffortsByModel = reasoningEfforts
         )
@@ -177,15 +196,38 @@ class ProviderPreferences(private val context: Context) {
         }
     }
 
+    suspend fun setEnabledToolsets(toolsets: Set<String>) {
+        val clean = toolsets.map { it.trim().lowercase() }.filter { it.isNotBlank() }.sorted()
+        context.openCodeDataStore.edit { prefs ->
+            prefs[enabledToolsetsKey] = clean.joinToString(",")
+        }
+    }
+
+    suspend fun setAutoInjectMemory(enabled: Boolean) {
+        context.openCodeDataStore.edit { prefs ->
+            prefs[autoInjectMemoryKey] = enabled
+        }
+    }
+
+    suspend fun setPinnedProjectPaths(paths: Set<String>) {
+        val clean = paths.map { it.trim().trimEnd('/') }.filter { it.isNotBlank() }.sorted()
+        context.openCodeDataStore.edit { prefs ->
+            prefs[pinnedProjectsKey] = clean.joinToString("\n")
+        }
+    }
+
     fun exportNonSecretConfigJson(state: ProviderSettingsState): String {
         val sanitizedMcp = state.mcpServers.map { it.copy(bearerToken = "") }
         return JSONObject().apply {
-            put("schemaVersion", 1)
+            put("schemaVersion", 2)
             put("themePresetId", state.themePresetId)
             put("amoledHighContrastText", state.amoledHighContrastText)
             put("terminalFollowsTheme", state.terminalFollowsTheme)
             put("autoApproveSafeTools", state.autoApproveSafeTools)
             put("autoApproveBash", state.autoApproveBash)
+            put("autoInjectMemory", state.autoInjectMemory)
+            put("enabledToolsets", org.json.JSONArray(state.enabledToolsets.sorted()))
+            put("pinnedProjectPaths", org.json.JSONArray(state.pinnedProjectPaths.sorted()))
             put("activeProviderId", state.activeProviderId)
             put("activeModelId", state.activeModelId)
             put("egress", JSONObject().apply {
@@ -219,6 +261,20 @@ class ProviderPreferences(private val context: Context) {
             }
             if (obj.has("terminalFollowsTheme")) {
                 setTerminalFollowsTheme(obj.optBoolean("terminalFollowsTheme"))
+                applied++
+            }
+            if (obj.has("autoInjectMemory")) {
+                setAutoInjectMemory(obj.optBoolean("autoInjectMemory"))
+                applied++
+            }
+            obj.optJSONArray("enabledToolsets")?.let { arr ->
+                val parsed = (0 until arr.length()).mapNotNull { i -> arr.optString(i).takeIf { it.isNotBlank() } }.toSet()
+                setEnabledToolsets(parsed)
+                applied++
+            }
+            obj.optJSONArray("pinnedProjectPaths")?.let { arr ->
+                val parsed = (0 until arr.length()).mapNotNull { i -> arr.optString(i).takeIf { it.isNotBlank() } }.toSet()
+                setPinnedProjectPaths(parsed)
                 applied++
             }
             if (obj.has("autoApproveSafeTools") || obj.has("autoApproveBash")) {

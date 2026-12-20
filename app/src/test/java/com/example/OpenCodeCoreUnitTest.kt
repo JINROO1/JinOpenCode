@@ -1823,7 +1823,12 @@ class OpenCodeCoreUnitTest {
         com.example.agent.AgentToolsets.ALL_TOOLSETS.flatMap { it.toolNames }.forEach { toolName ->
             assertTrue("Falta esquema para $toolName", allToolsJson.contains("\"$toolName\""))
         }
+        assertTrue(com.example.agent.AgentToolsets.estimatedExtraTokens() >= 26 * 100)
+        com.example.agent.AgentToolsets.setEnabledToolsets(setOf("git_advanced", "nonexistent"))
+        assertEquals(setOf("git_advanced"), com.example.agent.AgentToolsets.getEnabledToolsets())
+        assertTrue(com.example.agent.AgentToolsets.estimatedExtraTokens() > 0)
         com.example.agent.AgentToolsets.disable("all")
+        assertEquals(0, com.example.agent.AgentToolsets.estimatedExtraTokens())
 
         fileA.delete()
         fileB.delete()
