@@ -193,7 +193,7 @@ fun DebianTerminalPane(
                     items(lines, key = { it.id }) { line ->
                         val baseColor = when {
                             line.isError -> StatusError
-                            line.isSystem -> OpenCodePlanBlue
+                            line.isSystem -> palette.secondaryAccent
                             else -> DiffAddedText.copy(alpha = 0.92f)
                         }
                         val annotated = remember(line, baseColor) {

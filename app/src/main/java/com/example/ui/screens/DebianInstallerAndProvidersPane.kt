@@ -1950,9 +1950,9 @@ private fun ThemeSelectorCard(
                 )
             }
             StatusPill(
-                label = if (activePreset.isAmoled) "AMOLED" else activePreset.displayName,
-                fg = palette.primaryAccent,
-                bg = palette.primaryContainer
+                text = if (activePreset.isAmoled) "AMOLED" else activePreset.displayName,
+                color = palette.primaryAccent,
+                container = palette.primaryContainer
             )
         }
         Row(
@@ -1962,23 +1962,23 @@ private fun ThemeSelectorCard(
             SelectablePill(
                 label = "Todos (${allPresets.size})",
                 selected = filterMode == "ALL",
-                accentColor = palette.primaryAccent,
-                containerColor = palette.primaryContainer,
-                onClick = { filterMode = "ALL" }
+                onClick = { filterMode = "ALL" },
+                selectedColor = palette.primaryAccent,
+                selectedContainer = palette.primaryContainer
             )
             SelectablePill(
                 label = "AMOLED ($amoledCount)",
                 selected = filterMode == "AMOLED",
-                accentColor = palette.primaryAccent,
-                containerColor = palette.primaryContainer,
-                onClick = { filterMode = "AMOLED" }
+                onClick = { filterMode = "AMOLED" },
+                selectedColor = palette.primaryAccent,
+                selectedContainer = palette.primaryContainer
             )
             SelectablePill(
                 label = "Clásicos ($classicCount)",
                 selected = filterMode == "CLASSIC",
-                accentColor = palette.secondaryAccent,
-                containerColor = palette.secondaryContainer,
-                onClick = { filterMode = "CLASSIC" }
+                onClick = { filterMode = "CLASSIC" },
+                selectedColor = palette.secondaryAccent,
+                selectedContainer = palette.secondaryContainer
             )
         }
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

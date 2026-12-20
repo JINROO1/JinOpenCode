@@ -268,7 +268,7 @@ fun DiffAndFilesPane(
                     Icon(
                         imageVector = Icons.Default.Add,
                         contentDescription = "Crear archivo nuevo",
-                        tint = OpenCodeAmber,
+                        tint = palette.primaryAccent,
                         modifier = Modifier.size(20.dp)
                     )
                 }
