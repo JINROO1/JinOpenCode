@@ -4009,8 +4009,7 @@ private fun ToolchainInstallerCard(
                                 onClick = {
                                     copyPlainTextToClipboard(
                                         context,
-                                        toolchainState.logLines.joinToString("
-")
+                                        toolchainState.logLines.joinToString("\n")
                                     )
                                 },
                                 modifier = Modifier.size(26.dp)
@@ -4045,8 +4044,7 @@ private fun ToolchainInstallerCard(
                                     .verticalScroll(logScrollState)
                             ) {
                                 Text(
-                                    text = toolchainState.logLines.joinToString("
-"),
+                                    text = toolchainState.logLines.joinToString("\n"),
                                     fontFamily = JetBrainsMonoFamily,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = TextSecondary
