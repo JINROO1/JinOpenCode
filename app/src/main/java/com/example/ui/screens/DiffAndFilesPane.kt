@@ -69,12 +69,7 @@ import com.example.ui.theme.DiffRemovedBg
 import com.example.ui.theme.DiffRemovedGutter
 import com.example.ui.theme.DiffRemovedText
 import com.example.ui.theme.JetBrainsMonoFamily
-import com.example.ui.theme.ObsidianBg
-import com.example.ui.theme.ObsidianBorder
-import com.example.ui.theme.ObsidianSurface
-import com.example.ui.theme.ObsidianSurfaceElevated
-import com.example.ui.theme.OpenCodeAmber
-import com.example.ui.theme.OpenCodePlanBlue
+import com.example.ui.theme.LocalOpenCodePalette
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
@@ -94,6 +89,7 @@ fun DiffAndFilesPane(
     onClearGitDiff: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val palette = LocalOpenCodePalette.current
     var showFilesTree by rememberSaveable { mutableStateOf(false) }
     var showCreateFileDialog by rememberSaveable { mutableStateOf(false) }
     var newFilePath by rememberSaveable { mutableStateOf("") }
@@ -102,7 +98,7 @@ fun DiffAndFilesPane(
     if (showCreateFileDialog) {
         AlertDialog(
             onDismissRequest = { showCreateFileDialog = false },
-            containerColor = ObsidianSurface,
+            containerColor = palette.surface,
             title = { Text("Crear archivo en workspace", color = TextPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -113,8 +109,8 @@ fun DiffAndFilesPane(
                         label = { Text("Ruta relativa") },
                         placeholder = { Text("src/nuevo.py") },
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = OpenCodeAmber,
-                            unfocusedBorderColor = ObsidianBorder,
+                            focusedBorderColor = palette.primaryAccent,
+                            unfocusedBorderColor = palette.border,
                             focusedTextColor = TextPrimary,
                             unfocusedTextColor = TextPrimary
                         ),
@@ -129,8 +125,8 @@ fun DiffAndFilesPane(
                         maxLines = 8,
                         label = { Text("Contenido inicial (opcional)") },
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = OpenCodeAmber,
-                            unfocusedBorderColor = ObsidianBorder,
+                            focusedBorderColor = palette.primaryAccent,
+                            unfocusedBorderColor = palette.border,
                             focusedTextColor = TextPrimary,
                             unfocusedTextColor = TextPrimary
                         ),
@@ -150,7 +146,7 @@ fun DiffAndFilesPane(
                         }
                     },
                     enabled = newFilePath.isNotBlank(),
-                    colors = ButtonDefaults.buttonColors(containerColor = OpenCodeAmber, contentColor = ObsidianBg)
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.primaryAccent, contentColor = palette.bg)
                 ) {
                     Text("Crear")
                 }
@@ -166,7 +162,7 @@ fun DiffAndFilesPane(
     if (gitDiffOutput != null) {
         AlertDialog(
             onDismissRequest = onClearGitDiff,
-            containerColor = ObsidianSurface,
+            containerColor = palette.surface,
             title = { Text("Git Status & Diff", color = TextPrimary) },
             text = {
                 SelectionContainer {
@@ -184,7 +180,7 @@ fun DiffAndFilesPane(
             confirmButton = {
                 Button(
                     onClick = onRefreshGitDiff,
-                    colors = ButtonDefaults.buttonColors(containerColor = OpenCodePlanBlue, contentColor = ObsidianBg)
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.secondaryAccent, contentColor = palette.bg)
                 ) {
                     Text("Actualizar")
                 }
@@ -200,12 +196,12 @@ fun DiffAndFilesPane(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(ObsidianBg)
+            .background(palette.bg)
     ) {
         // Sub-header switcher between Diffs and File Tree
         Surface(
-            color = ObsidianSurface,
-            border = BorderStroke(1.dp, ObsidianBorder),
+            color = palette.surface,
+            border = BorderStroke(1.dp, palette.border),
             modifier = Modifier.fillMaxWidth()
         ) {
             Row(
@@ -216,8 +212,8 @@ fun DiffAndFilesPane(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Surface(
-                    color = if (!showFilesTree) ObsidianSurfaceElevated else Color.Transparent,
-                    border = BorderStroke(1.dp, if (!showFilesTree) OpenCodeAmber else ObsidianBorder),
+                    color = if (!showFilesTree) palette.surfaceElevated else Color.Transparent,
+                    border = BorderStroke(1.dp, if (!showFilesTree) palette.primaryAccent else palette.border),
                     shape = RoundedCornerShape(8.dp),
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
@@ -227,15 +223,15 @@ fun DiffAndFilesPane(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Default.Difference, contentDescription = null, tint = OpenCodeAmber, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Default.Difference, contentDescription = null, tint = palette.primaryAccent, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Diffs (${diffs.size})", style = MaterialTheme.typography.labelMedium, color = TextPrimary)
                     }
                 }
 
                 Surface(
-                    color = if (showFilesTree) ObsidianSurfaceElevated else Color.Transparent,
-                    border = BorderStroke(1.dp, if (showFilesTree) OpenCodePlanBlue else ObsidianBorder),
+                    color = if (showFilesTree) palette.surfaceElevated else Color.Transparent,
+                    border = BorderStroke(1.dp, if (showFilesTree) palette.secondaryAccent else palette.border),
                     shape = RoundedCornerShape(8.dp),
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
@@ -245,7 +241,7 @@ fun DiffAndFilesPane(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Default.Folder, contentDescription = null, tint = OpenCodePlanBlue, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Default.Folder, contentDescription = null, tint = palette.secondaryAccent, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Archivos (${workspaceFiles.size})", style = MaterialTheme.typography.labelMedium, color = TextPrimary)
                     }
@@ -260,7 +256,7 @@ fun DiffAndFilesPane(
                     Icon(
                         imageVector = Icons.Default.Code,
                         contentDescription = "Ver git status y diff",
-                        tint = OpenCodePlanBlue,
+                        tint = palette.secondaryAccent,
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -313,8 +309,8 @@ fun DiffAndFilesPane(
                 } else {
                     items(workspaceFiles, key = { it.debianPath }) { entry ->
                         Surface(
-                            color = ObsidianSurface,
-                            border = BorderStroke(1.dp, ObsidianBorder),
+                            color = palette.surface,
+                            border = BorderStroke(1.dp, palette.border),
                             shape = RoundedCornerShape(8.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -327,7 +323,7 @@ fun DiffAndFilesPane(
                                 Icon(
                                     imageVector = if (entry.isDirectory) Icons.Default.Folder else Icons.Default.Description,
                                     contentDescription = null,
-                                    tint = if (entry.isDirectory) OpenCodeAmber else OpenCodePlanBlue,
+                                    tint = if (entry.isDirectory) palette.primaryAccent else palette.secondaryAccent,
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(Modifier.width(10.dp))
@@ -380,11 +376,12 @@ private fun UnifiedDiffCard(
     diff: DiffRecordEntity,
     onRevert: () -> Unit
 ) {
+    val palette = LocalOpenCodePalette.current
     val lines = remember(diff.unifiedDiff) { UnifiedDiffGenerator.parseUnifiedDiff(diff.unifiedDiff) }
 
     Surface(
-        color = ObsidianSurface,
-        border = BorderStroke(1.dp, ObsidianBorder),
+        color = palette.surface,
+        border = BorderStroke(1.dp, palette.border),
         shape = RoundedCornerShape(10.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -392,7 +389,7 @@ private fun UnifiedDiffCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(ObsidianSurfaceElevated)
+                    .background(palette.surfaceElevated)
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -423,18 +420,18 @@ private fun UnifiedDiffCard(
                 if (!diff.reverted) {
                     OutlinedButton(
                         onClick = onRevert,
-                        border = BorderStroke(1.dp, ObsidianBorder),
+                        border = BorderStroke(1.dp, palette.border),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                         modifier = Modifier.testTag("revert_diff_button")
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.Undo,
                             contentDescription = "Revertir cambio",
-                            tint = OpenCodeAmber,
+                            tint = palette.primaryAccent,
                             modifier = Modifier.size(14.dp)
                         )
                         Spacer(Modifier.width(4.dp))
-                        Text("Revertir", style = MaterialTheme.typography.labelSmall, color = OpenCodeAmber)
+                        Text("Revertir", style = MaterialTheme.typography.labelSmall, color = palette.primaryAccent)
                     }
                 } else {
                     Text(
@@ -460,17 +457,18 @@ private fun UnifiedDiffCard(
 
 @Composable
 private fun DiffCodeRow(line: DiffLine) {
+    val palette = LocalOpenCodePalette.current
     val bgColor = when (line.type) {
         DiffLineType.ADDED -> DiffAddedBg
         DiffLineType.REMOVED -> DiffRemovedBg
         DiffLineType.HUNK_HEADER -> DiffHunkHeaderBg
-        DiffLineType.CONTEXT -> ObsidianBg
+        DiffLineType.CONTEXT -> palette.bg
     }
     val gutterColor = when (line.type) {
         DiffLineType.ADDED -> DiffAddedGutter
         DiffLineType.REMOVED -> DiffRemovedGutter
         DiffLineType.HUNK_HEADER -> DiffHunkHeaderBg
-        DiffLineType.CONTEXT -> ObsidianSidebarGutter
+        DiffLineType.CONTEXT -> palette.sidebar
     }
     val textColor = when (line.type) {
         DiffLineType.ADDED -> DiffAddedText
@@ -515,19 +513,18 @@ private fun DiffCodeRow(line: DiffLine) {
     }
 }
 
-private val ObsidianSidebarGutter = Color(0xFF101318)
-
 @Composable
 private fun FileContentPreviewCard(
     path: String,
     content: String,
     onClose: () -> Unit
 ) {
+    val palette = LocalOpenCodePalette.current
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(ObsidianSurfaceElevated)
+                .background(palette.surfaceElevated)
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -546,7 +543,7 @@ private fun FileContentPreviewCard(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .background(ObsidianBg)
+                .background(palette.bg)
                 .horizontalScroll(rememberScrollState()),
             contentPadding = PaddingValues(12.dp)
         ) {
@@ -566,9 +563,10 @@ private fun FileContentPreviewCard(
 
 @Composable
 private fun EmptyDiffOrFileNotice(title: String, subtitle: String) {
+    val palette = LocalOpenCodePalette.current
     Surface(
-        color = ObsidianSurface,
-        border = BorderStroke(1.dp, ObsidianBorder),
+        color = palette.surface,
+        border = BorderStroke(1.dp, palette.border),
         shape = RoundedCornerShape(10.dp),
         modifier = Modifier.fillMaxWidth()
     ) {

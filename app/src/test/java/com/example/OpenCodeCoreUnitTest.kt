@@ -284,6 +284,17 @@ class OpenCodeCoreUnitTest {
         val tokyo = paletteForPreset(OpenCodeThemePreset.TOKYO_NIGHT.name)
         val nord = paletteForPreset(OpenCodeThemePreset.NORD.name)
         assertTrue(tokyo.bg != nord.bg)
+
+        val amoledPresets = OpenCodeThemePreset.entries.filter { it.isAmoled }
+        assertTrue(amoledPresets.size >= 7)
+        amoledPresets.forEach { preset ->
+            val p = paletteForPreset(preset.name)
+            assertEquals("AMOLED bg must be pure black for ${preset.name}", androidx.compose.ui.graphics.Color.Black, p.bg)
+            assertEquals("AMOLED sidebar must be pure black for ${preset.name}", androidx.compose.ui.graphics.Color.Black, p.sidebar)
+            assertTrue("AMOLED border must stand out from black for ${preset.name}", p.border != androidx.compose.ui.graphics.Color.Black)
+        }
+        val distinctAccents = OpenCodeThemePreset.entries.map { paletteForPreset(it.name).primaryAccent }.toSet()
+        assertEquals(OpenCodeThemePreset.entries.size, distinctAccents.size)
     }
 
     @Test

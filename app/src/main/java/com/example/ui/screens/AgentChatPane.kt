@@ -120,14 +120,8 @@ import com.example.ui.PendingPermissionPrompt
 import com.example.ui.PermissionDecision
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalOpenCodePalette
-import com.example.ui.theme.ObsidianBg
-import com.example.ui.theme.ObsidianBorder
-import com.example.ui.theme.ObsidianSurface
-import com.example.ui.theme.ObsidianSurfaceElevated
 import com.example.ui.theme.OpenCodeAmber
-import com.example.ui.theme.OpenCodeAmberContainer
 import com.example.ui.theme.OpenCodePlanBlue
-import com.example.ui.theme.OpenCodePlanContainer
 import com.example.ui.theme.StatusError
 import com.example.ui.theme.StatusSuccess
 import com.example.ui.theme.StatusWarning
@@ -734,8 +728,8 @@ fun AgentChatPane(
 
         // Composer
         Surface(
-            color = ObsidianSurface,
-            border = BorderStroke(1.dp, ObsidianBorder),
+            color = palette.surface,
+            border = BorderStroke(1.dp, palette.border),
             shape = RoundedCornerShape(12.dp),
             modifier = Modifier
                 .fillMaxWidth()
@@ -820,7 +814,7 @@ fun AgentChatPane(
                         enabled = canSend,
                         modifier = Modifier
                             .background(
-                                if (canSend) accent else ObsidianSurfaceElevated,
+                                if (canSend) accent else palette.surfaceElevated,
                                 CircleShape
                             )
                             .testTag("send_prompt_button")
@@ -828,7 +822,7 @@ fun AgentChatPane(
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.Send,
                             contentDescription = "Enviar instrucción",
-                            tint = if (canSend) ObsidianBg else TextMuted,
+                            tint = if (canSend) palette.bg else TextMuted,
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -975,22 +969,23 @@ private fun AgentEmptyWelcomeCard(
     onOpenDebianTab: () -> Unit,
     onOpenProvidersTab: () -> Unit
 ) {
+    val palette = LocalOpenCodePalette.current
     Surface(
-        color = ObsidianSurface,
-        border = BorderStroke(1.dp, ObsidianBorder),
+        color = palette.surface,
+        border = BorderStroke(1.dp, palette.border),
         shape = RoundedCornerShape(12.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(18.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Surface(
-                    color = if (mode == AgentMode.BUILD) OpenCodeAmberContainer else OpenCodePlanContainer,
+                    color = if (mode == AgentMode.BUILD) palette.primaryContainer else palette.secondaryContainer,
                     shape = RoundedCornerShape(8.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.Code,
                         contentDescription = null,
-                        tint = if (mode == AgentMode.BUILD) OpenCodeAmber else OpenCodePlanBlue,
+                        tint = if (mode == AgentMode.BUILD) palette.primaryAccent else palette.secondaryAccent,
                         modifier = Modifier
                             .padding(8.dp)
                             .size(22.dp)
@@ -1024,7 +1019,7 @@ private fun AgentEmptyWelcomeCard(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
                     onClick = onOpenDebianTab,
-                    border = BorderStroke(1.dp, ObsidianBorder),
+                    border = BorderStroke(1.dp, palette.border),
                     modifier = Modifier.testTag("welcome_debian_button")
                 ) {
                     Icon(Icons.Default.Terminal, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -1033,7 +1028,7 @@ private fun AgentEmptyWelcomeCard(
                 }
                 OutlinedButton(
                     onClick = onOpenProvidersTab,
-                    border = BorderStroke(1.dp, ObsidianBorder),
+                    border = BorderStroke(1.dp, palette.border),
                     modifier = Modifier.testTag("welcome_models_button")
                 ) {
                     Text("Modelos gratis", style = MaterialTheme.typography.labelMedium)
@@ -1056,8 +1051,8 @@ private fun AgentEmptyWelcomeCard(
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 starters.forEach { prompt ->
                     Surface(
-                        color = ObsidianSurfaceElevated,
-                        border = BorderStroke(1.dp, ObsidianBorder),
+                        color = palette.surfaceElevated,
+                        border = BorderStroke(1.dp, palette.border),
                         shape = RoundedCornerShape(8.dp),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1350,7 +1345,7 @@ private fun MarkdownMessageBody(text: String) {
                 is MarkdownSegment.CodeBlock -> {
                     var codeExpanded by remember(seg.code) { mutableStateOf(seg.code.lineSequence().count() <= 24) }
                     Surface(
-                        color = ObsidianBg,
+                        color = palette.bg,
                         border = BorderStroke(1.dp, palette.border),
                         shape = RoundedCornerShape(8.dp),
                         modifier = Modifier.fillMaxWidth()
@@ -1755,14 +1750,15 @@ private fun AgentActivityTimeline(records: List<ToolCallUiRecord>) {
 @Suppress("DEPRECATION")
 @Composable
 private fun ToolExecutionCard(record: ToolCallUiRecord, modifier: Modifier = Modifier) {
+    val palette = LocalOpenCodePalette.current
     val clipboard = LocalClipboardManager.current
     var expanded by rememberSaveable(record.id) { mutableStateOf(false) }
 
     Surface(
-        color = ObsidianBg,
+        color = palette.bg,
         border = BorderStroke(
             1.dp,
-            if (record.isError) StatusError.copy(alpha = 0.5f) else ObsidianBorder
+            if (record.isError) StatusError.copy(alpha = 0.5f) else palette.border
         ),
         shape = RoundedCornerShape(8.dp),
         modifier = modifier
@@ -1845,7 +1841,7 @@ private fun ReasoningSummaryCard(summary: String, testTag: String = "reasoning_s
     val palette = LocalOpenCodePalette.current
     var expanded by rememberSaveable(testTag) { mutableStateOf(false) }
     Surface(
-        color = ObsidianBg,
+        color = palette.bg,
         border = BorderStroke(1.dp, palette.border),
         shape = RoundedCornerShape(8.dp),
         modifier = Modifier
@@ -1886,16 +1882,17 @@ private fun StreamingAssistantCard(
     activeToolBanner: String?,
     mode: AgentMode
 ) {
-    val accent = if (mode == AgentMode.BUILD) OpenCodeAmber else OpenCodePlanBlue
+    val palette = LocalOpenCodePalette.current
+    val accent = if (mode == AgentMode.BUILD) palette.primaryAccent else palette.secondaryAccent
     val stageText = activeToolBanner.orEmpty().lowercase(Locale.ROOT)
     val isPermissionStage = stageText.contains("permiso") || stageText.contains("aprobación") || stageText.contains("confirmación")
     val isRetryStage = stageText.contains("reintent") || stageText.contains("reanudando") || stageText.contains("rotando")
     val isCompactStage = stageText.contains("compact") || stageText.contains("contexto")
     val isToolStage = stageText.contains("ejecutando") || stageText.contains("herramienta")
     val stageColor = when {
-        isPermissionStage -> OpenCodeAmber
+        isPermissionStage -> palette.primaryAccent
         isRetryStage -> StatusWarning
-        isCompactStage -> OpenCodePlanBlue
+        isCompactStage -> palette.secondaryAccent
         isToolStage -> accent
         else -> StatusSuccess
     }
@@ -1907,7 +1904,7 @@ private fun StreamingAssistantCard(
         else -> Icons.Default.SmartToy
     }
     Surface(
-        color = ObsidianSurface,
+        color = palette.surface,
         border = BorderStroke(1.dp, accent.copy(alpha = 0.6f)),
         shape = RoundedCornerShape(10.dp),
         modifier = Modifier.fillMaxWidth()
@@ -1945,7 +1942,7 @@ private fun StreamingAssistantCard(
             Spacer(Modifier.height(6.dp))
             LinearProgressIndicator(
                 color = stageColor,
-                trackColor = ObsidianBg,
+                trackColor = palette.bg,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(2.dp)
@@ -1971,9 +1968,10 @@ private fun PermissionApprovalCard(
     prompt: PendingPermissionPrompt,
     onResolve: (PermissionDecision) -> Unit
 ) {
+    val palette = LocalOpenCodePalette.current
     Surface(
-        color = OpenCodeAmberContainer,
-        border = BorderStroke(1.dp, OpenCodeAmber),
+        color = palette.primaryContainer,
+        border = BorderStroke(1.dp, palette.primaryAccent),
         shape = RoundedCornerShape(10.dp),
         modifier = Modifier
             .fillMaxWidth()
@@ -1984,7 +1982,7 @@ private fun PermissionApprovalCard(
                 Icon(
                     imageVector = Icons.Default.Security,
                     contentDescription = "Permiso requerido",
-                    tint = OpenCodeAmber,
+                    tint = palette.primaryAccent,
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(Modifier.width(8.dp))
@@ -2005,7 +2003,7 @@ private fun PermissionApprovalCard(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
                     onClick = { onResolve(PermissionDecision.ALLOW_ONCE) },
-                    colors = ButtonDefaults.buttonColors(containerColor = OpenCodeAmber, contentColor = ObsidianBg),
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.primaryAccent, contentColor = palette.bg),
                     modifier = Modifier.testTag("permission_allow_once")
                 ) {
                     Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -2014,9 +2012,9 @@ private fun PermissionApprovalCard(
                 }
                 OutlinedButton(
                     onClick = { onResolve(PermissionDecision.ALLOW_ALWAYS_BASH) },
-                    border = BorderStroke(1.dp, OpenCodeAmber.copy(alpha = 0.6f))
+                    border = BorderStroke(1.dp, palette.primaryAccent.copy(alpha = 0.6f))
                 ) {
-                    Text("Siempre", style = MaterialTheme.typography.labelMedium, color = OpenCodeAmber)
+                    Text("Siempre", style = MaterialTheme.typography.labelMedium, color = palette.primaryAccent)
                 }
                 OutlinedButton(
                     onClick = { onResolve(PermissionDecision.DENY) },
@@ -2031,12 +2029,13 @@ private fun PermissionApprovalCard(
 
 @Composable
 private fun AgentTodosBannerCard(todos: List<AgentTodoItem>) {
+    val palette = LocalOpenCodePalette.current
     var expanded by rememberSaveable { mutableStateOf(true) }
     val completedCount = todos.count { it.status == "completed" }
 
     Surface(
-        color = ObsidianSurface,
-        border = BorderStroke(1.dp, ObsidianBorder),
+        color = palette.surface,
+        border = BorderStroke(1.dp, palette.border),
         shape = RoundedCornerShape(10.dp),
         modifier = Modifier
             .fillMaxWidth()
@@ -2112,6 +2111,7 @@ private fun AttachedImageChip(
     base64: String,
     onRemove: () -> Unit
 ) {
+    val palette = LocalOpenCodePalette.current
     val bmp = remember(base64) {
         runCatching {
             val bytes = Base64.decode(base64, Base64.DEFAULT)
@@ -2119,8 +2119,8 @@ private fun AttachedImageChip(
         }.getOrNull()
     }
     Surface(
-        color = ObsidianSurfaceElevated,
-        border = BorderStroke(1.dp, ObsidianBorder),
+        color = palette.surfaceElevated,
+        border = BorderStroke(1.dp, palette.border),
         shape = RoundedCornerShape(8.dp)
     ) {
         Row(
@@ -2154,11 +2154,12 @@ private fun AgentQuestionCard(
     prompt: PendingAgentQuestion,
     onAnswer: (String) -> Unit
 ) {
+    val palette = LocalOpenCodePalette.current
     var customAnswer by rememberSaveable(prompt.question) { mutableStateOf("") }
 
     Surface(
-        color = OpenCodePlanContainer,
-        border = BorderStroke(1.dp, OpenCodePlanBlue),
+        color = palette.secondaryContainer,
+        border = BorderStroke(1.dp, palette.secondaryAccent),
         shape = RoundedCornerShape(10.dp),
         modifier = Modifier
             .fillMaxWidth()
@@ -2170,7 +2171,7 @@ private fun AgentQuestionCard(
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.HelpOutline,
                     contentDescription = "Pregunta del agente",
-                    tint = OpenCodePlanBlue,
+                    tint = palette.secondaryAccent,
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(Modifier.width(8.dp))
@@ -2187,9 +2188,9 @@ private fun AgentQuestionCard(
                 prompt.options.forEach { opt ->
                     OutlinedButton(
                         onClick = { onAnswer(opt) },
-                        border = BorderStroke(1.dp, OpenCodePlanBlue.copy(alpha = 0.7f))
+                        border = BorderStroke(1.dp, palette.secondaryAccent.copy(alpha = 0.7f))
                     ) {
-                        Text(opt, style = MaterialTheme.typography.labelMedium, color = OpenCodePlanBlue)
+                        Text(opt, style = MaterialTheme.typography.labelMedium, color = palette.secondaryAccent)
                     }
                 }
             }
@@ -2200,8 +2201,8 @@ private fun AgentQuestionCard(
                     placeholder = { Text("O escribe una respuesta personalizada...", style = MaterialTheme.typography.bodySmall, color = TextMuted) },
                     singleLine = true,
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = OpenCodePlanBlue,
-                        unfocusedBorderColor = ObsidianBorder,
+                        focusedBorderColor = palette.secondaryAccent,
+                        unfocusedBorderColor = palette.border,
                         focusedTextColor = TextPrimary,
                         unfocusedTextColor = TextPrimary
                     ),
@@ -2211,7 +2212,7 @@ private fun AgentQuestionCard(
                 Button(
                     onClick = { if (customAnswer.isNotBlank()) onAnswer(customAnswer) },
                     enabled = customAnswer.isNotBlank(),
-                    colors = ButtonDefaults.buttonColors(containerColor = OpenCodePlanBlue, contentColor = ObsidianBg)
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.secondaryAccent, contentColor = palette.bg)
                 ) {
                     Text("Responder", style = MaterialTheme.typography.labelMedium)
                 }
@@ -2225,9 +2226,10 @@ private fun RateLimitRotationCard(
     prompt: PendingRateLimitRotation,
     onResolve: (Boolean) -> Unit
 ) {
+    val palette = LocalOpenCodePalette.current
     Surface(
-        color = OpenCodeAmberContainer,
-        border = BorderStroke(1.dp, OpenCodeAmber),
+        color = palette.primaryContainer,
+        border = BorderStroke(1.dp, palette.primaryAccent),
         shape = RoundedCornerShape(10.dp),
         modifier = Modifier
             .fillMaxWidth()
@@ -2239,7 +2241,7 @@ private fun RateLimitRotationCard(
                 Icon(
                     imageVector = Icons.Default.Warning,
                     contentDescription = "Límite de tasa detectado",
-                    tint = OpenCodeAmber,
+                    tint = palette.primaryAccent,
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(Modifier.width(8.dp))
@@ -2260,14 +2262,14 @@ private fun RateLimitRotationCard(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
                     onClick = { onResolve(true) },
-                    colors = ButtonDefaults.buttonColors(containerColor = OpenCodeAmber, contentColor = ObsidianBg),
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.primaryAccent, contentColor = palette.bg),
                     modifier = Modifier.testTag("rate_limit_rotate_button")
                 ) {
                     Text("Rotar IP y continuar", style = MaterialTheme.typography.labelMedium)
                 }
                 OutlinedButton(
                     onClick = { onResolve(false) },
-                    border = BorderStroke(1.dp, ObsidianBorder)
+                    border = BorderStroke(1.dp, palette.border)
                 ) {
                     Text("Cancelar rotación", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
                 }

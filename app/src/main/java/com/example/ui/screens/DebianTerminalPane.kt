@@ -55,12 +55,7 @@ import com.example.proot.AnsiTerminalBuffer
 import com.example.proot.DeviceCompatibilityReport
 import com.example.ui.theme.DiffAddedText
 import com.example.ui.theme.JetBrainsMonoFamily
-import com.example.ui.theme.ObsidianBg
-import com.example.ui.theme.ObsidianBorder
-import com.example.ui.theme.ObsidianSurface
-import com.example.ui.theme.ObsidianSurfaceElevated
-import com.example.ui.theme.OpenCodeAmber
-import com.example.ui.theme.OpenCodePlanBlue
+import com.example.ui.theme.LocalOpenCodePalette
 import com.example.ui.theme.StatusError
 import com.example.ui.theme.StatusSuccess
 import com.example.ui.theme.TextMuted
@@ -80,6 +75,7 @@ fun DebianTerminalPane(
     onClearTerminal: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val palette = LocalOpenCodePalette.current
     var commandInput by rememberSaveable { mutableStateOf("") }
     val listState = rememberLazyListState()
 
@@ -92,11 +88,11 @@ fun DebianTerminalPane(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(ObsidianBg)
+            .background(palette.bg)
     ) {
         Surface(
-            color = ObsidianSurface,
-            border = BorderStroke(1.dp, ObsidianBorder),
+            color = palette.surface,
+            border = BorderStroke(1.dp, palette.border),
             modifier = Modifier.fillMaxWidth()
         ) {
             Row(
@@ -219,7 +215,7 @@ fun DebianTerminalPane(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(ObsidianSurface)
+                .background(palette.surface)
                 .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 10.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -241,8 +237,8 @@ fun DebianTerminalPane(
             )
             quickTokens.forEach { (label, action) ->
                 Surface(
-                    color = ObsidianSurfaceElevated,
-                    border = BorderStroke(1.dp, ObsidianBorder),
+                    color = palette.surfaceElevated,
+                    border = BorderStroke(1.dp, palette.border),
                     shape = RoundedCornerShape(6.dp),
                     modifier = Modifier.clickable { action() }
                 ) {
@@ -258,8 +254,8 @@ fun DebianTerminalPane(
         }
 
         Surface(
-            color = ObsidianSurface,
-            border = BorderStroke(1.dp, ObsidianBorder),
+            color = palette.surface,
+            border = BorderStroke(1.dp, palette.border),
             modifier = Modifier.fillMaxWidth()
         ) {
             Row(
@@ -272,7 +268,7 @@ fun DebianTerminalPane(
                     text = "$",
                     fontFamily = JetBrainsMonoFamily,
                     style = MaterialTheme.typography.labelLarge,
-                    color = OpenCodeAmber,
+                    color = palette.primaryAccent,
                     modifier = Modifier.padding(end = 6.dp)
                 )
                 OutlinedTextField(
@@ -320,7 +316,7 @@ fun DebianTerminalPane(
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.KeyboardReturn,
                         contentDescription = "Ejecutar comando",
-                        tint = OpenCodeAmber,
+                        tint = palette.primaryAccent,
                         modifier = Modifier.size(20.dp)
                     )
                 }
