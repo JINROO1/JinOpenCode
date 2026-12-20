@@ -1,8 +1,8 @@
 <resources>
-    <string name="app_name">OpenCode</string>
+    <string name="app_name">JinCoder</string>
     <string name="terminal_service_channel_name">Entorno Linux Debian</string>
     <string name="terminal_service_channel_desc">Mantiene activos los procesos PRoot de Debian y las descargas del agente en Android 14-16.</string>
-    <string name="terminal_service_title">OpenCode Debian PRoot activo</string>
+    <string name="terminal_service_title">JinCoder Debian PRoot activo</string>
     <string name="terminal_service_body">Entorno Linux y sesiones del agente ejecutándose en segundo plano.</string>
     <string name="action_new_session">Nueva sesión</string>
     <string name="action_send_prompt">Enviar instrucción</string>

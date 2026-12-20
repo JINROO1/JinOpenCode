@@ -8,7 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const hostSourcePath = path.join(repoRoot, 'app/src/main/java/com/example/agent/PluginHostManager.kt');
+const hostSourcePath = path.join(repoRoot, 'app/src/main/java/dev/jin/coder/agent/PluginHostManager.kt');
 
 function extractEmbeddedHost(kotlinSource) {
   const marker = 'private val NODE_PLUGIN_HOST_SCRIPT = """';

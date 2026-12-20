@@ -1,31 +1,64 @@
-# ProGuard / R8 keep rules for JinOpenCode
-# Note: isMinifyEnabled remains false in app/build.gradle.kts until release keystore
-# setup and full on-device smoke testing are completed.
+# ProGuard / R8 rules for JinCoder (dev.jin.coder)
+# Enabled for release builds (isMinifyEnabled = true, isShrinkResources = true).
 
-# Debug stack traces
+# Preserve readable stack traces for crash diagnostics
 -keepattributes SourceFile,LineNumberTable
 -renamesourcefileattribute SourceFile
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod,RuntimeVisibleAnnotations,RuntimeVisibleParameterAnnotations
+
+# Kotlin metadata (required by Room/Moshi/reflection)
+-keep class kotlin.Metadata { *; }
 
 # Room entities, DAOs & generated implementations
--keep class com.example.data.** { *; }
+-keep class dev.jin.coder.data.** { *; }
 -keep class * extends androidx.room.RoomDatabase { *; }
+-keep @androidx.room.Entity class * { *; }
+-keep @androidx.room.Dao interface * { *; }
 
-# Keep org.json & Kotlin reflection metadata used by coroutines/serialization
+# Android Keystore crypto helper & DataStore
+-keep class dev.jin.coder.data.ApiKeyCipher { *; }
+-keep class androidx.datastore.** { *; }
+
+# Preserve org.json models
 -keep class org.json.** { *; }
--keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
 
-# OkHttp & Okio
+# Coroutines safety
+-dontwarn kotlinx.coroutines.**
+
+# OkHttp, Okio & Retrofit
 -dontwarn okhttp3.**
 -dontwarn okio.**
 -dontwarn javax.annotation.**
 -dontwarn org.conscrypt.**
 -dontwarn org.bouncycastle.**
 -dontwarn org.openjsse.**
+-dontwarn java.beans.**
+-dontwarn org.slf4j.**
+-keepattributes Exceptions
+-keepclassmembers,allowshrinking,allowobfuscation interface * {
+    @retrofit2.http.* <methods>;
+}
+-dontwarn retrofit2.**
 
-# DataStore & Android Keystore crypto helper
--keep class androidx.datastore.** { *; }
--keep class com.example.data.ApiKeyCipher { *; }
+# Moshi & Kotlin codegen adapters
+-keep class com.squareup.moshi.** { *; }
+-keepclassmembers class * {
+    @com.squareup.moshi.* <fields>;
+    @com.squareup.moshi.* <methods>;
+}
+-keep @com.squareup.moshi.JsonClass class * { *; }
+-dontwarn com.squareup.moshi.**
 
-# Local WebView preview & Compose safety
+# Commons Compress & Tukaani XZ (used for Debian rootfs .tar.xz extraction)
+-keep class org.apache.commons.compress.** { *; }
+-dontwarn org.apache.commons.compress.**
+-keep class org.tukaani.xz.** { *; }
+-dontwarn org.tukaani.xz.**
+
+# Firebase AI / AppCheck optional references
+-dontwarn com.google.firebase.**
+-dontwarn com.google.android.gms.**
+
+# Local WebView preview & Compose callbacks
 -keepclassmembers class * extends android.webkit.WebChromeClient { *; }
 -keepclassmembers class * extends android.webkit.WebViewClient { *; }

@@ -1,6 +1,6 @@
 # Sesiones y persistencia
 
-Room es la fuente de estado persistente para sesiones, mensajes, tool records, diffs y snapshots. La capa DAO está en `com.example.data`; conserva IDs estables y contratos serializados por compatibilidad.
+Room es la fuente de estado persistente para sesiones, mensajes, tool records, diffs y snapshots. La capa DAO está en `dev.jin.coder.data`; conserva IDs estables y contratos serializados por compatibilidad.
 
 - `SessionEntity.mode` es String: almacena BUILD/PLAN existentes o el ID de un modo plugin; no cambiarlo a enum sin migración y sin plan para sesiones ya guardadas.
 - Mensajes assistant con tool calls se guardan junto con sus tool outputs; al reconstruir historial conservar orden, `tool_call_id` y nombre de herramienta.

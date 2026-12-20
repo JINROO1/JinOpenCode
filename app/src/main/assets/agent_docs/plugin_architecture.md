@@ -2,7 +2,7 @@
 
 ## Límites y modelo de confianza
 
-JinOpenCode tiene un kernel Android/Compose y un runtime JS/Bun dentro de Debian PRoot. Plugins son código ejecutable, no un sandbox: los archivos JS pueden usar shell y acceso a recursos del usuario. No cargar plugins no confiables sin revisión y autorización. El host —no el plugin— controla permisos de herramientas, persistencia, modo efectivo y renderizado Compose.
+JinCoder tiene un kernel Android/Compose y un runtime JS/Bun dentro de Debian PRoot. Plugins son código ejecutable, no un sandbox: los archivos JS pueden usar shell y acceso a recursos del usuario. No cargar plugins no confiables sin revisión y autorización. El host —no el plugin— controla permisos de herramientas, persistencia, modo efectivo y renderizado Compose.
 
 `PluginHostManager` descubre archivos directos de `.opencode/plugins/`, `.opencode/plugin/` y `/root/.config/opencode/plugins/`, además de paquetes configurados en el array `plugin` de `opencode.json`. Los módulos npm deben estar instalados y resolverse desde el workspace. Recarga con `/plugins` o desde Ajustes → Plugins.
 

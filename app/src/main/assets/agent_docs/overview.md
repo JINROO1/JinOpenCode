@@ -1,13 +1,13 @@
-# Guía interna de JinOpenCode para el agente
+# Guía interna de JinCoder para el agente
 
 Consulta esta documentación bajo demanda con `app_docs(topic)` antes de cambiar código de arquitectura. Cada topic es un contrato mantenido junto con la app; el código y las pruebas siguen siendo la fuente definitiva cuando discrepen.
 
 ## Arquitectura
 
-- Android UI: Jetpack Compose en `com.example.ui` y `com.example.ui.screens`.
+- Android UI: Jetpack Compose en `dev.jin.coder.ui` y `dev.jin.coder.ui.screens`.
 - Coordinación del agente, sesiones, prompts, tool loop y comandos slash: `OpenCodeViewModel`.
-- Contratos y ejecución de herramientas: `com.example.agent.DebianToolExecutor`.
-- Catálogo de schemas y orquestación de proveedores: `com.example.ai.AiRepository` / `OpenCodeToolSchemas`.
+- Contratos y ejecución de herramientas: `dev.jin.coder.agent.DebianToolExecutor`.
+- Catálogo de schemas y orquestación de proveedores: `dev.jin.coder.ai.AiRepository` / `OpenCodeToolSchemas`.
 - Plugins: `PluginHostManager`; ejecuta JS/TS en Node/Bun dentro de Debian por JSON-RPC stdio y suma contribuciones declarativas JSON.
 - Estado de sesión: Room; `SessionEntity.mode` se conserva como String para permitir IDs de modo registrados por plugins sin cambiar el schema de base de datos.
 - Entorno del proyecto: Debian PRoot; las rutas de plugins y módulos npm se resuelven en el workspace Debian activo.
