@@ -256,7 +256,7 @@ class DebianRootfsInstaller(
                     .filter { it.isNotEmpty() }
                     .firstOrNull { line ->
                         val parts = line.split(Regex("\\s+"), limit = 2)
-                        parts.size == 2 && parts[1].trimStart('*', './') == fileName
+                        parts.size == 2 && parts[1].trimStart('*').removePrefix("./") == fileName
                     }
                     ?.substringBefore(' ')
                     ?.takeIf { it.length == 64 && it.all { c -> c in '0'..'9' || c in 'a'..'f' || c in 'A'..'F' } }
