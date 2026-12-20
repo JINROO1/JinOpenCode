@@ -189,6 +189,11 @@ fun OpenCodeWorkspaceShell(
     val toolMetrics by viewModel.toolMetrics.collectAsStateWithLifecycle()
     val queuedPrompts by viewModel.queuedPrompts.collectAsStateWithLifecycle()
     val gitControlState by viewModel.gitControlState.collectAsStateWithLifecycle()
+    val terminalTabs by viewModel.terminalTabs.collectAsStateWithLifecycle()
+    val activeTerminalTabId by viewModel.activeTerminalTabId.collectAsStateWithLifecycle()
+    val activeTerminalLines by viewModel.activeTerminalLines.collectAsStateWithLifecycle()
+    val activeTerminalRunning by viewModel.activeTerminalRunning.collectAsStateWithLifecycle()
+    val activeTerminalCwd by viewModel.activeTerminalCwd.collectAsStateWithLifecycle()
     var showWebPreviewDialog by remember { mutableStateOf(false) }
     var showGitControlDialog by remember { mutableStateOf(false) }
     var pendingCrashReport by remember { mutableStateOf(dev.jin.coder.util.LocalCrashReporter.readPendingCrash(context)) }
@@ -753,9 +758,9 @@ fun OpenCodeWorkspaceShell(
                             onClearGitDiff = { viewModel.clearGitDiffOutput() }
                         )
                         WorkspaceTab.TERMINAL -> DebianTerminalPane(
-                            lines = terminalLines,
-                            isShellRunning = isShellRunning,
-                            workingDir = workingDir,
+                            lines = activeTerminalLines,
+                            isShellRunning = activeTerminalRunning,
+                            workingDir = activeTerminalCwd,
                             compatibilityReport = compatReport,
                             commandHistory = terminalCommandHistory,
                             onStartShell = {
@@ -771,7 +776,12 @@ fun OpenCodeWorkspaceShell(
                             onSendOutputToChat = { snippet -> viewModel.sendTerminalOutputToChat(snippet) },
                             onFixErrorWithAgent = { err -> viewModel.sendErrorToAgentOrQueue("Terminal", err) },
                             onClearTerminal = { viewModel.clearTerminal() },
-                            activeProjectLabel = activeProjectLabel
+                            activeProjectLabel = activeProjectLabel,
+                            terminalTabs = terminalTabs.map { it.id to it.label },
+                            activeTerminalTabId = activeTerminalTabId,
+                            onSelectTerminalTab = { viewModel.selectTerminalTab(it) },
+                            onCreateTerminalTab = { viewModel.createTerminalTab() },
+                            onCloseTerminalTab = { viewModel.closeTerminalTab(it) }
                         )
                         WorkspaceTab.DEBIAN -> DebianSetupPane(
                             debianState = debianState,

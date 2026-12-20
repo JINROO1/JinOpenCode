@@ -56,6 +56,20 @@ class ProotProcessManager(
         _terminalLines.value = emptyList()
     }
 
+    fun stopShellSession() {
+        _isShellRunning.value = false
+        val fd = ptyMasterFd
+        val pid = ptyPid
+        ptyMasterFd = -1
+        ptyPid = -1
+        if (pid > 0) runCatching { NativePtyBridge.killProcess(pid, 15) }
+        if (fd >= 0) runCatching { NativePtyBridge.closeFd(fd) }
+        runCatching { fallbackWriter?.close() }
+        runCatching { fallbackProcess?.destroy() }
+        fallbackWriter = null
+        fallbackProcess = null
+    }
+
     fun resizeTerminal(rows: Int, cols: Int) {
         val safeRows = rows.coerceIn(12, 120)
         val safeCols = cols.coerceIn(40, 240)

@@ -77,7 +77,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -1253,6 +1255,9 @@ fun ProvidersSettingsPane(
                                 onImportJson = onImportSettingsJson
                             )
                         }
+                        item {
+                            AppUpdateCard()
+                        }
                     }
                 }
             }
@@ -1262,6 +1267,66 @@ fun ProvidersSettingsPane(
 
 private fun matchesAny(query: String, vararg keywords: String): Boolean {
     return keywords.any { it.contains(query) || query.contains(it) }
+}
+
+@Composable
+private fun AppUpdateCard() {
+    val palette = LocalOpenCodePalette.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var checking by remember { mutableStateOf(false) }
+    var releaseInfo by remember { mutableStateOf<dev.jin.coder.util.AppReleaseInfo?>(null) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+    val currentVersion = dev.jin.coder.BuildConfig.VERSION_NAME
+
+    Surface(
+        color = palette.surface,
+        border = BorderStroke(1.dp, palette.border),
+        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Acerca de JinCoder v$currentVersion (${dev.jin.coder.BuildConfig.VERSION_CODE})", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+            Text("Consulta si hay una nueva versión publicada en GitHub Releases.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+            Button(
+                onClick = {
+                    checking = true
+                    errorMsg = null
+                    scope.launch {
+                        val res = dev.jin.coder.util.AppUpdateChecker.checkLatestRelease(currentVersion)
+                        res.onSuccess { releaseInfo = it }
+                            .onFailure { errorMsg = it.localizedMessage ?: "No se pudo consultar GitHub Releases." }
+                        checking = false
+                    }
+                },
+                enabled = !checking,
+                colors = ButtonDefaults.buttonColors(containerColor = palette.primaryAccent, contentColor = palette.bg)
+            ) {
+                Text(if (checking) "Comprobando…" else "Buscar actualizaciones")
+            }
+            errorMsg?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = StatusError) }
+            releaseInfo?.let { info ->
+                Text(
+                    text = if (info.isUpdateAvailable) "Disponible: ${info.tagName} (${info.title})" else "Ya tienes la versión más reciente (${info.tagName}).",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (info.isUpdateAvailable) StatusSuccess else TextMuted
+                )
+                if (info.isUpdateAvailable) {
+                    val downloadTarget = info.releaseApkUrl ?: info.htmlUrl
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                context.startActivity(
+                                    android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(downloadTarget))
+                                )
+                            }
+                        },
+                        border = BorderStroke(1.dp, palette.secondaryAccent)
+                    ) { Text("Descargar release", color = palette.secondaryAccent) }
+                }
+            }
+        }
+    }
 }
 
 @Composable

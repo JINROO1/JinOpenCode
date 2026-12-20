@@ -80,6 +80,11 @@ fun DebianTerminalPane(
     onFixErrorWithAgent: ((String) -> Unit)? = null,
     onClearTerminal: () -> Unit,
     activeProjectLabel: String? = null,
+    terminalTabs: List<Pair<Int, String>> = emptyList(),
+    activeTerminalTabId: Int = 1,
+    onSelectTerminalTab: ((Int) -> Unit)? = null,
+    onCreateTerminalTab: (() -> Unit)? = null,
+    onCloseTerminalTab: ((Int) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalOpenCodePalette.current
@@ -100,6 +105,61 @@ fun DebianTerminalPane(
             .fillMaxSize()
             .background(palette.bg)
     ) {
+        if (terminalTabs.isNotEmpty() && onSelectTerminalTab != null && onCreateTerminalTab != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(palette.surface)
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                terminalTabs.forEach { (tabId, label) ->
+                    val isActive = tabId == activeTerminalTabId
+                    Surface(
+                        color = if (isActive) palette.primaryContainer else palette.bg,
+                        border = BorderStroke(1.dp, if (isActive) palette.primaryAccent else palette.border),
+                        shape = RoundedCornerShape(6.dp),
+                        modifier = Modifier.clickable { onSelectTerminalTab(tabId) }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(start = 10.dp, end = if (tabId != 1) 4.dp else 10.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = label,
+                                fontFamily = JetBrainsMonoFamily,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isActive) palette.primaryAccent else TextSecondary
+                            )
+                            if (tabId != 1 && onCloseTerminalTab != null) {
+                                Text(
+                                    text = "×",
+                                    color = TextMuted,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.clickable { onCloseTerminalTab(tabId) }.padding(horizontal = 4.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+                Surface(
+                    color = palette.surfaceElevated,
+                    border = BorderStroke(1.dp, palette.border),
+                    shape = RoundedCornerShape(6.dp),
+                    modifier = Modifier.clickable { onCreateTerminalTab() }
+                ) {
+                    Text(
+                        text = "+ Nueva",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.secondaryAccent,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+        }
         Surface(
             color = palette.surface,
             border = BorderStroke(1.dp, palette.border),

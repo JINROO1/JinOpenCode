@@ -2015,4 +2015,12 @@ class OpenCodeCoreUnitTest {
         assertFalse(dev.jin.coder.data.CustomThemeSpec.isValidHex("not-a-hex"))
         assertTrue(dev.jin.coder.data.CustomThemeSpec.isValidHex("#AABBCC"))
     }
+
+    @Test
+    fun testAppUpdateCheckerVersionComparison() {
+        assertTrue(dev.jin.coder.util.AppUpdateChecker.isNewerVersion("1.0.5", "v1.0.12"))
+        assertTrue(dev.jin.coder.util.AppUpdateChecker.isNewerVersion("1.0", "v1.0.1"))
+        assertFalse(dev.jin.coder.util.AppUpdateChecker.isNewerVersion("1.0.12", "v1.0.12"))
+        assertFalse(dev.jin.coder.util.AppUpdateChecker.isNewerVersion("2.0.0", "v1.9.9"))
+    }
 }

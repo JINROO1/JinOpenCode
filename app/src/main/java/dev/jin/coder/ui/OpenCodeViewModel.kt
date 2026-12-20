@@ -354,6 +354,79 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
     private val _gitControlState = MutableStateFlow(dev.jin.coder.ui.screens.GitControlUiState())
     val gitControlState: StateFlow<dev.jin.coder.ui.screens.GitControlUiState> = _gitControlState.asStateFlow()
 
+    // Multi-tab parallel terminal manager (tab 0 reuses primary prootManager for full agent parity)
+    data class TerminalTabMeta(val id: Int, val label: String)
+    private var nextTerminalTabId = 2
+    private val extraTerminals = mutableMapOf<Int, ProotProcessManager>()
+    private val _terminalTabs = MutableStateFlow(listOf(TerminalTabMeta(1, "Term 1")))
+    val terminalTabs: StateFlow<List<TerminalTabMeta>> = _terminalTabs.asStateFlow()
+    private val _activeTerminalTabId = MutableStateFlow(1)
+    val activeTerminalTabId: StateFlow<Int> = _activeTerminalTabId.asStateFlow()
+    private val _extraTermLines = MutableStateFlow<List<dev.jin.coder.proot.AnsiScreenLine>>(emptyList())
+    private val _extraTermRunning = MutableStateFlow(false)
+    private val _extraTermCwd = MutableStateFlow("/root/workspace")
+    private var activeExtraObserverJob: Job? = null
+
+    val activeTerminalLines: StateFlow<List<dev.jin.coder.proot.AnsiScreenLine>> = combine(
+        _activeTerminalTabId, prootManager.terminalLines, _extraTermLines
+    ) { tabId, primary, extra -> if (tabId == 1) primary else extra }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val activeTerminalRunning: StateFlow<Boolean> = combine(
+        _activeTerminalTabId, prootManager.isShellRunning, _extraTermRunning
+    ) { tabId, primary, extra -> if (tabId == 1) primary else extra }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    val activeTerminalCwd: StateFlow<String> = combine(
+        _activeTerminalTabId, prootManager.currentWorkingDir, _extraTermCwd
+    ) { tabId, primary, extra -> if (tabId == 1) primary else extra }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "/root/workspace")
+
+    private fun currentTerminalManager(): ProotProcessManager {
+        val id = _activeTerminalTabId.value
+        return if (id == 1) prootManager else (extraTerminals[id] ?: prootManager)
+    }
+
+    fun selectTerminalTab(tabId: Int) {
+        if (_terminalTabs.value.none { it.id == tabId }) return
+        _activeTerminalTabId.value = tabId
+        activeExtraObserverJob?.cancel()
+        if (tabId != 1) {
+            val mgr = extraTerminals[tabId] ?: return
+            activeExtraObserverJob = viewModelScope.launch {
+                launch { mgr.terminalLines.collect { _extraTermLines.value = it } }
+                launch { mgr.isShellRunning.collect { _extraTermRunning.value = it } }
+                launch { mgr.currentWorkingDir.collect { _extraTermCwd.value = it } }
+            }
+        }
+    }
+
+    fun createTerminalTab() {
+        if (_terminalTabs.value.size >= 5) {
+            _statusToast.value = "Máximo 5 pestañas de terminal simultáneas."
+            return
+        }
+        val newId = nextTerminalTabId++
+        val mgr = ProotProcessManager(getApplication(), installer)
+        extraTerminals[newId] = mgr
+        _terminalTabs.value = _terminalTabs.value + TerminalTabMeta(newId, "Term $newId")
+        selectTerminalTab(newId)
+        viewModelScope.launch {
+            mgr.startInteractiveSession()
+            mgr.sendTerminalInput("cd ${dev.jin.coder.agent.DebianToolExecutor.shellQuote(activeProjectPathDebian())}")
+        }
+    }
+
+    fun closeTerminalTab(tabId: Int) {
+        if (tabId == 1 || _terminalTabs.value.size <= 1) return
+        val mgr = extraTerminals.remove(tabId)
+        mgr?.stopShellSession()
+        _terminalTabs.value = _terminalTabs.value.filterNot { it.id == tabId }
+        if (_activeTerminalTabId.value == tabId) {
+            selectTerminalTab(_terminalTabs.value.first().id)
+        }
+    }
+
     private var activeGenerationJob: Job? = null
     private var githubOAuthJob: Job? = null
 
@@ -3120,7 +3193,7 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun startTerminal() {
-        viewModelScope.launch { prootManager.startInteractiveSession() }
+        viewModelScope.launch { currentTerminalManager().startInteractiveSession() }
     }
 
     fun sendTerminalCommand(cmd: String) {
@@ -3131,7 +3204,7 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                 _terminalCommandHistory.value = (prev + clean).takeLast(50)
             }
         }
-        viewModelScope.launch { prootManager.sendTerminalInput(cmd) }
+        viewModelScope.launch { currentTerminalManager().sendTerminalInput(cmd) }
     }
 
     fun sendTerminalOutputToChat(snippet: String) {
@@ -3144,15 +3217,15 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun sendTerminalControl(ctrlChar: String) {
-        viewModelScope.launch { prootManager.sendControlSignal(ctrlChar) }
+        viewModelScope.launch { currentTerminalManager().sendControlSignal(ctrlChar) }
     }
 
     fun resizeTerminal(rows: Int, cols: Int) {
-        prootManager.resizeTerminal(rows, cols)
+        currentTerminalManager().resizeTerminal(rows, cols)
     }
 
     fun clearTerminal() {
-        prootManager.clearTerminal()
+        currentTerminalManager().clearTerminal()
     }
 
     fun refreshWorkspaceFiles() {

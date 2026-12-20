@@ -84,10 +84,15 @@ jobs:
           grep -q "com.example.proot.NativePtyBridge" app/proguard-rules.pro
 
       - name: Build Debug APK
+        env:
+          VERSION_CODE: ${{ github.run_number }}
+          VERSION_NAME: 1.0.${{ github.run_number }}
         run: ./gradlew :app:assembleDebug --no-daemon
 
       - name: Build Release APK (signed with permanent keystore & R8 enabled)
         env:
+          VERSION_CODE: ${{ github.run_number }}
+          VERSION_NAME: 1.0.${{ github.run_number }}
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
