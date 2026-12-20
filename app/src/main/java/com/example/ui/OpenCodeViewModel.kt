@@ -140,7 +140,7 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
     private val snapshotManager = WorkspaceSnapshotManager(installer, dao)
     private val worktreeManager = GitWorktreeManager(installer, prootManager)
     private val githubOAuthManager = GitHubDeviceOAuthManager()
-    private val toolExecutor = DebianToolExecutor(
+    private val toolExecutor: DebianToolExecutor = DebianToolExecutor(
         installer = installer,
         prootManager = prootManager,
         dao = dao,
