@@ -72,6 +72,9 @@ import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -123,6 +126,7 @@ import dev.jin.coder.ui.theme.FreeBadgeContainer
 import dev.jin.coder.ui.theme.FreeBadgeGreen
 import dev.jin.coder.ui.theme.JetBrainsMonoFamily
 import dev.jin.coder.ui.theme.LocalOpenCodePalette
+import dev.jin.coder.ui.theme.StatusError
 import dev.jin.coder.ui.theme.StatusSuccess
 import dev.jin.coder.ui.theme.StatusWarning
 import dev.jin.coder.ui.theme.TextMuted
@@ -196,6 +200,7 @@ fun OpenCodeWorkspaceShell(
     val activeTerminalCwd by viewModel.activeTerminalCwd.collectAsStateWithLifecycle()
     var showWebPreviewDialog by remember { mutableStateOf(false) }
     var showGitControlDialog by remember { mutableStateOf(false) }
+    val context = LocalContext.current
     var pendingCrashReport by remember { mutableStateOf(dev.jin.coder.util.LocalCrashReporter.readPendingCrash(context)) }
     var pendingExportZipPath by remember { mutableStateOf<String?>(null) }
     val importZipLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
@@ -229,7 +234,6 @@ fun OpenCodeWorkspaceShell(
         limitOverrides = projectConfig.modelLimitOverrides
     )
     val snackbarHostState = remember { SnackbarHostState() }
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var showWorktreeDialog by rememberSaveable { mutableStateOf(false) }
     var worktreeSlugInput by rememberSaveable { mutableStateOf("") }
@@ -466,6 +470,9 @@ fun OpenCodeWorkspaceShell(
             .background(palette.bg)
     ) {
         val isWideDesktopLayout = maxWidth >= 840.dp
+        val isCompactLandscape = maxHeight < 500.dp && maxWidth >= 560.dp
+        val useNavigationRail = !isWideDesktopLayout && (maxWidth >= 600.dp || isCompactLandscape)
+        var splitSideMode by rememberSaveable { mutableStateOf(0) }
         val drawerState = rememberDrawerState(DrawerValue.Closed)
 
         LaunchedEffect(openDrawerSignal) {
@@ -551,7 +558,7 @@ fun OpenCodeWorkspaceShell(
                     )
                 },
                 bottomBar = {
-                    if (!isWideDesktopLayout) {
+                    if (!isWideDesktopLayout && !useNavigationRail) {
                         NavigationBar(
                             containerColor = palette.sidebar,
                             windowInsets = WindowInsets.safeDrawing.only(
@@ -821,6 +828,8 @@ fun OpenCodeWorkspaceShell(
                             onSelectTheme = { presetId -> viewModel.setThemePreset(presetId) },
                             onToggleAmoledHighContrast = { viewModel.setAmoledHighContrastText(it) },
                             onToggleTerminalFollowsTheme = { viewModel.setTerminalFollowsTheme(it) },
+                            onSaveCustomTheme = { spec -> viewModel.saveCustomThemeSpec(spec) },
+                            onToggleBiometricLock = { enabled -> viewModel.setBiometricLockEnabled(enabled) },
                             testingProviderId = testingProviderId,
                             providerTestResults = providerTestResults,
                             onTestProviderConnection = { pId, key, url -> viewModel.testProviderConnection(pId, key, url) },
@@ -916,9 +925,9 @@ fun OpenCodeWorkspaceShell(
                                             onOpenGitControl = { viewModel.loadGitControlState(); showGitControlDialog = true },
                                             onRevertAllDiffs = { viewModel.revertAllActiveDiffs() },
                                             onRefreshFiles = { viewModel.refreshWorkspaceFiles() },
-                                            onOpenFile = { viewModel.openFilePreview(it) },
+                                            onOpenFile = { viewModel.openWorkspaceFile(it) },
                                             onClosePreview = { viewModel.closeFilePreview() },
-                                            onRevertDiff = { viewModel.revertDiff(it) },
+                                            onRevertDiff = { viewModel.revertSpecificDiff(it) },
                                             onCreateFile = { path, content -> viewModel.createWorkspaceFile(path, content) },
                                             onSaveFile = { path, content -> viewModel.saveWorkspaceFile(path, content) },
                                             onRefreshGitDiff = { viewModel.refreshGitDiffStatus() },

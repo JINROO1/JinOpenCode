@@ -732,7 +732,7 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
     fun revertAllActiveDiffs() {
         viewModelScope.launch {
             val activeDiffs = diffRecords.value.filter { !it.reverted }
-            activeDiffs.forEach { diff -> revertDiff(diff) }
+            activeDiffs.forEach { diff -> revertSpecificDiff(diff) }
             if (activeDiffs.isNotEmpty()) {
                 _statusToast.value = "Revirtiendo ${activeDiffs.size} cambio(s)…"
             }
