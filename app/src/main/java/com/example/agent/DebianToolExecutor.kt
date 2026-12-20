@@ -895,33 +895,78 @@ class DebianToolExecutor(
             return updated.joinToString("\n")
         }
 
-        // 3. Coincidencia difusa (Fuzzy block match con tolerancia a variaciones menores si el bloque tiene 3+ líneas)
-        if (searchLines.size >= 3) {
-            var bestIndex = -1
-            var bestScore = 0.0
-            for (i in 0..(contentLines.size - searchLines.size)) {
-                var matches = 0
-                for (j in searchLines.indices) {
-                    val cLine = contentLines[i + j].trim()
-                    val sLine = searchLines[j].trim()
-                    if (cLine == sLine) {
-                        matches++
-                    } else if (cLine.isNotEmpty() && sLine.isNotEmpty() && (cLine.contains(sLine) || sLine.contains(cLine))) {
-                        matches++
+        // 3. Coincidencia difusa (LCS + Dice sobre líneas recortadas; tolera comentarios/líneas extra o ausentes)
+        if (searchLines.size >= 3 && contentLines.size >= 3) {
+            val searchTrimmed = searchLines.map { it.trim() }
+            fun fuzzyLineEqual(a: String, b: String): Boolean {
+                if (a == b) return true
+                return a.isNotEmpty() && b.isNotEmpty() && (a.contains(b) || b.contains(a))
+            }
+            fun lcsCount(sliceTrimmed: List<String>): Int {
+                val k = searchTrimmed.size
+                val dp = IntArray(k + 1)
+                for (cLine in sliceTrimmed) {
+                    var prev = 0
+                    for (j in 0 until k) {
+                        val tmp = dp[j + 1]
+                        if (fuzzyLineEqual(cLine, searchTrimmed[j])) {
+                            dp[j + 1] = prev + 1
+                        } else if (dp[j] > dp[j + 1]) {
+                            dp[j + 1] = dp[j]
+                        }
+                        prev = tmp
                     }
                 }
-                val score = matches.toDouble() / searchLines.size
-                if (score > bestScore) {
-                    bestScore = score
-                    bestIndex = i
+                return dp[k]
+            }
+
+            var bestStart = -1
+            var bestLen = 0
+            var bestDice = 0.0
+            var bestSearchRatio = 0.0
+            val minLen = maxOf(3, searchLines.size - 2)
+            val maxLen = minOf(contentLines.size, searchLines.size + 2)
+            val firstAnchor = searchTrimmed.first()
+
+            for (start in contentLines.indices) {
+                for (len in minLen..maxLen) {
+                    if (start + len > contentLines.size) break
+                    val c0 = contentLines[start].trim()
+                    val c1 = if (len > 1) contentLines[start + 1].trim() else ""
+                    if (!fuzzyLineEqual(c0, firstAnchor) && !fuzzyLineEqual(c1, firstAnchor)) {
+                        continue
+                    }
+                    val sliceTrimmed = (start until start + len).map { contentLines[it].trim() }
+                    val matches = lcsCount(sliceTrimmed)
+                    val searchRatio = matches.toDouble() / searchLines.size
+                    val dice = (2.0 * matches) / (len + searchLines.size)
+                    if (searchRatio >= 0.80 && dice >= 0.80) {
+                        val isBetter = dice > bestDice + 1e-9 ||
+                            (kotlin.math.abs(dice - bestDice) <= 1e-9 && (
+                                searchRatio > bestSearchRatio + 1e-9 ||
+                                    (kotlin.math.abs(searchRatio - bestSearchRatio) <= 1e-9 && (bestLen == 0 || len < bestLen))
+                                ))
+                        if (isBetter) {
+                            bestStart = start
+                            bestLen = len
+                            bestDice = dice
+                            bestSearchRatio = searchRatio
+                        }
+                    }
                 }
             }
 
-            if (bestScore >= 0.80 && bestIndex >= 0) {
+            if (bestStart >= 0 && bestLen > 0) {
                 val updated = contentLines.toMutableList()
                 val replacementLines = newText.trimEnd('\n').split("\n")
-                repeat(searchLines.size) { updated.removeAt(bestIndex) }
-                updated.addAll(bestIndex, replacementLines)
+                val originalIndent = contentLines[bestStart].takeWhile { it.isWhitespace() }
+                val alignedReplacement = if (originalIndent.isNotEmpty() && replacementLines.firstOrNull()?.startsWith(originalIndent) == false) {
+                    replacementLines.map { if (it.isNotBlank()) originalIndent + it.trimStart() else it }
+                } else {
+                    replacementLines
+                }
+                repeat(bestLen) { updated.removeAt(bestStart) }
+                updated.addAll(bestStart, alignedReplacement)
                 return updated.joinToString("\n")
             }
         }
@@ -1127,7 +1172,7 @@ class DebianToolExecutor(
                             additions = diffComp.additions,
                             deletions = diffComp.deletions
                         )
-                        dao.insertDiff(diffEntity)
+                        runCatching { dao.insertDiff(diffEntity) }
                         lastDiffEntity = diffEntity
                         modifiedEntries.add("- $displayPath (+${diffComp.additions} / -${diffComp.deletions})")
                     }

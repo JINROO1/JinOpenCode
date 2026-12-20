@@ -1223,6 +1223,16 @@ class OpenCodeCoreUnitTest {
         installer.initializeQuickWorkspace()
         val proot = ProotProcessManager(app, installer)
         val db = com.example.data.OpenCodeDatabase.getInstance(app)
+        db.agentDao().upsertSession(
+            SessionEntity(
+                id = "test_sess",
+                title = "Test",
+                projectPath = "/root/workspace",
+                mode = AgentMode.BUILD.name,
+                providerId = "bansos",
+                modelId = "deepseek-v4.1-flash-free"
+            )
+        )
         val executor = DebianToolExecutor(installer, proot, db.agentDao())
 
         val testFile1 = File(installer.workspaceDir, "Calculator.kt")
