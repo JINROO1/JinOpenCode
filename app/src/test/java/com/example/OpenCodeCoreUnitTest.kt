@@ -1386,4 +1386,32 @@ class OpenCodeCoreUnitTest {
         assertTrue(extractedFile.exists())
         assertEquals("Hola Mundo", extractedFile.readText())
     }
+
+    @Test
+    fun testSecurityHardeningShellQuoteBearerAndLegacyCipher() {
+        // POSIX single-quote escaping neutralizes command substitution, backticks, and quotes
+        val quoted = DebianToolExecutor.shellQuote("hello 'world' \$(id) `uname`")
+        assertEquals("'hello '\"'\"'world'\"'\"' \$(id) `uname`'", quoted)
+        assertTrue(quoted.startsWith("'") && quoted.endsWith("'"))
+
+        // CSPRNG LAN bearer token format and constant-time comparison
+        val token = com.example.agent.OpenCodeLocalServer.generateSecureToken()
+        assertEquals(32, token.length)
+        assertTrue(token.all { it in '0'..'9' || it in 'a'..'f' })
+        assertTrue(com.example.agent.OpenCodeLocalServer.isBearerAuthorized("Bearer $token", token))
+        assertTrue(com.example.agent.OpenCodeLocalServer.isBearerAuthorized("bearer $token", token))
+        assertFalse(com.example.agent.OpenCodeLocalServer.isBearerAuthorized("Bearer wrong", token))
+        assertFalse(com.example.agent.OpenCodeLocalServer.isBearerAuthorized(token, token))
+        assertFalse(com.example.agent.OpenCodeLocalServer.isBearerAuthorized(null, token))
+
+        // Legacy plaintext API keys remain readable without losing data
+        assertFalse(com.example.data.ApiKeyCipher.isEncrypted("sk-legacy-123"))
+        assertEquals("sk-legacy-123", com.example.data.ApiKeyCipher.decrypt("sk-legacy-123"))
+        assertEquals("", com.example.data.ApiKeyCipher.decrypt(""))
+
+        // PLAN mode blocks built-in mutating tools
+        assertTrue(DebianToolExecutor.PLAN_BLOCKED_BUILTIN_TOOLS.contains("write_file"))
+        assertTrue(DebianToolExecutor.PLAN_BLOCKED_BUILTIN_TOOLS.contains("bash"))
+        assertFalse(DebianToolExecutor.PLAN_BLOCKED_BUILTIN_TOOLS.contains("read_file"))
+    }
 }

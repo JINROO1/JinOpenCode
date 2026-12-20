@@ -142,7 +142,13 @@ class WarpEgressManager(
             }
 
             val directClient = ProxyRouterHolder.buildIsolatedProbeClient(null, connectTimeoutSec = 20, readTimeoutSec = 60)
-            val (tagName, downloadUrl) = resolveLatestUsqueAsset(directClient, assetToken)
+            val assetInfo = resolveLatestUsqueAsset(directClient, assetToken)
+            val tagName = assetInfo.first
+            val downloadUrl = assetInfo.second
+            val expectedSha256 = assetInfo.third
+            if (!downloadUrl.startsWith("https://")) {
+                throw IllegalStateException("URL de descarga insegura (se requiere HTTPS): $downloadUrl")
+            }
 
             _state.value = _state.value.copy(
                 statusMessage = "Descargando usque $tagName ($assetToken)..."
@@ -160,6 +166,25 @@ class WarpEgressManager(
                 val body = resp.body ?: throw IllegalStateException("Archivo ZIP vacío")
                 FileOutputStream(zipFile).use { out ->
                     body.byteStream().copyTo(out)
+                }
+            }
+
+            if (expectedSha256 != null) {
+                val digest = java.security.MessageDigest.getInstance("SHA-256")
+                zipFile.inputStream().buffered().use { input ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read <= 0) break
+                        digest.update(buf, 0, read)
+                    }
+                }
+                val actualSha256 = digest.digest().joinToString("") { "%02x".format(it) }
+                if (!actualSha256.equals(expectedSha256, ignoreCase = true)) {
+                    zipFile.delete()
+                    throw IllegalStateException(
+                        "Verificación SHA-256 fallida para usque $tagName (esperado $expectedSha256, obtenido $actualSha256)"
+                    )
                 }
             }
 
@@ -217,7 +242,7 @@ class WarpEgressManager(
         }
     }
 
-    private fun resolveLatestUsqueAsset(client: okhttp3.OkHttpClient, archToken: String): Pair<String, String> {
+    private fun resolveLatestUsqueAsset(client: okhttp3.OkHttpClient, archToken: String): Triple<String, String, String?> {
         val apiReq = Request.Builder()
             .url("https://api.github.com/repos/Diniboy1123/usque/releases/latest")
             .header("Accept", "application/vnd.github+json")
@@ -236,7 +261,11 @@ class WarpEgressManager(
                             val name = asset.optString("name")
                             if (name.contains(archToken, ignoreCase = true) && name.endsWith(".zip", ignoreCase = true)) {
                                 val url = asset.optString("browser_download_url")
-                                if (url.isNotBlank()) return tag to url
+                                val digest = asset.optString("digest")
+                                    .removePrefix("sha256:")
+                                    .trim()
+                                    .takeIf { it.length == 64 && it.all { c -> c in '0'..'9' || c in 'a'..'f' || c in 'A'..'F' } }
+                                if (url.isNotBlank()) return Triple(tag, url, digest)
                             }
                         }
                     }
@@ -256,7 +285,7 @@ class WarpEgressManager(
         }.getOrNull() ?: "v1.4.2"
 
         val ver = tag.removePrefix("v")
-        return tag to "https://github.com/Diniboy1123/usque/releases/download/$tag/usque_${ver}_${archToken}.zip"
+        return Triple(tag, "https://github.com/Diniboy1123/usque/releases/download/$tag/usque_${ver}_${archToken}.zip", null)
     }
 
     /**

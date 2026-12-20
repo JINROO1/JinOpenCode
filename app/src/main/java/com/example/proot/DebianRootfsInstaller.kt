@@ -134,6 +134,10 @@ class DebianRootfsInstaller(
             )
 
             val rootfsUrl = resolveLatestRootfsUrl(release, debianArch)
+            if (!rootfsUrl.startsWith("https://")) {
+                throw IllegalStateException("Se rechazó una URL no segura (se requiere HTTPS): $rootfsUrl")
+            }
+            val expectedSha256 = fetchExpectedSha256(rootfsUrl)
             onProgress(
                 DebianInstallState.Downloading(
                     release = release,
@@ -152,6 +156,16 @@ class DebianRootfsInstaller(
                         statusMessage = "Descargando ${release.displayName} ($debianArch)..."
                     )
                 )
+            }
+
+            if (expectedSha256 != null) {
+                val actualSha256 = computeFileSha256(downloadCacheFile)
+                if (!actualSha256.equals(expectedSha256, ignoreCase = true)) {
+                    downloadCacheFile.delete()
+                    throw IllegalStateException(
+                        "Verificación SHA-256 fallida para rootfs Debian (esperado $expectedSha256, obtenido $actualSha256)"
+                    )
+                }
             }
 
             if (rootfsBaseDir.exists()) {
@@ -224,6 +238,43 @@ class DebianRootfsInstaller(
             val relativePath = matchingLine[5].trimStart('/')
             return "https://images.linuxcontainers.org/$relativePath/rootfs.tar.xz"
         }
+    }
+
+    private fun fetchExpectedSha256(rootfsUrl: String): String? {
+        val sumsUrl = rootfsUrl.substringBeforeLast('/') + "/SHA256SUMS"
+        val fileName = rootfsUrl.substringAfterLast('/')
+        return runCatching {
+            val req = Request.Builder()
+                .url(sumsUrl)
+                .header("User-Agent", "OpenCode-Android/1.0")
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val body = resp.body?.string().orEmpty()
+                body.lineSequence()
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .firstOrNull { line ->
+                        val parts = line.split(Regex("\\s+"), limit = 2)
+                        parts.size == 2 && parts[1].trimStart('*', './') == fileName
+                    }
+                    ?.substringBefore(' ')
+                    ?.takeIf { it.length == 64 && it.all { c -> c in '0'..'9' || c in 'a'..'f' || c in 'A'..'F' } }
+            }
+        }.getOrNull()
+    }
+
+    private fun computeFileSha256(file: File): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        file.inputStream().buffered().use { input ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val read = input.read(buf)
+                if (read <= 0) break
+                digest.update(buf, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
     private fun downloadFile(

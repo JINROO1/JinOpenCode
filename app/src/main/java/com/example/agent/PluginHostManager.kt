@@ -763,8 +763,11 @@ class PluginHostManager(
         val keys = args.keys()
         while (keys.hasNext()) {
             val k = keys.next()
-            val v = args.optString(k).replace("\"", "\\\"")
-            cmd = cmd.replace("{{$k}}", v)
+            val quoted = DebianToolExecutor.shellQuote(args.optString(k))
+            cmd = cmd
+                .replace("\"{{$k}}\"", quoted)
+                .replace("'{{$k}}'", quoted)
+                .replace("{{$k}}", quoted)
         }
         return cmd
     }

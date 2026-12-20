@@ -47,6 +47,24 @@ class DebianToolExecutor(
     ),
     private val snapshotManager: WorkspaceSnapshotManager = WorkspaceSnapshotManager(installer, dao)
 ) {
+    companion object {
+        private val JOB_ID_REGEX = Regex("^[A-Za-z0-9_-]{1,64}$")
+        private val DIGITS_ONLY_REGEX = Regex("^[0-9]+$")
+        val PLAN_BLOCKED_BUILTIN_TOOLS = setOf(
+            "write_file",
+            "edit_file",
+            "patch_file",
+            "delete_file",
+            "bash",
+            "batch_replace",
+            "restore_checkpoint",
+            "git_commit"
+        )
+
+        internal fun shellQuote(value: String): String =
+            "'" + value.replace("'", "'\"'\"'") + "'"
+    }
+
     fun evaluateToolPermission(
         toolCall: ToolCallRequest,
         projectConfig: OpencodeProjectConfigData,
@@ -1011,7 +1029,7 @@ class DebianToolExecutor(
             val jobId = "job_${System.currentTimeMillis() % 100_000}"
             val logDebianPath = "/tmp/opencode/jobs/$jobId.log"
             val pidDebianPath = "/tmp/opencode/jobs/$jobId.pid"
-            val bgScript = "mkdir -p /tmp/opencode/jobs && nohup sh -c ${JSONObject.quote(command)} > $logDebianPath 2>&1 & echo $! > $pidDebianPath && cat $pidDebianPath"
+            val bgScript = "mkdir -p /tmp/opencode/jobs && nohup sh -c ${shellQuote(command)} > ${shellQuote(logDebianPath)} 2>&1 & echo \$! > ${shellQuote(pidDebianPath)} && cat ${shellQuote(pidDebianPath)}"
             val bgRes = prootManager.executeCommand(bgScript, workingDirDebian = effectiveWorkdir, timeoutMs = 15_000L)
             val pid = bgRes.stdout.trim().lines().lastOrNull()?.trim().orEmpty()
             return ToolExecutionOutcome(
@@ -1146,7 +1164,7 @@ class DebianToolExecutor(
                     val jobId = pidFile.nameWithoutExtension
                     val pid = pidFile.readText().trim()
                     val logFile = File(jobsHostDir, "$jobId.log")
-                    val isAlive = runCatching {
+                    val isAlive = DIGITS_ONLY_REGEX.matches(pid) && runCatching {
                         val check = prootManager.executeCommand("kill -0 $pid 2>/dev/null")
                         check.exitCode == 0
                     }.getOrDefault(false)
@@ -1162,8 +1180,8 @@ class DebianToolExecutor(
             }
             "logs" -> {
                 val jobId = args.optString("job_id").trim()
-                if (jobId.isBlank()) {
-                    return ToolExecutionOutcome("Falta parámetro job_id para ver logs.", true, null, "job_manager logs error")
+                if (jobId.isBlank() || !JOB_ID_REGEX.matches(jobId)) {
+                    return ToolExecutionOutcome("Parámetro job_id inválido.", true, null, "job_manager logs error")
                 }
                 val logFile = File(jobsHostDir, "$jobId.log")
                 if (!logFile.exists()) {
@@ -1180,14 +1198,17 @@ class DebianToolExecutor(
             }
             "kill" -> {
                 val jobId = args.optString("job_id").trim()
-                if (jobId.isBlank()) {
-                    return ToolExecutionOutcome("Falta parámetro job_id para terminar el proceso.", true, null, "job_manager kill error")
+                if (jobId.isBlank() || !JOB_ID_REGEX.matches(jobId)) {
+                    return ToolExecutionOutcome("Parámetro job_id inválido.", true, null, "job_manager kill error")
                 }
                 val pidFile = File(jobsHostDir, "$jobId.pid")
                 if (!pidFile.exists()) {
                     return ToolExecutionOutcome("No se encontró el job $jobId en /tmp/opencode/jobs/", true, null, "job_manager kill 404")
                 }
                 val pid = pidFile.readText().trim()
+                if (!DIGITS_ONLY_REGEX.matches(pid)) {
+                    return ToolExecutionOutcome("PID corrupto en $jobId.pid; abortado por seguridad.", true, null, "job_manager kill error")
+                }
                 val killRes = prootManager.executeCommand("kill -15 $pid 2>/dev/null || kill -9 $pid 2>/dev/null")
                 ToolExecutionOutcome(
                     output = "Proceso $jobId (PID $pid) terminado (código=${killRes.exitCode}).",
@@ -1338,7 +1359,7 @@ class DebianToolExecutor(
         val all = args.optBoolean("all", true)
         val effectiveWorkdir = projectPathDebian
         val addCmd = if (all) "git add -A && " else ""
-        val commitCmd = "${addCmd}git commit -m ${JSONObject.quote(message)}"
+        val commitCmd = "${addCmd}git commit -m ${shellQuote(message)}"
         val res = prootManager.executeCommand(commitCmd, workingDirDebian = effectiveWorkdir)
         return ToolExecutionOutcome(
             output = if (res.exitCode == 0) "[Git Commit Exitoso]\n${res.stdout}" else "[Error Git Commit]\n${res.stderr}\n${res.stdout}",
@@ -1488,9 +1509,9 @@ class DebianToolExecutor(
                 val debArchivePath = toDebianDisplayPath(archiveFile)
                 val debDestPath = toDebianDisplayPath(targetDir)
                 val cmd = if (action == "extract") {
-                    "mkdir -p \"$debDestPath\" && tar -${zFlag}xvf \"$debArchivePath\" -C \"$debDestPath\""
+                    "mkdir -p ${shellQuote(debDestPath)} && tar -${zFlag}xvf ${shellQuote(debArchivePath)} -C ${shellQuote(debDestPath)}"
                 } else {
-                    "tar -${zFlag}tvf \"$debArchivePath\" | head -n 60"
+                    "tar -${zFlag}tvf ${shellQuote(debArchivePath)} | head -n 60"
                 }
                 val res = try {
                     prootManager.executeCommand(cmd)

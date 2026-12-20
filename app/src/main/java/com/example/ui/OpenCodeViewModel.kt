@@ -1667,7 +1667,8 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                     for (tc in done.toolCalls) {
                         val modeBlocked = effectiveDisabledTools.any { it.equals(tc.name, ignoreCase = true) } ||
                             (mode == AgentMode.PLAN && (
-                                activePluginTools.any { it.toolName.equals(tc.name, ignoreCase = true) && !it.readOnly } ||
+                                DebianToolExecutor.PLAN_BLOCKED_BUILTIN_TOOLS.any { it.equals(tc.name, ignoreCase = true) } ||
+                                    activePluginTools.any { it.toolName.equals(tc.name, ignoreCase = true) && !it.readOnly } ||
                                     activeMcpTools.any { it.qualifiedName.equals(tc.name, ignoreCase = true) && !it.readOnly }
                                 ))
                         val beforeHook = if (modeBlocked) {
@@ -2125,6 +2126,38 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                 projectPathDebian = projectPathDebian,
                 allApiKeys = providerSettings.value.apiKeys,
                 allCustomBaseUrls = providerSettings.value.customBaseUrls,
+                onBeforeTool = { subTc ->
+                    pluginHost.runBeforeToolHooks(sessionId, subTc.name, subTc.argumentsJson)
+                },
+                onAuthorizeTool = { subTc, subMode, subDisabled ->
+                    if (subDisabled.any { it.equals(subTc.name, ignoreCase = true) } ||
+                        (subMode == AgentMode.PLAN && DebianToolExecutor.PLAN_BLOCKED_BUILTIN_TOOLS.any { it.equals(subTc.name, ignoreCase = true) })
+                    ) {
+                        ToolPermissionAction.DENY
+                    } else {
+                        val prefs = providerSettings.value
+                        val trustedReadOnly = activePluginTools.filter { it.readOnly }.map { it.toolName }.toSet() +
+                            activeMcpTools.filter { it.readOnly }.map { it.qualifiedName }.toSet()
+                        val action = toolExecutor.evaluateToolPermission(
+                            toolCall = subTc,
+                            projectConfig = projectConfig,
+                            autoApproveSafeTools = prefs.autoApproveSafeTools,
+                            autoApproveBash = prefs.autoApproveBash,
+                            trustedReadOnlyToolNames = trustedReadOnly
+                        )
+                        if (action == ToolPermissionAction.ASK) {
+                            val deferred = CompletableDeferred<PermissionDecision>()
+                            _pendingPermission.value = PendingPermissionPrompt(
+                                toolName = "subagent:${subTc.name}",
+                                detail = subTc.argumentsJson,
+                                deferred = deferred
+                            )
+                            if (deferred.await() == PermissionDecision.DENY) ToolPermissionAction.DENY else ToolPermissionAction.ALLOW
+                        } else {
+                            action
+                        }
+                    }
+                },
                 onProgressBanner = { banner -> _activeToolBanner.value = banner }
             )
             "question" -> {

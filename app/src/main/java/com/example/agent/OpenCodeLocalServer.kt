@@ -1,7 +1,6 @@
 package com.example.agent
 
 import com.example.data.AgentDao
-import com.example.data.MessageRole
 import com.example.data.SessionEntity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -12,13 +11,17 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.InputStreamReader
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.io.OutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+import java.security.SecureRandom
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 
@@ -27,7 +30,9 @@ data class OpenCodeServerState(
     val host: String = "127.0.0.1",
     val port: Int = 4096,
     val connectedSseClients: Int = 0,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val isLanExposed: Boolean = false,
+    val authToken: String? = null
 ) {
     val displayUrl: String get() = "http://$host:$port"
 }
@@ -36,6 +41,9 @@ data class OpenCodeServerState(
  * Lightweight native HTTP/SSE headless server (`opencode serve`) allowing local or LAN
  * OpenCode clients, scripts, or browsers to inspect sessions, subscribe to SSE events,
  * create sessions, and dispatch prompts programmatically.
+ *
+ * When exposed on LAN (`0.0.0.0`), a CSPRNG Bearer token is generated and required for
+ * all API endpoints, and wildcard CORS headers are omitted.
  */
 class OpenCodeLocalServer(
     private val dao: AgentDao,
@@ -54,6 +62,10 @@ class OpenCodeLocalServer(
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
     private val sseClients = CopyOnWriteArrayList<OutputStream>()
+    @Volatile
+    private var currentLanToken: String? = null
+    @Volatile
+    private var currentExposeLan: Boolean = false
 
     fun start(
         scope: CoroutineScope,
@@ -62,6 +74,10 @@ class OpenCodeLocalServer(
     ) {
         if (_state.value.isRunning) return
         val bindHost = if (exposeLan) "0.0.0.0" else "127.0.0.1"
+        val generatedToken = if (exposeLan) generateSecureToken() else null
+        currentExposeLan = exposeLan
+        currentLanToken = generatedToken
+
         acceptJob = scope.launch(Dispatchers.IO) {
             runCatching {
                 val addr = InetAddress.getByName(bindHost)
@@ -69,8 +85,10 @@ class OpenCodeLocalServer(
                 serverSocket = ss
                 _state.value = OpenCodeServerState(
                     isRunning = true,
-                    host = if (exposeLan) "0.0.0.0" else "127.0.0.1",
-                    port = ss.localPort
+                    host = bindHost,
+                    port = ss.localPort,
+                    isLanExposed = exposeLan,
+                    authToken = generatedToken
                 )
                 while (!ss.isClosed) {
                     val client = ss.accept()
@@ -78,7 +96,12 @@ class OpenCodeLocalServer(
                 }
             }.onFailure { err ->
                 if (serverSocket?.isClosed != true) {
-                    _state.value = OpenCodeServerState(isRunning = false, errorMessage = err.localizedMessage)
+                    currentLanToken = null
+                    currentExposeLan = false
+                    _state.value = OpenCodeServerState(
+                        isRunning = false,
+                        errorMessage = err.localizedMessage
+                    )
                 }
             }
         }
@@ -89,6 +112,8 @@ class OpenCodeLocalServer(
         serverSocket = null
         acceptJob?.cancel()
         acceptJob = null
+        currentLanToken = null
+        currentExposeLan = false
         sseClients.forEach { runCatching { it.close() } }
         sseClients.clear()
         _state.value = OpenCodeServerState(isRunning = false)
@@ -104,26 +129,31 @@ class OpenCodeLocalServer(
         val frame = "data: $payload\n\n".toByteArray(StandardCharsets.UTF_8)
         val dead = mutableListOf<OutputStream>()
         sseClients.forEach { out ->
-            runCatching {
-                out.write(frame)
-                out.flush()
-            }.onFailure {
-                dead.add(out)
+            synchronized(out) {
+                runCatching {
+                    out.write(frame)
+                    out.flush()
+                }.onFailure {
+                    dead.add(out)
+                }
             }
         }
         if (dead.isNotEmpty()) {
             sseClients.removeAll(dead.toSet())
+            dead.forEach { runCatching { it.close() } }
             _state.value = _state.value.copy(connectedSseClients = sseClients.size)
         }
     }
 
     private suspend fun handleClient(socket: Socket) {
         var keepOpenForSse = false
+        var sseOut: OutputStream? = null
         try {
-            val reader = BufferedReader(InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8))
+            socket.soTimeout = 30_000
+            val input = BufferedInputStream(socket.getInputStream(), 8_192)
             val out = socket.getOutputStream()
 
-            val requestLine = reader.readLine() ?: return
+            val requestLine = readHeaderLine(input, MAX_LINE_BYTES) ?: return
             val parts = requestLine.split(" ")
             if (parts.size < 2) return
             val method = parts[0].uppercase()
@@ -132,25 +162,53 @@ class OpenCodeLocalServer(
             val queryString = rawTarget.substringAfter("?", "")
 
             var contentLength = 0
+            var totalHeaderBytes = requestLine.length
+            var authHeader: String? = null
+            var headerCount = 0
             while (true) {
-                val h = reader.readLine() ?: break
+                val h = readHeaderLine(input, MAX_LINE_BYTES) ?: break
                 if (h.isEmpty()) break
-                if (h.startsWith("Content-Length:", ignoreCase = true)) {
-                    contentLength = h.substringAfter(":").trim().toIntOrNull() ?: 0
+                headerCount++
+                totalHeaderBytes += h.length
+                if (headerCount > MAX_HEADER_COUNT || totalHeaderBytes > MAX_HEADER_BYTES) {
+                    writeJsonError(out, 431, "Headers demasiado grandes")
+                    return
+                }
+                when {
+                    h.startsWith("Content-Length:", ignoreCase = true) -> {
+                        val parsed = h.substringAfter(":").trim().toIntOrNull()
+                        if (parsed == null || parsed < 0) {
+                            writeJsonError(out, 400, "Content-Length inválido")
+                            return
+                        }
+                        contentLength = parsed
+                    }
+                    h.startsWith("Authorization:", ignoreCase = true) -> {
+                        authHeader = h.substringAfter(":").trim()
+                    }
                 }
             }
 
-            val body = if (contentLength > 0 && contentLength < 1_048_576) {
-                val buf = CharArray(contentLength)
-                var readTotal = 0
-                while (readTotal < contentLength) {
-                    val r = reader.read(buf, readTotal, contentLength - readTotal)
-                    if (r < 0) break
-                    readTotal += r
-                }
-                String(buf, 0, readTotal)
+            if (contentLength > MAX_BODY_BYTES) {
+                writeJsonError(out, 413, "Payload demasiado grande (máx. 1 MB)")
+                return
+            }
+
+            val body = if (contentLength > 0) {
+                val rawBytes = readExactBytes(input, contentLength)
+                String(rawBytes, StandardCharsets.UTF_8)
             } else {
                 ""
+            }
+
+            val requiredToken = currentLanToken
+            val requiresAuth = requiredToken != null &&
+                method != "OPTIONS" &&
+                !(method == "GET" && (fullPath == "/global/health" || fullPath == "/"))
+
+            if (requiresAuth && !isBearerAuthorized(authHeader, requiredToken!!)) {
+                writeJsonError(out, 401, "Se requiere Authorization: Bearer <token>")
+                return
             }
 
             when {
@@ -162,24 +220,32 @@ class OpenCodeLocalServer(
                         .put("healthy", true)
                         .put("version", "opencode-android-1.0")
                         .put("server", _state.value.displayUrl)
+                        .put("authRequired", requiredToken != null)
                     writeResponse(out, 200, "application/json", res.toString())
                 }
                 method == "GET" && fullPath == "/event" -> {
                     keepOpenForSse = true
+                    sseOut = out
+                    socket.soTimeout = 0
                     val headers = buildString {
                         append("HTTP/1.1 200 OK\r\n")
                         append("Content-Type: text/event-stream; charset=utf-8\r\n")
                         append("Cache-Control: no-cache\r\n")
                         append("Connection: keep-alive\r\n")
-                        append("Access-Control-Allow-Origin: *\r\n\r\n")
+                        if (!currentExposeLan) {
+                            append("Access-Control-Allow-Origin: *\r\n")
+                        }
+                        append("\r\n")
                         append("data: {\"type\":\"server.connected\",\"properties\":{}}\n\n")
                     }
-                    out.write(headers.toByteArray(StandardCharsets.UTF_8))
-                    out.flush()
+                    synchronized(out) {
+                        out.write(headers.toByteArray(StandardCharsets.UTF_8))
+                        out.flush()
+                    }
                     sseClients.add(out)
                     _state.value = _state.value.copy(connectedSseClients = sseClients.size)
-                    // Hold socket thread while client remains connected
-                    while (_state.value.isRunning && !socket.isClosed && reader.read() != -1) {
+                    // Hold socket coroutine while this client stays connected
+                    while (_state.value.isRunning && !socket.isClosed && input.read() != -1) {
                         // wait for EOF
                     }
                 }
@@ -203,7 +269,10 @@ class OpenCodeLocalServer(
                     writeResponse(out, 200, "application/json", arr.toString())
                 }
                 method == "POST" && fullPath == "/session" -> {
-                    val json = runCatching { JSONObject(body) }.getOrDefault(JSONObject())
+                    val json = if (body.isBlank()) JSONObject() else runCatching { JSONObject(body) }.getOrElse {
+                        writeJsonError(out, 400, "JSON inválido")
+                        return
+                    }
                     val title = json.optString("title").ifBlank { "Sesión Remota (${UUID.randomUUID().toString().take(6)})" }
                     val created = onCreateSession(title)
                     val res = JSONObject()
@@ -230,25 +299,30 @@ class OpenCodeLocalServer(
                 }
                 method == "POST" && fullPath.startsWith("/session/") && fullPath.endsWith("/prompt") -> {
                     val sessionId = fullPath.removePrefix("/session/").removeSuffix("/prompt").trim('/')
-                    val json = runCatching { JSONObject(body) }.getOrDefault(JSONObject())
+                    val json = runCatching { JSONObject(body) }.getOrElse {
+                        writeJsonError(out, 400, "JSON inválido")
+                        return
+                    }
                     val prompt = json.optString("prompt").ifBlank { json.optString("text") }
                     if (prompt.isBlank()) {
-                        writeResponse(out, 400, "application/json", """{"error":"Falta prompt"}""")
+                        writeJsonError(out, 400, "Falta prompt")
                     } else {
                         onTriggerPrompt(sessionId, prompt)
-                        writeResponse(out, 202, "application/json", """{"accepted":true,"sessionId":"$sessionId"}""")
+                        val res = JSONObject().put("accepted", true).put("sessionId", sessionId)
+                        writeResponse(out, 202, "application/json", res.toString())
                     }
                 }
                 method == "POST" && fullPath.startsWith("/session/") && fullPath.endsWith("/abort") -> {
                     val sessionId = fullPath.removePrefix("/session/").removeSuffix("/abort").trim('/')
                     onAbortSession?.invoke(sessionId)
-                    writeResponse(out, 200, "application/json", """{"aborted":true,"sessionId":"$sessionId"}""")
+                    val res = JSONObject().put("aborted", true).put("sessionId", sessionId)
+                    writeResponse(out, 200, "application/json", res.toString())
                 }
                 method == "GET" && fullPath.startsWith("/session/") && !fullPath.removePrefix("/session/").contains("/") -> {
                     val sessionId = fullPath.removePrefix("/session/").trim('/')
                     val s = dao.getSessionById(sessionId)
                     if (s == null) {
-                        writeResponse(out, 404, "application/json", """{"error":"Sesión no encontrada"}""")
+                        writeJsonError(out, 404, "Sesión no encontrada")
                     } else {
                         val obj = JSONObject().apply {
                             put("id", s.id)
@@ -267,7 +341,8 @@ class OpenCodeLocalServer(
                 method == "DELETE" && fullPath.startsWith("/session/") && !fullPath.removePrefix("/session/").contains("/") -> {
                     val sessionId = fullPath.removePrefix("/session/").trim('/')
                     onDeleteSession?.invoke(sessionId) ?: dao.deleteSession(sessionId)
-                    writeResponse(out, 200, "application/json", """{"deleted":true,"sessionId":"$sessionId"}""")
+                    val res = JSONObject().put("deleted", true).put("sessionId", sessionId)
+                    writeResponse(out, 200, "application/json", res.toString())
                 }
                 method == "GET" && fullPath == "/config" -> {
                     val payload = onGetConfigJson?.invoke() ?: "{}"
@@ -285,11 +360,11 @@ class OpenCodeLocalServer(
                     val pathParam = queryString.split("&")
                         .firstOrNull { it.startsWith("path=") }
                         ?.substringAfter("path=")
-                        ?.let { java.net.URLDecoder.decode(it, "UTF-8") }
+                        ?.let { runCatching { URLDecoder.decode(it, "UTF-8") }.getOrNull() }
                         .orEmpty()
                     val fileText = if (pathParam.isNotBlank()) onReadFileContent?.invoke(pathParam) else null
                     if (fileText == null) {
-                        writeResponse(out, 404, "application/json", """{"error":"Archivo no encontrado"}""")
+                        writeJsonError(out, 404, "Archivo no encontrado")
                     } else {
                         writeResponse(
                             out,
@@ -303,17 +378,22 @@ class OpenCodeLocalServer(
                     writeResponse(out, 200, "text/html", DASHBOARD_HTML)
                 }
                 else -> {
-                    writeResponse(out, 404, "application/json", """{"error":"Not Found"}""")
+                    writeJsonError(out, 404, "Not Found")
                 }
             }
         } catch (_: Exception) {
         } finally {
-            if (keepOpenForSse) {
-                sseClients.removeAll { runCatching { it.close(); true }.getOrDefault(true) }
+            if (keepOpenForSse && sseOut != null) {
+                sseClients.remove(sseOut)
+                runCatching { sseOut.close() }
                 _state.value = _state.value.copy(connectedSseClients = sseClients.size)
             }
             runCatching { socket.close() }
         }
+    }
+
+    private fun writeJsonError(out: OutputStream, code: Int, message: String) {
+        writeResponse(out, code, "application/json", JSONObject().put("error", message).toString())
     }
 
     private fun writeResponse(out: OutputStream, code: Int, contentType: String, body: String) {
@@ -323,7 +403,10 @@ class OpenCodeLocalServer(
             202 -> "Accepted"
             204 -> "No Content"
             400 -> "Bad Request"
+            401 -> "Unauthorized"
             404 -> "Not Found"
+            413 -> "Payload Too Large"
+            431 -> "Request Header Fields Too Large"
             else -> "OK"
         }
         val bytes = body.toByteArray(StandardCharsets.UTF_8)
@@ -331,9 +414,12 @@ class OpenCodeLocalServer(
             append("HTTP/1.1 $code $statusText\r\n")
             append("Content-Type: $contentType; charset=utf-8\r\n")
             append("Content-Length: ${bytes.size}\r\n")
-            append("Access-Control-Allow-Origin: *\r\n")
+            if (!currentExposeLan) {
+                append("Access-Control-Allow-Origin: *\r\n")
+            }
             append("Access-Control-Allow-Headers: Content-Type, Authorization\r\n")
             append("Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n")
+            append("X-Content-Type-Options: nosniff\r\n")
             append("Connection: close\r\n\r\n")
         }
         out.write(headers.toByteArray(StandardCharsets.UTF_8))
@@ -342,6 +428,58 @@ class OpenCodeLocalServer(
     }
 
     companion object {
+        private const val MAX_LINE_BYTES = 8_192
+        private const val MAX_HEADER_BYTES = 32_768
+        private const val MAX_HEADER_COUNT = 100
+        private const val MAX_BODY_BYTES = 1_048_576
+
+        internal fun generateSecureToken(): String {
+            val bytes = ByteArray(16)
+            SecureRandom().nextBytes(bytes)
+            val sb = StringBuilder(bytes.size * 2)
+            bytes.forEach { b -> sb.append("%02x".format(b)) }
+            return sb.toString()
+        }
+
+        internal fun isBearerAuthorized(authHeader: String?, expectedToken: String): Boolean {
+            if (authHeader.isNullOrBlank()) return false
+            val prefix = "Bearer "
+            if (!authHeader.startsWith(prefix, ignoreCase = true)) return false
+            val provided = authHeader.substring(prefix.length).trim()
+            if (provided.isEmpty()) return false
+            return MessageDigest.isEqual(
+                provided.toByteArray(StandardCharsets.UTF_8),
+                expectedToken.toByteArray(StandardCharsets.UTF_8)
+            )
+        }
+
+        private fun readHeaderLine(input: InputStream, maxBytes: Int): String? {
+            val buf = ByteArrayOutputStream(128)
+            while (true) {
+                val b = input.read()
+                if (b == -1) {
+                    return if (buf.size() == 0) null else String(buf.toByteArray(), StandardCharsets.ISO_8859_1)
+                }
+                if (b == '\n'.code) break
+                if (b != '\r'.code) {
+                    buf.write(b)
+                    if (buf.size() > maxBytes) throw IllegalArgumentException("Header line too long")
+                }
+            }
+            return String(buf.toByteArray(), StandardCharsets.ISO_8859_1)
+        }
+
+        private fun readExactBytes(input: InputStream, count: Int): ByteArray {
+            val out = ByteArray(count)
+            var readTotal = 0
+            while (readTotal < count) {
+                val r = input.read(out, readTotal, count - readTotal)
+                if (r < 0) break
+                readTotal += r
+            }
+            return if (readTotal == count) out else out.copyOf(readTotal)
+        }
+
         private val DASHBOARD_HTML = """
             <!doctype html>
             <html>
@@ -353,7 +491,7 @@ class OpenCodeLocalServer(
                 body { font-family: ui-monospace, monospace; background:#0b0d10; color:#f3f4f6; margin:24px; }
                 .card { background:#151921; border:1px solid #272e3c; border-radius:10px; padding:16px; margin-bottom:14px; }
                 button { background:#ff8a3d; color:#0b0d10; border:0; padding:8px 14px; border-radius:6px; font-weight:700; cursor:pointer; }
-                input { width:70%; background:#0b0d10; color:#f3f4f6; border:1px solid #272e3c; padding:8px; border-radius:6px; }
+                input { width:65%; background:#0b0d10; color:#f3f4f6; border:1px solid #272e3c; padding:8px; border-radius:6px; }
                 pre { white-space:pre-wrap; font-size:12px; color:#9ca3af; }
               </style>
             </head>
@@ -363,12 +501,17 @@ class OpenCodeLocalServer(
                 <div>Endpoints: <code>GET /global/health</code>, <code>GET/POST /session</code>, <code>GET/DELETE /session/{id}</code>, <code>GET /session/{id}/message</code>, <code>POST /session/{id}/prompt</code>, <code>POST /session/{id}/abort</code>, <code>GET /config</code>, <code>GET /provider</code>, <code>GET /file</code>, <code>GET /file/content?path=...</code>, <code>GET /event (SSE)</code></div>
               </div>
               <div class="card">
-                <button onclick="loadSessions()">Actualizar sesiones</button>
-                <pre id="sessions">Cargando...</pre>
+                <div style="margin-bottom:8px;">
+                  <input id="tok" type="password" placeholder="Bearer token (solo obligatorio en modo LAN)"/>
+                  <button onclick="loadSessions()">Actualizar sesiones</button>
+                </div>
+                <pre id="sessions">Pulsa Actualizar sesiones...</pre>
               </div>
               <script>
                 async function loadSessions() {
-                  const res = await fetch('/session');
+                  const tok = document.getElementById('tok').value.trim();
+                  const headers = tok ? { 'Authorization': 'Bearer ' + tok } : {};
+                  const res = await fetch('/session', { headers });
                   const data = await res.json();
                   document.getElementById('sessions').textContent = JSON.stringify(data, null, 2);
                 }

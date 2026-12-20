@@ -63,7 +63,10 @@ class ProviderPreferences(private val context: Context) {
         val keys = mutableMapOf<String, String>()
         val urls = mutableMapOf<String, String>()
         providerIds.forEach { id ->
-            prefs[apiKeyPref(id)]?.let { if (it.isNotBlank()) keys[id] = it }
+            prefs[apiKeyPref(id)]?.let { raw ->
+                val decrypted = ApiKeyCipher.decrypt(raw)
+                if (decrypted.isNotBlank()) keys[id] = decrypted
+            }
             prefs[baseUrlPref(id)]?.let { if (it.isNotBlank()) urls[id] = it }
         }
         val defaults = EgressConfig()
@@ -96,7 +99,9 @@ class ProviderPreferences(private val context: Context) {
             customBaseUrls = urls,
             autoApproveSafeTools = prefs[autoApproveSafeKey] ?: true,
             autoApproveBash = prefs[autoApproveBashKey] ?: false,
-            mcpServers = McpClientManager.decodeList(prefs[mcpServersKey].orEmpty()),
+            mcpServers = McpClientManager.decodeList(
+                ApiKeyCipher.decrypt(prefs[mcpServersKey].orEmpty())
+            ),
             themePresetId = prefs[themePresetKey] ?: "OBSIDIAN",
             egressConfig = egressConfig,
             reasoningEffortsByModel = reasoningEfforts
@@ -125,7 +130,7 @@ class ProviderPreferences(private val context: Context) {
             if (apiKey.isBlank()) {
                 prefs.remove(apiKeyPref(providerId))
             } else {
-                prefs[apiKeyPref(providerId)] = apiKey.trim()
+                prefs[apiKeyPref(providerId)] = ApiKeyCipher.encrypt(apiKey.trim())
             }
             if (customUrl.isBlank()) {
                 prefs.remove(baseUrlPref(providerId))
@@ -144,7 +149,7 @@ class ProviderPreferences(private val context: Context) {
 
     suspend fun saveMcpServers(servers: List<McpServerConfig>) {
         context.openCodeDataStore.edit { prefs ->
-            prefs[mcpServersKey] = McpClientManager.encodeList(servers)
+            prefs[mcpServersKey] = ApiKeyCipher.encrypt(McpClientManager.encodeList(servers))
         }
     }
 

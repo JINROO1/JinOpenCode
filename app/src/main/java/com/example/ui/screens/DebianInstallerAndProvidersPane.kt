@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
@@ -82,8 +83,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -1871,7 +1874,7 @@ private fun LocalServeCard(
                         color = TextPrimary
                     )
                     Text(
-                        text = "Úsalo solo en redes Wi-Fi de confianza",
+                        text = "Activa token Bearer obligatorio y restringe CORS",
                         style = MaterialTheme.typography.labelSmall,
                         color = StatusWarning
                     )
@@ -1888,6 +1891,61 @@ private fun LocalServeCard(
                         uncheckedBorderColor = palette.border
                     )
                 )
+            }
+        }
+
+        val activeToken = serverState.authToken
+        if (serverState.isRunning && !activeToken.isNullOrBlank()) {
+            val clipboard = LocalClipboardManager.current
+            var revealToken by rememberSaveable { mutableStateOf(false) }
+            var copied by remember { mutableStateOf(false) }
+            Surface(
+                color = palette.surfaceElevated,
+                border = BorderStroke(1.dp, StatusWarning.copy(alpha = 0.55f)),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (copied) "Token Bearer copiado" else "Token Bearer (LAN)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (copied) StatusSuccess else StatusWarning
+                        )
+                        Text(
+                            text = if (revealToken) activeToken else "•".repeat(16) + activeToken.takeLast(6),
+                            fontFamily = JetBrainsMonoFamily,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(onClick = { revealToken = !revealToken }) {
+                        Icon(
+                            imageVector = if (revealToken) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                            contentDescription = if (revealToken) "Ocultar token" else "Mostrar token",
+                            tint = TextSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    IconButton(onClick = {
+                        clipboard.setText(AnnotatedString(activeToken))
+                        copied = true
+                    }) {
+                        Icon(
+                            imageVector = if (copied) Icons.Default.Check else Icons.Default.ContentCopy,
+                            contentDescription = "Copiar token Bearer",
+                            tint = if (copied) StatusSuccess else palette.secondaryAccent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
             }
         }
 

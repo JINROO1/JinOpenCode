@@ -36,6 +36,8 @@ class SubagentExecutor(
         projectPathDebian: String = "/root/workspace",
         allApiKeys: Map<String, String> = emptyMap(),
         allCustomBaseUrls: Map<String, String> = emptyMap(),
+        onBeforeTool: (suspend (toolCall: ToolCallRequest) -> BeforeToolHookResult)? = null,
+        onAuthorizeTool: (suspend (toolCall: ToolCallRequest, subMode: AgentMode, disabledTools: Set<String>) -> ToolPermissionAction)? = null,
         onProgressBanner: (String) -> Unit
     ): ToolExecutionOutcome {
         val args = runCatching { JSONObject(toolCall.argumentsJson) }.getOrDefault(JSONObject())
@@ -159,23 +161,77 @@ class SubagentExecutor(
             )
 
             for (subTc in done.toolCalls) {
-                val subOutcome = if (subTc.name == "task") {
-                    ToolExecutionOutcome(
+                val blockedBySubMode = effectiveDisabledTools.any { it.equals(subTc.name, ignoreCase = true) } ||
+                    (subMode == AgentMode.PLAN && (
+                        DebianToolExecutor.PLAN_BLOCKED_BUILTIN_TOOLS.any { it.equals(subTc.name, ignoreCase = true) } ||
+                            pluginTools.any { it.toolName.equals(subTc.name, ignoreCase = true) && !it.readOnly } ||
+                            mcpTools.any { it.qualifiedName.equals(subTc.name, ignoreCase = true) && !it.readOnly }
+                        ))
+
+                val subOutcome = when {
+                    subTc.name == "task" -> ToolExecutionOutcome(
                         output = "No se permite recursión de subagentes desde otro subagente.",
                         isError = true,
                         summaryLabel = "task bloqueado"
                     )
-                } else {
-                    onProgressBanner("Subagente ($subagentType): ${subTc.name}...")
-                    toolExecutor.executeTool(
-                        sessionId = sessionId,
-                        toolCall = subTc,
-                        mcpServers = mcpServers,
-                        mcpTools = mcpTools,
-                        pluginTools = pluginTools,
-                        projectConfig = projectConfig,
-                        projectPathDebian = projectPathDebian
+                    blockedBySubMode -> ToolExecutionOutcome(
+                        output = "Herramienta '${subTc.name}' bloqueada en subagente '$subagentType' (modo $subMode).",
+                        isError = true,
+                        summaryLabel = "${subTc.name} bloqueado (modo)"
                     )
+                    else -> {
+                        val beforeHook = try {
+                            onBeforeTool?.invoke(subTc) ?: BeforeToolHookResult()
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                            throw cancelled
+                        } catch (error: Exception) {
+                            BeforeToolHookResult(
+                                blockedReason = "Error en hook plugin antes de ${subTc.name}: ${error.localizedMessage ?: error.javaClass.simpleName}."
+                            )
+                        }
+                        if (beforeHook.blockedReason != null) {
+                            ToolExecutionOutcome(
+                                output = beforeHook.blockedReason,
+                                isError = true,
+                                summaryLabel = "${subTc.name} bloqueado (plugin)"
+                            )
+                        } else {
+                            val effectiveSubTc = if (!beforeHook.updatedArgsJson.isNullOrBlank()) {
+                                subTc.copy(argumentsJson = beforeHook.updatedArgsJson)
+                            } else subTc
+                            val trustedReadOnly = pluginTools.filter { it.readOnly }.map { it.toolName }.toSet() +
+                                mcpTools.filter { it.readOnly }.map { it.qualifiedName }.toSet()
+                            val permAction = if (onAuthorizeTool != null) {
+                                onAuthorizeTool(effectiveSubTc, subMode, effectiveDisabledTools)
+                            } else {
+                                toolExecutor.evaluateToolPermission(
+                                    toolCall = effectiveSubTc,
+                                    projectConfig = projectConfig,
+                                    autoApproveSafeTools = true,
+                                    autoApproveBash = false,
+                                    trustedReadOnlyToolNames = trustedReadOnly
+                                )
+                            }
+                            if (permAction != ToolPermissionAction.ALLOW) {
+                                ToolExecutionOutcome(
+                                    output = "Herramienta '${effectiveSubTc.name}' denegada por permisos en subagente '$subagentType'.",
+                                    isError = true,
+                                    summaryLabel = "${effectiveSubTc.name} denegado (permiso)"
+                                )
+                            } else {
+                                onProgressBanner("Subagente ($subagentType): ${effectiveSubTc.name}...")
+                                toolExecutor.executeTool(
+                                    sessionId = sessionId,
+                                    toolCall = effectiveSubTc,
+                                    mcpServers = mcpServers,
+                                    mcpTools = mcpTools,
+                                    pluginTools = pluginTools,
+                                    projectConfig = projectConfig,
+                                    projectPathDebian = projectPathDebian
+                                )
+                            }
+                        }
+                    }
                 }
                 if (subOutcome.diffRecord != null) {
                     lastDiffRecord = subOutcome.diffRecord
