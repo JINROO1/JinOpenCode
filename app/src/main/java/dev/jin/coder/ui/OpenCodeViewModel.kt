@@ -657,6 +657,74 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun exportProjectZipToUri(debianPath: String, destUri: android.net.Uri) {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val tmpZip = java.io.File(getApplication<Application>().cacheDir, "export_${System.currentTimeMillis()}.zip")
+            try {
+                val res = WorkspaceProjectManager.exportProjectToZip(installer, debianPath, tmpZip)
+                res.onSuccess { count ->
+                    val out = getApplication<Application>().contentResolver.openOutputStream(destUri)
+                    if (out != null) {
+                        out.use { os -> tmpZip.inputStream().use { it.copyTo(os) } }
+                        _statusToast.value = "ZIP guardado ($count archivo(s))"
+                    } else {
+                        _statusToast.value = "No se pudo abrir el destino seleccionado."
+                    }
+                }.onFailure { err ->
+                    _statusToast.value = "Error exportando ZIP: ${err.localizedMessage}"
+                }
+            } finally {
+                tmpZip.delete()
+            }
+        }
+    }
+
+    fun importProjectZipFromUri(sourceUri: android.net.Uri, optionalName: String = "") {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val app = getApplication<Application>()
+            val tmpZip = java.io.File(app.cacheDir, "import_${System.currentTimeMillis()}.zip")
+            try {
+                val input = app.contentResolver.openInputStream(sourceUri)
+                if (input == null) {
+                    _statusToast.value = "No se pudo leer el archivo ZIP."
+                    return@launch
+                }
+                input.use { ins -> tmpZip.outputStream().use { ins.copyTo(it) } }
+                val fallbackName = optionalName.trim().ifBlank { "importado_${System.currentTimeMillis() % 10_000}" }
+                WorkspaceProjectManager.importProjectFromZip(installer, tmpZip, fallbackName)
+                    .onSuccess { info ->
+                        createSessionRecord(title = info.name, projectPath = info.debianPath)
+                        refreshProjects()
+                        refreshWorkspaceFiles()
+                        syncTerminalWorkingDir(info.debianPath)
+                        _isProjectSelected.value = true
+                        _selectedTab.value = WorkspaceTab.AGENT
+                        _statusToast.value = "Proyecto importado: ${info.name}"
+                    }
+                    .onFailure { err ->
+                        _statusToast.value = "Error importando ZIP: ${err.localizedMessage}"
+                    }
+            } finally {
+                tmpZip.delete()
+            }
+        }
+    }
+
+    suspend fun searchAllSessionsMessages(query: String): List<Pair<SessionEntity, MessageEntity>> {
+        val clean = query.trim()
+        if (clean.length < 2) return emptyList()
+        val hits = dao.searchMessages(clean, 30)
+        if (hits.isEmpty()) return emptyList()
+        val byId = dao.getSessionsOnce().associateBy { it.id }
+        return hits.mapNotNull { msg -> byId[msg.sessionId]?.let { it to msg } }
+    }
+
+    fun sendErrorToAgentOrQueue(sourceLabel: String, errorSnippet: String) {
+        val prompt = "Analiza y soluciona este error detectado en $sourceLabel:\n\n```\n${errorSnippet.take(1_800)}\n```"
+        _selectedTab.value = WorkspaceTab.AGENT
+        enqueuePrompt(prompt)
+    }
+
     fun returnToProjectHub() {
         refreshProjects()
         _isProjectSelected.value = false

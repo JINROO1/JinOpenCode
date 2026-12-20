@@ -77,6 +77,7 @@ fun DebianTerminalPane(
     onSendControl: (String) -> Unit,
     onResizeTerminal: (rows: Int, cols: Int) -> Unit = { _, _ -> },
     onSendOutputToChat: (String) -> Unit = {},
+    onFixErrorWithAgent: ((String) -> Unit)? = null,
     onClearTerminal: () -> Unit,
     activeProjectLabel: String? = null,
     modifier: Modifier = Modifier
@@ -300,6 +301,42 @@ fun DebianTerminalPane(
                         color = TextPrimary,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp)
                     )
+                }
+            }
+        }
+
+        val detectedError = remember(lines) {
+            dev.jin.coder.util.TerminalErrorDetector.detectLatestErrorSnippet(lines.map { it.plainText })
+        }
+        if (detectedError != null && onFixErrorWithAgent != null) {
+            Surface(
+                color = StatusError.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, StatusError.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Error detectado en terminal",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = StatusError,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Surface(
+                        color = palette.primaryAccent,
+                        shape = RoundedCornerShape(6.dp),
+                        modifier = Modifier.clickable { onFixErrorWithAgent(detectedError) }
+                    ) {
+                        Text(
+                            text = "Arreglar con el agente",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.bg,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
                 }
             }
         }

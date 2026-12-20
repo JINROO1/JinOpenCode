@@ -98,6 +98,7 @@ fun AgentProjectHubPane(
     onRenameProject: ((debianPath: String, newName: String, onSuccess: () -> Unit, onError: (String) -> Unit) -> Unit)? = null,
     onDeleteProject: ((debianPath: String, deleteSessions: Boolean) -> Unit)? = null,
     onExportProjectZip: ((debianPath: String) -> Unit)? = null,
+    onImportProjectZip: (() -> Unit)? = null,
     onRefreshProjects: () -> Unit,
     onOpenProvidersTab: () -> Unit,
     modifier: Modifier = Modifier
@@ -209,6 +210,19 @@ fun AgentProjectHubPane(
                             hubView = ProjectHubView.SELECT
                         }
                     )
+
+                    if (onImportProjectZip != null) {
+                        OutlinedButton(
+                            onClick = onImportProjectZip,
+                            border = BorderStroke(1.dp, palette.border),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth().testTag("hub_import_zip_button")
+                        ) {
+                            Icon(Icons.Default.FolderZip, contentDescription = null, tint = palette.primaryAccent, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Importar proyecto desde .zip", color = TextPrimary)
+                        }
+                    }
 
                     Spacer(Modifier.height(8.dp))
 

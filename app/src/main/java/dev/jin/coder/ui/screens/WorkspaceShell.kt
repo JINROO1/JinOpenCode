@@ -32,7 +32,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.CallSplit
@@ -49,6 +52,7 @@ import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.ModelTraining
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Terminal
@@ -185,6 +189,24 @@ fun OpenCodeWorkspaceShell(
     val toolMetrics by viewModel.toolMetrics.collectAsStateWithLifecycle()
     val queuedPrompts by viewModel.queuedPrompts.collectAsStateWithLifecycle()
     var showWebPreviewDialog by remember { mutableStateOf(false) }
+    var pendingCrashReport by remember { mutableStateOf(dev.jin.coder.util.LocalCrashReporter.readPendingCrash(context)) }
+    var pendingExportZipPath by remember { mutableStateOf<String?>(null) }
+    val importZipLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importProjectZipFromUri(uri)
+        }
+    }
+    val exportZipLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri ->
+        val path = pendingExportZipPath
+        pendingExportZipPath = null
+        if (uri != null && path != null) {
+            viewModel.exportProjectZipToUri(path, uri)
+        }
+    }
     val modeOptions = remember(pluginState.modes) { AgentExtensionRegistry.allModes(pluginState.modes) }
     val availableAgents = remember(projectConfig.customAgents, pluginState.agents) {
         (projectConfig.customAgents + pluginState.agents).distinctBy { it.name.trim().lowercase() }
@@ -308,10 +330,55 @@ fun OpenCodeWorkspaceShell(
         )
     }
 
+    if (pendingCrashReport != null) {
+        val crashText = pendingCrashReport.orEmpty()
+        AlertDialog(
+            onDismissRequest = {
+                dev.jin.coder.util.LocalCrashReporter.clearPendingCrash(context)
+                pendingCrashReport = null
+            },
+            containerColor = palette.surface,
+            title = { Text("Se detectó un cierre inesperado", color = StatusError) },
+            text = {
+                SelectionContainer {
+                    Text(
+                        text = crashText.take(2_500),
+                        fontFamily = JetBrainsMonoFamily,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextPrimary,
+                        modifier = Modifier.fillMaxWidth().height(200.dp).verticalScroll(rememberScrollState())
+                    )
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = { copyPlainTextToClipboard(context, crashText) }) {
+                        Text("Copiar", color = palette.secondaryAccent)
+                    }
+                    TextButton(onClick = {
+                        dev.jin.coder.util.LocalCrashReporter.clearPendingCrash(context)
+                        pendingCrashReport = null
+                    }) { Text("Descartar", color = TextSecondary) }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        dev.jin.coder.util.LocalCrashReporter.clearPendingCrash(context)
+                        pendingCrashReport = null
+                        viewModel.sendErrorToAgentOrQueue("Crash Reporter local", crashText)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.primaryAccent, contentColor = palette.bg)
+                ) { Text("Enviar al agente") }
+            }
+        )
+    }
+
     if (showWebPreviewDialog) {
         LocalWebPreviewDialog(
             projectLabel = activeProjectLabel,
             inlineHtml = remember(activeProjectLabel) { viewModel.buildInlineWebPreviewHtml() },
+            onFixConsoleError = { errSnippet -> viewModel.sendErrorToAgentOrQueue("Consola JS (Vista previa web)", errSnippet) },
             onDismiss = { showWebPreviewDialog = false }
         )
     }
@@ -409,6 +476,7 @@ fun OpenCodeWorkspaceShell(
                     scope.launch { drawerState.close() }
                 },
                 onDeleteSession = { id -> viewModel.deleteSession(id) },
+                onSearchMessages = { q -> viewModel.searchAllSessionsMessages(q) },
                 onOpenDebianTab = {
                     viewModel.selectTab(WorkspaceTab.DEBIAN)
                     scope.launch { drawerState.close() }
@@ -564,7 +632,14 @@ fun OpenCodeWorkspaceShell(
                                     viewModel.renameProject(oldPath, newName, onSuccess, onError)
                                 },
                                 onDeleteProject = { path, delSess -> viewModel.deleteProject(path, delSess) },
-                                onExportProjectZip = { path -> viewModel.exportProjectZip(path) },
+                                onExportProjectZip = { path ->
+                                    pendingExportZipPath = path
+                                    val slug = dev.jin.coder.agent.WorkspaceProjectManager.sanitizeSlug(
+                                        dev.jin.coder.agent.WorkspaceProjectManager.displayNameForPath(path)
+                                    ).ifBlank { "proyecto" }
+                                    exportZipLauncher.launch("${slug}_backup.zip")
+                                },
+                                onImportProjectZip = { importZipLauncher.launch(arrayOf("application/zip", "application/octet-stream")) },
                                 onRefreshProjects = { viewModel.refreshProjects() },
                                 onOpenProvidersTab = { viewModel.selectTab(WorkspaceTab.PROVIDERS) }
                             )
@@ -666,6 +741,7 @@ fun OpenCodeWorkspaceShell(
                             onSendControl = { viewModel.sendTerminalControl(it) },
                             onResizeTerminal = { r, c -> viewModel.resizeTerminal(r, c) },
                             onSendOutputToChat = { snippet -> viewModel.sendTerminalOutputToChat(snippet) },
+                            onFixErrorWithAgent = { err -> viewModel.sendErrorToAgentOrQueue("Terminal", err) },
                             onClearTerminal = { viewModel.clearTerminal() },
                             activeProjectLabel = activeProjectLabel
                         )
@@ -792,9 +868,19 @@ private fun OpenCodeDesktopSidebar(
     onNewWorktree: () -> Unit,
     onSelectSession: (String) -> Unit,
     onDeleteSession: (String) -> Unit,
+    onSearchMessages: (suspend (String) -> List<Pair<SessionEntity, dev.jin.coder.data.MessageEntity>>)? = null,
     onOpenDebianTab: () -> Unit
 ) {
     val palette = LocalOpenCodePalette.current
+    var chatSearchQuery by rememberSaveable { mutableStateOf("") }
+    var chatSearchResults by remember { mutableStateOf<List<Pair<SessionEntity, dev.jin.coder.data.MessageEntity>>>(emptyList()) }
+    LaunchedEffect(chatSearchQuery) {
+        chatSearchResults = if (chatSearchQuery.trim().length >= 2 && onSearchMessages != null) {
+            onSearchMessages(chatSearchQuery)
+        } else {
+            emptyList()
+        }
+    }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -882,10 +968,56 @@ private fun OpenCodeDesktopSidebar(
         )
         Spacer(Modifier.height(6.dp))
 
+        if (onSearchMessages != null) {
+            OutlinedTextField(
+                value = chatSearchQuery,
+                onValueChange = { chatSearchQuery = it },
+                singleLine = true,
+                placeholder = { Text("Buscar en chats…", style = MaterialTheme.typography.labelSmall) },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                trailingIcon = if (chatSearchQuery.isNotEmpty()) ({
+                    IconButton(onClick = { chatSearchQuery = "" }, modifier = Modifier.size(28.dp)) {
+                        Icon(Icons.Default.Close, contentDescription = "Limpiar", modifier = Modifier.size(14.dp))
+                    }
+                }) else null,
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = palette.primaryAccent,
+                    unfocusedBorderColor = palette.border,
+                    focusedTextColor = TextPrimary,
+                    unfocusedTextColor = TextPrimary
+                ),
+                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp).testTag("sidebar_chat_search")
+            )
+        }
+
         LazyColumn(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            if (chatSearchQuery.trim().length >= 2 && onSearchMessages != null) {
+                if (chatSearchResults.isEmpty()) {
+                    item {
+                        Text("Sin mensajes coincidentes.", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                    }
+                } else {
+                    items(chatSearchResults, key = { it.second.id }) { (session, msg) ->
+                        Surface(
+                            color = palette.surfaceElevated,
+                            border = BorderStroke(1.dp, palette.border),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.fillMaxWidth().clickable {
+                                chatSearchQuery = ""
+                                onSelectSession(session.id)
+                            }
+                        ) {
+                            Column(Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
+                                Text(session.title, style = MaterialTheme.typography.labelSmall, color = palette.primaryAccent, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(msg.content.replace('\n', ' ').take(100), style = MaterialTheme.typography.bodySmall, color = TextSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            } else {
             items(sessions, key = { it.id }) { session ->
                 val isSelected = session.id == activeSessionId
                 Surface(
@@ -946,6 +1078,7 @@ private fun OpenCodeDesktopSidebar(
                         }
                     }
                 }
+            }
             }
         }
 

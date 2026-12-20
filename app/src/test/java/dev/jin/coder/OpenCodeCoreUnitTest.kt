@@ -1954,4 +1954,24 @@ class OpenCodeCoreUnitTest {
         )
         assertTrue("Missing JNI methods: ${expected - methodNames}", methodNames.containsAll(expected))
     }
+
+    @Test
+    fun testCrashReporterAndTerminalErrorDetection() {
+        val formatted = dev.jin.coder.util.LocalCrashReporter.formatCrashReport(
+            threadName = "main",
+            throwable = IllegalStateException("Boom test"),
+            versionLabel = "1.0 (42)",
+            deviceLabel = "Android 15 · arm64-v8a",
+            timestampMillis = 1_700_000_000_000L
+        )
+        assertTrue(formatted.contains("JinCoder Crash Report"))
+        assertTrue(formatted.contains("IllegalStateException: Boom test"))
+        assertTrue(formatted.contains("Hilo: main"))
+
+        val errSnippet = dev.jin.coder.util.TerminalErrorDetector.detectLatestErrorSnippet(
+            listOf("ok line 1", "running tests", "SyntaxError: unexpected token }", "at app.js:12")
+        )
+        assertTrue(errSnippet != null && errSnippet.contains("SyntaxError"))
+        assertTrue(dev.jin.coder.util.TerminalErrorDetector.detectLatestErrorSnippet(listOf("all green", "done")) == null)
+    }
 }

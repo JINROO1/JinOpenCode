@@ -7,6 +7,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -103,6 +104,7 @@ object LocalWebPreviewHelper {
 fun LocalWebPreviewDialog(
     projectLabel: String,
     inlineHtml: String?,
+    onFixConsoleError: ((String) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val palette = LocalOpenCodePalette.current
@@ -259,12 +261,31 @@ fun LocalWebPreviewDialog(
                         .height(100.dp)
                 ) {
                     Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
-                        Text(
-                            text = "Consola JS (${consoleLogs.size})",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = TextSecondary,
-                            fontWeight = FontWeight.SemiBold
-                        )
+                        val jsErrors = consoleLogs.filter { it.first == "ERROR" }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Consola JS (${consoleLogs.size})",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            if (jsErrors.isNotEmpty() && onFixConsoleError != null) {
+                                Text(
+                                    text = "Arreglar error con agente",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.primaryAccent,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.clickable {
+                                        onFixConsoleError(jsErrors.joinToString("\n") { "[${it.first}] ${it.second}" })
+                                        onDismiss()
+                                    }
+                                )
+                            }
+                        }
                         if (consoleLogs.isEmpty()) {
                             Text("Sin mensajes de consola.", style = MaterialTheme.typography.labelSmall, color = TextMuted)
                         } else {
