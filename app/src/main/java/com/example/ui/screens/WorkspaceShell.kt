@@ -183,6 +183,8 @@ fun OpenCodeWorkspaceShell(
         activeSession?.projectPath.orEmpty()
     )
     val toolMetrics by viewModel.toolMetrics.collectAsStateWithLifecycle()
+    val queuedPrompts by viewModel.queuedPrompts.collectAsStateWithLifecycle()
+    var showWebPreviewDialog by remember { mutableStateOf(false) }
     val modeOptions = remember(pluginState.modes) { AgentExtensionRegistry.allModes(pluginState.modes) }
     val availableAgents = remember(projectConfig.customAgents, pluginState.agents) {
         (projectConfig.customAgents + pluginState.agents).distinctBy { it.name.trim().lowercase() }
@@ -303,6 +305,14 @@ fun OpenCodeWorkspaceShell(
                     Text("Cancelar", color = TextSecondary)
                 }
             }
+        )
+    }
+
+    if (showWebPreviewDialog) {
+        LocalWebPreviewDialog(
+            projectLabel = activeProjectLabel,
+            inlineHtml = remember(activeProjectLabel) { viewModel.buildInlineWebPreviewHtml() },
+            onDismiss = { showWebPreviewDialog = false }
         )
     }
 
@@ -609,7 +619,10 @@ fun OpenCodeWorkspaceShell(
                             onToggleToolset = { id, on -> viewModel.toggleToolset(id, on) },
                             onSetAllToolsets = { on -> viewModel.setAllToolsetsEnabled(on) },
                             onToggleAutoInjectMemory = { on -> viewModel.setAutoInjectMemory(on) },
-                            onClearToolMetrics = { viewModel.clearToolMetrics() }
+                            onClearToolMetrics = { viewModel.clearToolMetrics() },
+                            queuedPrompts = queuedPrompts,
+                            onEnqueuePrompt = { text -> viewModel.enqueuePrompt(text) },
+                            onRemoveQueuedPrompt = { idx -> viewModel.removeQueuedPrompt(idx) }
                         )
                         WorkspaceTab.DIFFS -> DiffAndFilesPane(
                             diffs = diffs,
@@ -626,6 +639,7 @@ fun OpenCodeWorkspaceShell(
                             onDeleteCheckpoint = { id -> viewModel.deleteManualCheckpoint(id) },
                             onLoadProjectMemory = { viewModel.loadProjectMemoryText() },
                             onSaveProjectMemory = { text -> viewModel.saveProjectMemoryText(text) },
+                            onOpenWebPreview = { showWebPreviewDialog = true },
                             onRefreshFiles = { viewModel.refreshWorkspaceFiles() },
                             onOpenFile = { viewModel.openWorkspaceFile(it) },
                             onClosePreview = { viewModel.closeFilePreview() },

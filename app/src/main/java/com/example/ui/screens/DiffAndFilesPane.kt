@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
@@ -309,6 +310,20 @@ fun DiffAndFilesPane(
                         tint = palette.primaryAccent,
                         modifier = Modifier.size(20.dp)
                     )
+                }
+
+                if (onOpenWebPreview != null) {
+                    IconButton(
+                        onClick = onOpenWebPreview,
+                        modifier = Modifier.testTag("open_web_preview_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Public,
+                            contentDescription = "Vista previa web",
+                            tint = palette.primaryAccent,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
 
                 IconButton(

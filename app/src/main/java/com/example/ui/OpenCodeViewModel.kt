@@ -86,6 +86,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
@@ -347,6 +348,9 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
     private val _toolMetrics = MutableStateFlow<Map<String, ToolMetricEntry>>(emptyMap())
     val toolMetrics: StateFlow<Map<String, ToolMetricEntry>> = _toolMetrics.asStateFlow()
 
+    private val _queuedPrompts = MutableStateFlow<List<String>>(emptyList())
+    val queuedPrompts: StateFlow<List<String>> = _queuedPrompts.asStateFlow()
+
     private var activeGenerationJob: Job? = null
     private var githubOAuthJob: Job? = null
 
@@ -482,6 +486,33 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
     fun clearToolMetrics() {
         _toolMetrics.value = emptyMap()
     }
+
+    fun enqueuePrompt(raw: String) {
+        val clean = raw.trim()
+        if (clean.isEmpty()) return
+        if (!_isGenerating.value) {
+            sendPrompt(clean)
+            return
+        }
+        _queuedPrompts.value = (_queuedPrompts.value + clean).take(10)
+        _statusToast.value = "Prompt añadido a la cola (${_queuedPrompts.value.size})"
+    }
+
+    fun removeQueuedPrompt(index: Int) {
+        val current = _queuedPrompts.value
+        if (index in current.indices) {
+            _queuedPrompts.value = current.filterIndexed { i, _ -> i != index }
+        }
+    }
+
+    fun clearQueuedPrompts() {
+        _queuedPrompts.value = emptyList()
+    }
+
+    fun buildInlineWebPreviewHtml(): String? =
+        com.example.ui.screens.LocalWebPreviewHelper.buildInlineHtmlFromProject(
+            toolExecutor.resolveWorkspaceDirHost(activeProjectPathDebian())
+        )
 
     fun refreshProjects() {
         viewModelScope.launch {
@@ -2258,6 +2289,9 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
             } catch (e: Exception) {
                 _agentError.value = e.localizedMessage ?: "Error inesperado en el agente"
             } finally {
+                val canDequeueNext = _agentError.value == null &&
+                    isActive &&
+                    _queuedPrompts.value.isNotEmpty()
                 _isGenerating.value = false
                 _streamingText.value = ""
                 _streamingReasoningSummary.value = ""
@@ -2265,6 +2299,11 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                 _pendingPermission.value = null
                 _pendingQuestion.value = null
                 _pendingRateLimitRotation.value = null
+                if (canDequeueNext) {
+                    val nextPrompt = _queuedPrompts.value.first()
+                    _queuedPrompts.value = _queuedPrompts.value.drop(1)
+                    viewModelScope.launch { sendPrompt(nextPrompt) }
+                }
             }
         }
     }

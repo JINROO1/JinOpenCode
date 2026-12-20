@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Terminal
@@ -186,6 +187,9 @@ fun AgentChatPane(
     onSetAllToolsets: ((Boolean) -> Unit)? = null,
     onToggleAutoInjectMemory: ((Boolean) -> Unit)? = null,
     onClearToolMetrics: (() -> Unit)? = null,
+    queuedPrompts: List<String> = emptyList(),
+    onEnqueuePrompt: ((String) -> Unit)? = null,
+    onRemoveQueuedPrompt: ((Int) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var inputText by rememberSaveable { mutableStateOf("") }
@@ -839,6 +843,58 @@ fun AgentChatPane(
             "/mcp", "/plugins", "/init", "/clear"
         )
         val quickCommands = selectedQuickActions.toSet()
+        // Inline slash autocomplete & Edit-last-prompt + Queue chips
+        if (queuedPrompts.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                queuedPrompts.forEachIndexed { idx, qText ->
+                    Surface(
+                        color = palette.primaryContainer,
+                        border = BorderStroke(1.dp, palette.primaryAccent.copy(alpha = 0.45f)),
+                        shape = RoundedCornerShape(999.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(Icons.Default.Schedule, contentDescription = null, tint = palette.primaryAccent, modifier = Modifier.size(12.dp))
+                            Text("#${idx + 1}: ${qText.take(28)}", style = MaterialTheme.typography.labelSmall, color = TextPrimary, maxLines = 1)
+                            if (onRemoveQueuedPrompt != null) {
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = "Quitar de cola",
+                                    tint = TextSecondary,
+                                    modifier = Modifier.size(14.dp).clickable { onRemoveQueuedPrompt(idx) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        val lastUserPromptText = remember(messages) {
+            messages.lastOrNull { it.role == MessageRole.USER.name }?.content?.takeIf { it.isNotBlank() }
+        }
+        if (!isGenerating && inputText.isEmpty() && lastUserPromptText != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.End
+            ) {
+                Text(
+                    text = "Editar último prompt",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.secondaryAccent,
+                    modifier = Modifier.clickable { inputText = lastUserPromptText }
+                )
+            }
+        }
         val slashPrefix = inputText.takeIf { it.startsWith("/") }
             ?.substringBefore(' ')?.lowercase().orEmpty()
         val commandSuggestions = when {
@@ -1013,6 +1069,26 @@ fun AgentChatPane(
                 Spacer(Modifier.width(6.dp))
 
                 if (isGenerating) {
+                    if (inputText.isNotBlank() && onEnqueuePrompt != null) {
+                        IconButton(
+                            onClick = {
+                                val toQueue = inputText
+                                inputText = ""
+                                onEnqueuePrompt(toQueue)
+                            },
+                            modifier = Modifier
+                                .background(palette.primaryContainer, CircleShape)
+                                .testTag("queue_prompt_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Schedule,
+                                contentDescription = "Encolar prompt",
+                                tint = palette.primaryAccent,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Spacer(Modifier.width(4.dp))
+                    }
                     IconButton(
                         onClick = onStopGeneration,
                         modifier = Modifier

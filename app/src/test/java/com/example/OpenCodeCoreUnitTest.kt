@@ -1917,4 +1917,25 @@ class OpenCodeCoreUnitTest {
         assertTrue(pyTokens.any { it.kind == com.example.ui.screens.SyntaxTokenKind.NUMBER })
         assertTrue(pyTokens.any { it.kind == com.example.ui.screens.SyntaxTokenKind.COMMENT })
     }
+
+    @Test
+    fun testLocalWebPreviewUrlValidationAndInlining() {
+        assertTrue(com.example.ui.screens.LocalWebPreviewHelper.isAllowedLocalPreviewUrl("http://127.0.0.1:3000"))
+        assertTrue(com.example.ui.screens.LocalWebPreviewHelper.isAllowedLocalPreviewUrl("http://localhost:5173/app"))
+        assertFalse(com.example.ui.screens.LocalWebPreviewHelper.isAllowedLocalPreviewUrl("https://evil.example.com"))
+        assertFalse(com.example.ui.screens.LocalWebPreviewHelper.isAllowedLocalPreviewUrl("file:///etc/passwd"))
+        assertFalse(com.example.ui.screens.LocalWebPreviewHelper.isAllowedLocalPreviewUrl("javascript:alert(1)"))
+
+        val tmpDir = File(System.getProperty("java.io.tmpdir"), "opencode_preview_${System.currentTimeMillis()}").apply { mkdirs() }
+        try {
+            File(tmpDir, "styles.css").writeText("body{color:#fff}")
+            File(tmpDir, "app.js").writeText("console.log('ok')")
+            File(tmpDir, "index.html").writeText("<html><head><link rel=\"stylesheet\" href=\"styles.css\"></head><body><script src=\"app.js\"></script></body></html>")
+            val inlined = com.example.ui.screens.LocalWebPreviewHelper.buildInlineHtmlFromProject(tmpDir)!!
+            assertTrue(inlined.contains("<style>\nbody{color:#fff}\n</style>"))
+            assertTrue(inlined.contains("<script>\nconsole.log('ok')\n</script>"))
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
 }
