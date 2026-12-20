@@ -222,6 +222,16 @@ fun OpenCodeWorkspaceShell(
             viewModel.exportProjectZipToUri(path, uri)
         }
     }
+    val exportSessionMdLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.CreateDocument("text/markdown")
+    ) { uri ->
+        if (uri != null) viewModel.exportActiveSessionToUri(uri, asJson = false)
+    }
+    val exportSessionJsonLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) viewModel.exportActiveSessionToUri(uri, asJson = true)
+    }
     val modeOptions = remember(pluginState.modes) { AgentExtensionRegistry.allModes(pluginState.modes) }
     val availableAgents = remember(projectConfig.customAgents, pluginState.agents) {
         (projectConfig.customAgents + pluginState.agents).distinctBy { it.name.trim().lowercase() }
@@ -504,6 +514,18 @@ fun OpenCodeWorkspaceShell(
                 onSelectSession = { id ->
                     viewModel.selectSession(id)
                     scope.launch { drawerState.close() }
+                },
+                pinnedSessionIds = providerSettings.pinnedSessionIds,
+                archivedSessionIds = providerSettings.archivedSessionIds,
+                onTogglePinSession = { id -> viewModel.togglePinnedSession(id) },
+                onToggleArchiveSession = { id -> viewModel.toggleArchivedSession(id) },
+                onExportActiveMd = {
+                    val slug = (activeSession?.title ?: "chat").lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-').ifBlank { "chat" }
+                    exportSessionMdLauncher.launch("$slug.md")
+                },
+                onExportActiveJson = {
+                    val slug = (activeSession?.title ?: "chat").lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-').ifBlank { "chat" }
+                    exportSessionJsonLauncher.launch("$slug.json")
                 },
                 onDeleteSession = { id -> viewModel.deleteSession(id) },
                 onSearchMessages = { q -> viewModel.searchAllSessionsMessages(q) },
@@ -805,7 +827,9 @@ fun OpenCodeWorkspaceShell(
                             onCreateTerminalTab = { viewModel.createTerminalTab() },
                             onCloseTerminalTab = { viewModel.closeTerminalTab(it) },
                             persistedFontSizeSp = providerSettings.terminalFontSizeSp,
-                            onFontSizeChange = { sp -> viewModel.setTerminalFontSizeSp(sp) }
+                            onFontSizeChange = { sp -> viewModel.setTerminalFontSizeSp(sp) },
+                            terminalAliases = providerSettings.terminalAliases,
+                            onSaveTerminalAliases = { list -> viewModel.saveTerminalAliases(list) }
                         )
                         WorkspaceTab.DEBIAN -> DebianSetupPane(
                             debianState = debianState,
@@ -981,7 +1005,9 @@ fun OpenCodeWorkspaceShell(
                                             onCreateTerminalTab = { viewModel.createTerminalTab() },
                                             onCloseTerminalTab = { viewModel.closeTerminalTab(it) },
                             persistedFontSizeSp = providerSettings.terminalFontSizeSp,
-                            onFontSizeChange = { sp -> viewModel.setTerminalFontSizeSp(sp) }
+                            onFontSizeChange = { sp -> viewModel.setTerminalFontSizeSp(sp) },
+                            terminalAliases = providerSettings.terminalAliases,
+                            onSaveTerminalAliases = { list -> viewModel.saveTerminalAliases(list) }
                                         )
                                     }
                                 }
@@ -1086,6 +1112,12 @@ private fun OpenCodeDesktopSidebar(
     onNewSession: () -> Unit,
     onNewWorktree: () -> Unit,
     onSelectSession: (String) -> Unit,
+    pinnedSessionIds: Set<String> = emptySet(),
+    archivedSessionIds: Set<String> = emptySet(),
+    onTogglePinSession: (String) -> Unit = {},
+    onToggleArchiveSession: (String) -> Unit = {},
+    onExportActiveMd: (() -> Unit)? = null,
+    onExportActiveJson: (() -> Unit)? = null,
     onDeleteSession: (String) -> Unit,
     onSearchMessages: (suspend (String) -> List<Pair<SessionEntity, dev.jin.coder.data.MessageEntity>>)? = null,
     onOpenDebianTab: () -> Unit
@@ -1209,6 +1241,54 @@ private fun OpenCodeDesktopSidebar(
             )
         }
 
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            listOf("Todas", "Fijadas", "Archivo").forEachIndexed { idx, lbl ->
+                val sel = sessionFilter == idx
+                Surface(
+                    color = if (sel) palette.primaryContainer else palette.sidebar,
+                    border = BorderStroke(1.dp, if (sel) palette.primaryAccent else palette.border),
+                    shape = RoundedCornerShape(6.dp),
+                    modifier = Modifier.clickable { sessionFilter = idx }
+                ) {
+                    Text(
+                        lbl,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (sel) palette.primaryAccent else TextSecondary,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            if (onExportActiveMd != null) {
+                Text(
+                    ".md",
+                    fontFamily = JetBrainsMonoFamily,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.secondaryAccent,
+                    modifier = Modifier.clickable { onExportActiveMd() }.padding(horizontal = 4.dp, vertical = 4.dp)
+                )
+            }
+            if (onExportActiveJson != null) {
+                Text(
+                    ".json",
+                    fontFamily = JetBrainsMonoFamily,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.secondaryAccent,
+                    modifier = Modifier.clickable { onExportActiveJson() }.padding(horizontal = 4.dp, vertical = 4.dp)
+                )
+            }
+        }
+        val filteredSessions = remember(sessions, pinnedSessionIds, archivedSessionIds, sessionFilter) {
+            val base = when (sessionFilter) {
+                1 -> sessions.filter { it.id in pinnedSessionIds && it.id !in archivedSessionIds }
+                2 -> sessions.filter { it.id in archivedSessionIds }
+                else -> sessions.filter { it.id !in archivedSessionIds }
+            }
+            base.sortedByDescending { it.id in pinnedSessionIds }
+        }
         LazyColumn(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -1237,8 +1317,10 @@ private fun OpenCodeDesktopSidebar(
                     }
                 }
             } else {
-            items(sessions, key = { it.id }) { session ->
+            items(filteredSessions, key = { it.id }) { session ->
                 val isSelected = session.id == activeSessionId
+                val isPinned = session.id in pinnedSessionIds
+                val isArchived = session.id in archivedSessionIds
                 Surface(
                     color = if (isSelected) palette.surfaceElevated else palette.sidebar,
                     border = BorderStroke(1.dp, if (isSelected) palette.primaryAccent.copy(alpha = 0.6f) else palette.border),

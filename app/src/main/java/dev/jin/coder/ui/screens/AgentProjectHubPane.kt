@@ -99,6 +99,9 @@ fun AgentProjectHubPane(
     onDeleteProject: ((debianPath: String, deleteSessions: Boolean) -> Unit)? = null,
     onExportProjectZip: ((debianPath: String) -> Unit)? = null,
     onImportProjectZip: (() -> Unit)? = null,
+    onOpenInTerminal: ((debianPath: String) -> Unit)? = null,
+    onGetQuickScripts: ((debianPath: String) -> List<dev.jin.coder.ui.ProjectQuickScript>)? = null,
+    onRunQuickScript: ((debianPath: String, command: String) -> Unit)? = null,
     onRefreshProjects: () -> Unit,
     onOpenProvidersTab: () -> Unit,
     modifier: Modifier = Modifier
@@ -679,6 +682,9 @@ fun AgentProjectHubPane(
                                     renameError = null
                                 }) else null,
                                 onExportZip = onExportProjectZip?.let { cb -> { cb(project.debianPath) } },
+                                onOpenInTerminal = onOpenInTerminal?.let { cb -> { cb(project.debianPath) } },
+                                quickScripts = onGetQuickScripts?.invoke(project.debianPath) ?: emptyList(),
+                                onRunQuickScript = onRunQuickScript?.let { cb -> { cmd -> cb(project.debianPath, cmd) } },
                                 onDelete = if (!project.isRootWorkspace && onDeleteProject != null) ({
                                     deleteTarget = project
                                     deleteWithSessions = false
@@ -848,6 +854,9 @@ private fun ProjectListCard(
     onTogglePin: (() -> Unit)? = null,
     onRename: (() -> Unit)? = null,
     onExportZip: (() -> Unit)? = null,
+    onOpenInTerminal: (() -> Unit)? = null,
+    quickScripts: List<dev.jin.coder.ui.ProjectQuickScript> = emptyList(),
+    onRunQuickScript: ((String) -> Unit)? = null,
     onDelete: (() -> Unit)? = null
 ) {
     val palette = LocalOpenCodePalette.current
@@ -900,13 +909,42 @@ private fun ProjectListCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    if (quickScripts.isNotEmpty() && onRunQuickScript != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            quickScripts.take(3).forEach { qs ->
+                                Surface(
+                                    color = palette.primaryContainer,
+                                    shape = RoundedCornerShape(6.dp),
+                                    modifier = Modifier.clickable { onRunQuickScript(qs.command) }
+                                ) {
+                                    Text(
+                                        text = qs.label,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.primaryAccent,
+                                        maxLines = 1,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
-                if (onTogglePin != null || onRename != null || onExportZip != null || onDelete != null) {
+                if (onTogglePin != null || onRename != null || onExportZip != null || onOpenInTerminal != null || onDelete != null) {
                     Box {
                         IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(32.dp)) {
                             Icon(Icons.Default.MoreVert, contentDescription = "Opciones del proyecto", tint = TextSecondary, modifier = Modifier.size(18.dp))
                         }
                         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                            if (onOpenInTerminal != null) {
+                                DropdownMenuItem(
+                                    text = { Text("Abrir en Terminal") },
+                                    onClick = { menuOpen = false; onOpenInTerminal() }
+                                )
+                            }
                             onTogglePin?.let { cb ->
                                 DropdownMenuItem(
                                     text = { Text(if (project.isPinned) "Desfijar" else "Fijar favorito") },

@@ -3259,6 +3259,83 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch { preferences.setTerminalFontSizeSp(sp) }
     }
 
+    fun togglePinnedSession(sessionId: String) {
+        viewModelScope.launch { preferences.togglePinnedSession(sessionId) }
+    }
+
+    fun toggleArchivedSession(sessionId: String) {
+        viewModelScope.launch { preferences.toggleArchivedSession(sessionId) }
+    }
+
+    fun saveTerminalAliases(aliases: List<String>) {
+        viewModelScope.launch {
+            preferences.saveTerminalAliases(aliases)
+            _statusToast.value = "Atajos de terminal guardados (${aliases.size})"
+        }
+    }
+
+    fun openProjectInTerminal(debianPath: String) {
+        selectTab(WorkspaceTab.TERMINAL)
+        val safePath = debianPath.trim().ifBlank { "/root/workspace" }
+        sendTerminalCommand("cd ${DebianToolExecutor.shellQuote(safePath)} && pwd && ls -la")
+    }
+
+    fun runProjectScriptInTerminal(debianPath: String, command: String) {
+        selectTab(WorkspaceTab.TERMINAL)
+        val safePath = debianPath.trim().ifBlank { "/root/workspace" }
+        sendTerminalCommand("cd ${DebianToolExecutor.shellQuote(safePath)} && $command")
+    }
+
+    fun exportActiveSessionToUri(destUri: android.net.Uri, asJson: Boolean) {
+        viewModelScope.launch {
+            val sid = _activeSessionId.value ?: return@launch
+            val session = dao.getSessionById(sid) ?: return@launch
+            val msgs = dao.getMessagesOnce(sid)
+            val diffs = dao.getDiffsOnce(sid)
+            val payload = if (asJson) {
+                org.json.JSONObject().apply {
+                    put("id", session.id)
+                    put("title", session.title)
+                    put("projectPath", session.projectPath)
+                    put("providerId", session.providerId)
+                    put("modelId", session.modelId)
+                    put("messages", org.json.JSONArray().apply {
+                        msgs.forEach { m ->
+                            put(org.json.JSONObject().apply {
+                                put("role", m.role)
+                                put("content", m.content)
+                                put("createdAt", m.createdAt)
+                            })
+                        }
+                    })
+                    put("diffs", org.json.JSONArray().apply {
+                        diffs.forEach { d ->
+                            put(org.json.JSONObject().apply {
+                                put("filePath", d.filePath)
+                                put("additions", d.additions)
+                                put("deletions", d.deletions)
+                                put("reverted", d.reverted)
+                            })
+                        }
+                    })
+                }.toString(2)
+            } else {
+                SessionShareExporter.exportSession(installer, session, msgs, diffs).markdownSummary
+            }
+            runCatching {
+                val out = getApplication<Application>().contentResolver.openOutputStream(destUri)
+                    ?: throw IllegalStateException("No se pudo abrir el destino SAF")
+                out.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+                _statusToast.value = if (asJson) "Conversación exportada (.json)" else "Conversación exportada (.md)"
+            }.onFailure { err ->
+                _statusToast.value = "Error exportando conversación: ${err.localizedMessage}"
+            }
+        }
+    }
+
+    fun detectScriptsForProject(debianPath: String): List<ProjectQuickScript> =
+        ProjectQuickScriptDetector.detect(toolExecutor.resolveWorkspaceDirHost(debianPath))
+
     fun installDebian(release: DebianRelease) {
         viewModelScope.launch {
             val report = _compatibilityReport.value
@@ -3962,5 +4039,49 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
         val file = toolExecutor.resolveWorkspaceOrDebianFile(path, activeProjectPathDebian())
         if (!file.exists() || !file.isFile) return null
         return runCatching { file.readText().take(60_000) }.getOrNull()
+    }
+}
+
+data class ProjectQuickScript(
+    val label: String,
+    val command: String
+)
+
+object ProjectQuickScriptDetector {
+    fun detect(projectDirHost: java.io.File): List<ProjectQuickScript> {
+        if (!projectDirHost.isDirectory) return emptyList()
+        val scripts = mutableListOf<ProjectQuickScript>()
+        val pkgJson = java.io.File(projectDirHost, "package.json")
+        if (pkgJson.isFile) {
+            runCatching {
+                val obj = org.json.JSONObject(pkgJson.readText())
+                obj.optJSONObject("scripts")?.let { s ->
+                    val preferred = listOf("dev", "start", "build", "test", "lint")
+                    val allKeys = buildList {
+                        preferred.forEach { if (s.has(it)) add(it) }
+                        val it = s.keys()
+                        while (it.hasNext()) {
+                            val k = it.next()
+                            if (k !in this) add(k)
+                        }
+                    }
+                    allKeys.take(5).forEach { k ->
+                        scripts.add(ProjectQuickScript("npm run $k", "npm run $k"))
+                    }
+                }
+            }
+        }
+        listOf("main.py", "app.py", "manage.py").forEach { py ->
+            if (java.io.File(projectDirHost, py).isFile) {
+                scripts.add(ProjectQuickScript("python3 $py", "python3 $py"))
+            }
+        }
+        if (java.io.File(projectDirHost, "Cargo.toml").isFile) {
+            scripts.add(ProjectQuickScript("cargo test", "cargo test"))
+        }
+        if (java.io.File(projectDirHost, "go.mod").isFile) {
+            scripts.add(ProjectQuickScript("go test ./...", "go test ./..."))
+        }
+        return scripts.distinctBy { it.command }.take(6)
     }
 }

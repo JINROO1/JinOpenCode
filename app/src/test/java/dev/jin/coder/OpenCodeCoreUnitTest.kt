@@ -2131,4 +2131,26 @@ class OpenCodeCoreUnitTest {
         val revertedSecond = dev.jin.coder.agent.UnifiedDiffGenerator.revertSingleHunk(computed.unifiedDiff, 1)
         assertEquals("line1\nLINE2\nline3\nline4\nline5", revertedSecond)
     }
+
+    @Test
+    fun testProjectQuickScriptDetector() {
+        val dir = java.io.File.createTempFile("jincoder_scripts_", "").apply {
+            delete()
+            mkdirs()
+        }
+        try {
+            java.io.File(dir, "package.json").writeText(
+                """{"scripts":{"dev":"vite","build":"vite build","test":"vitest","custom":"node x.js"}}"""
+            )
+            java.io.File(dir, "main.py").writeText("print('hi')")
+            val scripts = dev.jin.coder.ui.ProjectQuickScriptDetector.detect(dir)
+            val cmds = scripts.map { it.command }
+            assertTrue(cmds.contains("npm run dev"))
+            assertTrue(cmds.contains("npm run build"))
+            assertTrue(cmds.contains("npm run test"))
+            assertTrue(cmds.contains("python3 main.py"))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

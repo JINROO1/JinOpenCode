@@ -994,6 +994,20 @@ private fun FileContentPreviewCard(
                 }
             }
             if (!isEditing) {
+                if (onEditorFontSizeChange != null) {
+                    TextButton(
+                        onClick = { onEditorFontSizeChange((editorFontSizeSp - 1f).coerceAtLeast(9f)) },
+                        contentPadding = PaddingValues(horizontal = 4.dp)
+                    ) {
+                        Text("A-", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                    }
+                    TextButton(
+                        onClick = { onEditorFontSizeChange((editorFontSizeSp + 1f).coerceAtMost(22f)) },
+                        contentPadding = PaddingValues(horizontal = 4.dp)
+                    ) {
+                        Text("A+", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                    }
+                }
                 TextButton(
                     onClick = { showJumpDialog = true },
                     modifier = Modifier.padding(end = 2.dp)
@@ -1015,6 +1029,7 @@ private fun FileContentPreviewCard(
                     onClick = {
                         draftContent = content
                         isEditing = true
+                        onEditingChange(true)
                         showSearch = false
                     },
                     modifier = Modifier.testTag("file_edit_toggle")

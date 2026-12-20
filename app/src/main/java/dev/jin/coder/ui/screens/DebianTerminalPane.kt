@@ -87,12 +87,16 @@ fun DebianTerminalPane(
     onCloseTerminalTab: ((Int) -> Unit)? = null,
     persistedFontSizeSp: Float = 11.5f,
     onFontSizeChange: ((Float) -> Unit)? = null,
+    terminalAliases: List<String> = emptyList(),
+    onSaveTerminalAliases: ((List<String>) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalOpenCodePalette.current
     val terminalFollowsTheme = LocalTerminalFollowsTheme.current
     var commandInput by rememberSaveable { mutableStateOf("") }
     var fontSizeSp by remember(persistedFontSizeSp) { mutableStateOf(persistedFontSizeSp.toInt().coerceIn(8, 20)) }
+    var showAliasDialog by rememberSaveable { mutableStateOf(false) }
+    var newAliasInput by rememberSaveable { mutableStateOf("") }
     var historyCursor by rememberSaveable(commandHistory.size) { mutableStateOf(-1) }
     val listState = rememberLazyListState()
 
@@ -349,6 +353,38 @@ fun DebianTerminalPane(
                 "/" to { commandInput += "/" },
                 "-" to { commandInput += "-" }
             )
+            if (onSaveTerminalAliases != null) {
+                Surface(
+                    color = palette.primaryContainer,
+                    border = BorderStroke(1.dp, palette.primaryAccent.copy(alpha = 0.55f)),
+                    shape = RoundedCornerShape(6.dp),
+                    modifier = Modifier.clickable { showAliasDialog = true }
+                ) {
+                    Text(
+                        text = "+ Alias",
+                        fontFamily = JetBrainsMonoFamily,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.primaryAccent,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp)
+                    )
+                }
+            }
+            terminalAliases.forEach { aliasCmd ->
+                Surface(
+                    color = palette.secondaryContainer,
+                    border = BorderStroke(1.dp, palette.secondaryAccent.copy(alpha = 0.5f)),
+                    shape = RoundedCornerShape(6.dp),
+                    modifier = Modifier.clickable { onSendCommand(aliasCmd) }
+                ) {
+                    Text(
+                        text = aliasCmd.take(22),
+                        fontFamily = JetBrainsMonoFamily,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.secondaryAccent,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp)
+                    )
+                }
+            }
             quickTokens.forEach { (label, action) ->
                 Surface(
                     color = palette.surfaceElevated,
@@ -365,6 +401,56 @@ fun DebianTerminalPane(
                     )
                 }
             }
+        }
+
+        if (showAliasDialog && onSaveTerminalAliases != null) {
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { showAliasDialog = false },
+                containerColor = palette.surface,
+                title = { Text("Comandos favoritos (Alias)", color = TextPrimary) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = newAliasInput,
+                            onValueChange = { newAliasInput = it },
+                            singleLine = true,
+                            label = { Text("Nuevo comando") },
+                            placeholder = { Text("Ej. npm run dev o git status") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        terminalAliases.forEach { aliasCmd ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = aliasCmd,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextSecondary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = { onSaveTerminalAliases(terminalAliases - aliasCmd) }) {
+                                    Text("Quitar", style = MaterialTheme.typography.labelSmall, color = StatusError)
+                                }
+                            }
+                        }
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showAliasDialog = false }) { Text("Cerrar", color = TextSecondary) }
+                },
+                confirmButton = {
+                    TextButton(
+                        enabled = newAliasInput.isNotBlank(),
+                        onClick = {
+                            val cleaned = newAliasInput.trim()
+                            onSaveTerminalAliases((terminalAliases + cleaned).distinct())
+                            newAliasInput = ""
+                        }
+                    ) { Text("Añadir", color = palette.primaryAccent) }
+                }
+            )
         }
 
         val detectedError = remember(lines) {
