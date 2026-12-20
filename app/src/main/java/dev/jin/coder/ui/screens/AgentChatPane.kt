@@ -218,6 +218,7 @@ fun AgentChatPane(
     var showToolsetsDialog by rememberSaveable { mutableStateOf(false) }
     var showMetricsDialog by rememberSaveable { mutableStateOf(false) }
     var showPromptsDialog by rememberSaveable { mutableStateOf(false) }
+    var showQuickCommands by rememberSaveable { mutableStateOf(false) }
     var showModelTuningDialog by rememberSaveable { mutableStateOf(false) }
     var editingMessageId by remember { mutableStateOf<String?>(null) }
     var editingMessageDraft by remember { mutableStateOf("") }
@@ -313,72 +314,66 @@ fun AgentChatPane(
             .fillMaxSize()
             .background(palette.bg)
     ) {
-        AgentContextStatusBar(
-            modelLabel = activeModelLabel,
-            modeLabel = modeLabel,
-            reasoningEffort = reasoningEffort,
-            supportsReasoningEffort = supportsReasoningEffort,
-            temperatureOverride = temperatureOverride,
-            maxTokensOverride = maxTokensOverride,
-            contextUsagePercent = contextUsagePercent,
-            estimatedHistoryTokens = estimatedHistoryTokens,
-            providerReportedTokens = providerReportedTokens,
-            providerInputTokens = providerInputTokens,
-            providerOutputTokens = providerOutputTokens,
-            providerLatencyMillis = providerLatencyMillis,
-            isGenerating = isGenerating,
-            onOpenProviders = onOpenProvidersTab,
-            onOpenReasoningTuning = { showModelTuningDialog = true }
-        )
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            if (searchOpen) {
+        if (searchOpen) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 OutlinedTextField(
                     value = conversationQuery,
                     onValueChange = { conversationQuery = it },
                     modifier = Modifier.weight(1f).testTag("conversation_search"),
                     singleLine = true,
-                    label = { Text("Buscar en la conversación") },
-                    placeholder = { Text("Texto, comandos, archivos, errores…") },
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    placeholder = { Text("Buscar en la conversación…") },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
                     trailingIcon = if (conversationQuery.isNotEmpty()) ({
-                        IconButton(onClick = { conversationQuery = "" }) {
-                            Icon(Icons.Default.Clear, contentDescription = "Limpiar búsqueda")
+                        IconButton(onClick = { conversationQuery = "" }, modifier = Modifier.size(32.dp)) {
+                            Icon(Icons.Default.Clear, contentDescription = "Limpiar búsqueda", modifier = Modifier.size(16.dp))
                         }
                     }) else null
                 )
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("${visibleMessages.size + if (currentErrorMatches) 1 else 0}/${messages.size + if (conversationQuery.isNotBlank() && !errorMessage.isNullOrBlank()) 1 else 0}", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-                    IconButton(
-                        onClick = { searchOpen = false; conversationQuery = "" },
-                        modifier = Modifier.size(40.dp)
-                    ) {
-                        Icon(Icons.Default.Close, contentDescription = "Cerrar búsqueda", tint = TextSecondary)
-                    }
+                Text(
+                    "${visibleMessages.size + if (currentErrorMatches) 1 else 0}/${messages.size + if (conversationQuery.isNotBlank() && !errorMessage.isNullOrBlank()) 1 else 0}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextSecondary
+                )
+                IconButton(
+                    onClick = { searchOpen = false; conversationQuery = "" },
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Icon(Icons.Default.Close, contentDescription = "Cerrar búsqueda", tint = TextSecondary, modifier = Modifier.size(18.dp))
                 }
-            } else {
+            }
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                    .testTag("agent_context_status"),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 if (onReturnToProjectHub != null) {
                     Surface(
                         color = palette.surfaceElevated,
                         border = BorderStroke(1.dp, palette.border),
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(7.dp),
                         modifier = Modifier
                             .testTag("agent_switch_project_button")
                             .clickable { onReturnToProjectHub() }
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Icon(
                                 Icons.Default.Folder,
                                 contentDescription = null,
                                 tint = palette.primaryAccent,
-                                modifier = Modifier.size(16.dp)
+                                modifier = Modifier.size(13.dp)
                             )
                             Text(
                                 text = activeProjectLabel?.takeIf { it.isNotBlank() } ?: "Proyectos",
@@ -387,38 +382,61 @@ fun AgentChatPane(
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.widthIn(max = 150.dp)
-                            )
-                            Text(
-                                text = "· Cambiar",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = palette.secondaryAccent
+                                modifier = Modifier.widthIn(max = 110.dp)
                             )
                         }
                     }
                 }
-                Spacer(Modifier.weight(1f))
+                ContextStatusPill(
+                    activeModelLabel,
+                    palette.primaryAccent,
+                    palette.primaryContainer,
+                    maxWidth = 155.dp,
+                    onClick = onOpenProvidersTab
+                )
+                ContextStatusPill(
+                    if (supportsReasoningEffort) "Esfuerzo ${reasoningEffort.uppercase()}" else "${reasoningEffort.uppercase()}*",
+                    if (reasoningEffort != "auto") palette.primaryAccent else TextSecondary,
+                    if (reasoningEffort != "auto") palette.primaryContainer else palette.surfaceElevated,
+                    onClick = { showModelTuningDialog = true }
+                )
+                if (temperatureOverride != null) {
+                    ContextStatusPill(
+                        "T=${"%.2f".format(temperatureOverride)}",
+                        palette.secondaryAccent,
+                        palette.secondaryContainer,
+                        onClick = { showModelTuningDialog = true }
+                    )
+                }
+                if (maxTokensOverride != null) {
+                    ContextStatusPill(
+                        "Max ${formatCompactTokenCount(maxTokensOverride)}",
+                        TextSecondary,
+                        palette.surfaceElevated,
+                        onClick = { showModelTuningDialog = true }
+                    )
+                }
                 if (onToggleToolset != null) {
                     val activeCount = enabledToolsets.size
                     val estTokens = dev.jin.coder.agent.AgentToolsets.estimatedExtraTokens(enabledToolsets)
                     Surface(
                         color = if (activeCount > 0) palette.primaryContainer else palette.surfaceElevated,
                         border = BorderStroke(1.dp, if (activeCount > 0) palette.primaryAccent.copy(alpha = 0.45f) else palette.border),
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(7.dp),
                         modifier = Modifier
                             .testTag("agent_toolsets_button")
                             .clickable { showToolsetsDialog = true }
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
                             Icon(
                                 Icons.Default.Tune,
                                 contentDescription = "Toolsets",
                                 tint = if (activeCount > 0) palette.primaryAccent else TextSecondary,
-                                modifier = Modifier.size(15.dp)
+                                modifier = Modifier.size(13.dp)
                             )
                             Text(
                                 text = if (activeCount > 0) "$activeCount/${dev.jin.coder.agent.AgentToolsets.ALL_TOOLSET_IDS.size} · +${estTokens}t" else "Tools",
@@ -435,19 +453,42 @@ fun AgentChatPane(
                     Surface(
                         color = if (totalErrs > 0) StatusWarning.copy(alpha = 0.12f) else palette.surfaceElevated,
                         border = BorderStroke(1.dp, if (totalErrs > 0) StatusWarning.copy(alpha = 0.45f) else palette.border),
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(7.dp),
                         modifier = Modifier.clickable { showMetricsDialog = true }
                     ) {
                         Text(
                             text = if (totalErrs > 0) "$totalCalls·${totalErrs}!" else "${totalCalls}x",
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 6.dp),
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
                             style = MaterialTheme.typography.labelSmall,
                             color = if (totalErrs > 0) StatusWarning else TextSecondary
                         )
                     }
                 }
-                IconButton(onClick = { searchOpen = true }) {
-                    Icon(Icons.Default.Search, contentDescription = "Buscar en la conversación", tint = palette.secondaryAccent)
+                ContextUsageMeter(estimatedHistoryTokens, contextUsagePercent)
+                if (providerReportedTokens != null && providerReportedTokens > 0) {
+                    val tokLabel = if (providerInputTokens != null && providerOutputTokens != null) {
+                        "${providerReportedTokens}t (E:${providerInputTokens}/S:${providerOutputTokens})"
+                    } else {
+                        "${providerReportedTokens}t"
+                    }
+                    ContextStatusPill(tokLabel, palette.secondaryAccent, palette.secondaryContainer)
+                }
+                if (providerLatencyMillis != null) {
+                    ContextStatusPill("${providerLatencyMillis} ms", TextSecondary, palette.surfaceElevated)
+                }
+                if (isGenerating) {
+                    ContextStatusPill("EN VIVO", StatusSuccess, StatusSuccess.copy(alpha = 0.12f))
+                }
+                IconButton(
+                    onClick = { searchOpen = true },
+                    modifier = Modifier.size(30.dp)
+                ) {
+                    Icon(
+                        Icons.Default.Search,
+                        contentDescription = "Buscar en la conversación",
+                        tint = palette.secondaryAccent,
+                        modifier = Modifier.size(16.dp)
+                    )
                 }
             }
         }
@@ -1222,23 +1263,12 @@ fun AgentChatPane(
             messages.lastOrNull { it.role == MessageRole.USER.name }?.content?.takeIf { it.isNotBlank() }
         }
         if (!isGenerating && inputText.isEmpty() && lastUserPromptText != null) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 2.dp),
-                horizontalArrangement = Arrangement.End
-            ) {
-                Text(
-                    text = "Editar último prompt",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = palette.secondaryAccent,
-                    modifier = Modifier.clickable { inputText = lastUserPromptText }
-                )
-            }
         }
         val slashPrefix = inputText.takeIf { it.startsWith("/") }
             ?.substringBefore(' ')?.lowercase().orEmpty()
         val commandSuggestions = when {
             slashPrefix.isNotEmpty() -> builtIns.filter { it.trim().lowercase().startsWith(slashPrefix) }
-            inputText.isBlank() -> builtIns.filter { it in quickCommands }
+            showQuickCommands && inputText.isBlank() -> builtIns.filter { it in quickCommands }
             else -> emptyList()
         }
         val customSuggestions = if (slashPrefix.isNotEmpty()) {
@@ -1347,85 +1377,20 @@ fun AgentChatPane(
             }
         }
 
-        // Composer
+        // Composer (2-story compact: full-width input above action icons row)
         Surface(
             color = palette.surface,
             border = BorderStroke(1.dp, palette.border),
-            shape = RoundedCornerShape(12.dp),
+            shape = RoundedCornerShape(14.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp)
+                .padding(horizontal = 10.dp, vertical = 6.dp)
         ) {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 6.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.Bottom
+                    .padding(horizontal = 6.dp, vertical = 4.dp)
             ) {
-                IconButton(
-                    onClick = { showModelTuningDialog = true },
-                    modifier = Modifier.testTag("chat_reasoning_tuning_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Tune,
-                        contentDescription = "Esfuerzo de pensamiento y parámetros",
-                        tint = if (reasoningEffort != "auto" || temperatureOverride != null || maxTokensOverride != null) palette.primaryAccent else TextSecondary,
-                        modifier = Modifier.size(19.dp)
-                    )
-                }
-
-                IconButton(
-                    onClick = { showPromptsDialog = true },
-                    modifier = Modifier.testTag("prompt_library_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.BookmarkBorder,
-                        contentDescription = "Prompts guardados y reglas",
-                        tint = TextSecondary,
-                        modifier = Modifier.size(19.dp)
-                    )
-                }
-
-                IconButton(
-                    onClick = {
-                        runCatching {
-                            val intent = android.content.Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                                putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                                putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, "Dicta tu instrucción para JinCoder…")
-                            }
-                            speechLauncher.launch(intent)
-                        }.onFailure {
-                            voiceErrorNotice = "No hay motor de voz disponible en este dispositivo."
-                        }
-                    },
-                    enabled = !isGenerating,
-                    modifier = Modifier.testTag("voice_input_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Mic,
-                        contentDescription = "Dictar por voz",
-                        tint = TextSecondary,
-                        modifier = Modifier.size(19.dp)
-                    )
-                }
-
-                IconButton(
-                    onClick = {
-                        photoPickerLauncher.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                        )
-                    },
-                    enabled = !isGenerating,
-                    modifier = Modifier.testTag("attach_image_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Image,
-                        contentDescription = "Adjuntar imagen",
-                        tint = TextSecondary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-
                 OutlinedTextField(
                     value = inputText,
                     onValueChange = { inputText = it },
@@ -1434,13 +1399,16 @@ fun AgentChatPane(
                             text = if (mode == AgentMode.BUILD) {
                                 "Instrucción, !shell, @archivo o /comando..."
                             } else {
-                                "Modo $modeLabel (solo lectura): pregunta, !shell o @archivo..."
+                                "Modo $modeLabel (solo lectura): pregunta o @archivo..."
                             },
                             style = MaterialTheme.typography.bodyMedium,
-                            color = TextMuted
+                            color = TextMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     },
-                    maxLines = 5,
+                    minLines = 1,
+                    maxLines = 4,
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = androidx.compose.ui.graphics.Color.Transparent,
                         unfocusedBorderColor = androidx.compose.ui.graphics.Color.Transparent,
@@ -1448,71 +1416,174 @@ fun AgentChatPane(
                         unfocusedTextColor = TextPrimary
                     ),
                     modifier = Modifier
-                        .weight(1f)
+                        .fillMaxWidth()
                         .testTag("agent_prompt_input")
                 )
 
-                Spacer(Modifier.width(6.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 2.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(
+                        onClick = { showModelTuningDialog = true },
+                        modifier = Modifier.size(36.dp).testTag("chat_reasoning_tuning_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Tune,
+                            contentDescription = "Esfuerzo de pensamiento y parámetros",
+                            tint = if (reasoningEffort != "auto" || temperatureOverride != null || maxTokensOverride != null) palette.primaryAccent else TextSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
 
-                if (isGenerating) {
-                    if (inputText.isNotBlank() && onEnqueuePrompt != null) {
+                    IconButton(
+                        onClick = { showPromptsDialog = true },
+                        modifier = Modifier.size(36.dp).testTag("prompt_library_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.BookmarkBorder,
+                            contentDescription = "Prompts guardados y reglas",
+                            tint = TextSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+
+                    IconButton(
+                        onClick = {
+                            runCatching {
+                                val intent = android.content.Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                    putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                                    putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, "Dicta tu instrucción para JinCoder…")
+                                }
+                                speechLauncher.launch(intent)
+                            }.onFailure {
+                                voiceErrorNotice = "No hay motor de voz disponible en este dispositivo."
+                            }
+                        },
+                        enabled = !isGenerating,
+                        modifier = Modifier.size(36.dp).testTag("voice_input_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Mic,
+                            contentDescription = "Dictar por voz",
+                            tint = TextSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+
+                    IconButton(
+                        onClick = {
+                            photoPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        enabled = !isGenerating,
+                        modifier = Modifier.size(36.dp).testTag("attach_image_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Image,
+                            contentDescription = "Adjuntar imagen",
+                            tint = TextSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+
+                    Surface(
+                        color = if (showQuickCommands) palette.primaryContainer else palette.bg.copy(alpha = 0.6f),
+                        border = BorderStroke(1.dp, if (showQuickCommands) palette.primaryAccent.copy(alpha = 0.5f) else palette.border),
+                        shape = RoundedCornerShape(6.dp),
+                        modifier = Modifier
+                            .padding(start = 2.dp)
+                            .clickable { showQuickCommands = !showQuickCommands }
+                            .testTag("toggle_quick_commands_button")
+                    ) {
+                        Text(
+                            text = "/",
+                            fontFamily = JetBrainsMonoFamily,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = if (showQuickCommands) palette.primaryAccent else TextSecondary,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                        )
+                    }
+
+                    if (lastUserPromptText.isNotEmpty() && inputText.isEmpty() && !isGenerating) {
+                        TextButton(
+                            onClick = { inputText = lastUserPromptText },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                            modifier = Modifier.height(32.dp)
+                        ) {
+                            Text("↑ Último", style = MaterialTheme.typography.labelSmall, color = palette.secondaryAccent)
+                        }
+                    }
+
+                    Spacer(Modifier.weight(1f))
+
+                    if (isGenerating) {
+                        if (inputText.isNotBlank() && onEnqueuePrompt != null) {
+                            IconButton(
+                                onClick = {
+                                    val toQueue = inputText
+                                    inputText = ""
+                                    onEnqueuePrompt(toQueue)
+                                },
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .background(palette.primaryContainer, CircleShape)
+                                    .testTag("queue_prompt_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Schedule,
+                                    contentDescription = "Encolar prompt",
+                                    tint = palette.primaryAccent,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Spacer(Modifier.width(6.dp))
+                        }
                         IconButton(
-                            onClick = {
-                                val toQueue = inputText
-                                inputText = ""
-                                onEnqueuePrompt(toQueue)
-                            },
+                            onClick = onStopGeneration,
                             modifier = Modifier
-                                .background(palette.primaryContainer, CircleShape)
-                                .testTag("queue_prompt_button")
+                                .size(36.dp)
+                                .background(StatusError.copy(alpha = 0.2f), CircleShape)
+                                .testTag("stop_generation_button")
                         ) {
                             Icon(
-                                imageVector = Icons.Default.Schedule,
-                                contentDescription = "Encolar prompt",
-                                tint = palette.primaryAccent,
+                                imageVector = Icons.Default.Stop,
+                                contentDescription = "Detener agente",
+                                tint = StatusError,
                                 modifier = Modifier.size(18.dp)
                             )
                         }
-                        Spacer(Modifier.width(4.dp))
-                    }
-                    IconButton(
-                        onClick = onStopGeneration,
-                        modifier = Modifier
-                            .background(StatusError.copy(alpha = 0.2f), CircleShape)
-                            .testTag("stop_generation_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Stop,
-                            contentDescription = "Detener agente",
-                            tint = StatusError,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                } else {
-                    val canSend = inputText.isNotBlank() || attachedImagesBase64.isNotEmpty()
-                    val accent = if (mode == AgentMode.BUILD) OpenCodeAmber else OpenCodePlanBlue
-                    IconButton(
-                        onClick = {
-                            val toSend = inputText
-                            if (canSend) {
-                                inputText = ""
-                                onSendPrompt(toSend)
-                            }
-                        },
-                        enabled = canSend,
-                        modifier = Modifier
-                            .background(
-                                if (canSend) accent else palette.surfaceElevated,
-                                CircleShape
+                    } else {
+                        val canSend = inputText.isNotBlank() || attachedImagesBase64.isNotEmpty()
+                        val accent = if (mode == AgentMode.BUILD) OpenCodeAmber else OpenCodePlanBlue
+                        IconButton(
+                            onClick = {
+                                val toSend = inputText
+                                if (canSend) {
+                                    inputText = ""
+                                    onSendPrompt(toSend)
+                                }
+                            },
+                            enabled = canSend,
+                            modifier = Modifier
+                                .size(36.dp)
+                                .background(
+                                    if (canSend) accent else palette.surfaceElevated,
+                                    CircleShape
+                                )
+                                .testTag("send_prompt_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Send,
+                                contentDescription = "Enviar instrucción",
+                                tint = if (canSend) palette.bg else TextMuted,
+                                modifier = Modifier.size(17.dp)
                             )
-                            .testTag("send_prompt_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.Send,
-                            contentDescription = "Enviar instrucción",
-                            tint = if (canSend) palette.bg else TextMuted,
-                            modifier = Modifier.size(18.dp)
-                        )
+                        }
                     }
                 }
             }
