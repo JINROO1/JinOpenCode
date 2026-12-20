@@ -102,8 +102,9 @@ class ProotProcessManager(
                 envVars = prootSpec.env.entries.map { "${it.key}=${it.value}" }.toTypedArray()
                 cwd = rootfsDir.absolutePath
             } else {
-                cmd = "/system/bin/sh"
-                args = arrayOf("/system/bin/sh", "-i")
+                val hostShell = resolveHostShell()
+                cmd = hostShell
+                args = arrayOf(hostShell, "-i")
                 val envMap = linkedMapOf(
                     "HOME" to File(rootfsDir, "root").absolutePath,
                     "DEBIAN_ROOT" to rootfsDir.absolutePath,
@@ -154,7 +155,7 @@ class ProotProcessManager(
         val pb = if (usingProot) {
             buildProotProcessBuilder(report, rootfsDir, prootTmp, _currentWorkingDir.value, null)
         } else {
-            ProcessBuilder("/system/bin/sh").apply {
+            ProcessBuilder(resolveHostShell()).apply {
                 directory(workDirHost)
                 environment().apply {
                     put("HOME", File(rootfsDir, "root").absolutePath)
@@ -277,7 +278,7 @@ class ProotProcessManager(
         val pb = if (usingProot) {
             buildProotProcessBuilder(report, rootfsDir, prootTmp, workingDirDebian, command)
         } else {
-            ProcessBuilder("/system/bin/sh", "-c", command).apply {
+            ProcessBuilder(resolveHostShell(), "-c", command).apply {
                 directory(hostWorkDir)
                 environment().apply {
                     put("HOME", File(rootfsDir, "root").absolutePath)
@@ -405,6 +406,9 @@ class ProotProcessManager(
             }.start()
         }
     }
+
+    private fun resolveHostShell(): String =
+        if (File("/system/bin/sh").canExecute()) "/system/bin/sh" else "/bin/sh"
 
     fun resolveHostPath(debianPath: String): File {
         val normalized = debianPath.trim().ifEmpty { "/root/workspace" }
