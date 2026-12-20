@@ -56,6 +56,7 @@ import com.example.proot.DeviceCompatibilityReport
 import com.example.ui.theme.DiffAddedText
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalOpenCodePalette
+import com.example.ui.theme.LocalTerminalFollowsTheme
 import com.example.ui.theme.StatusError
 import com.example.ui.theme.StatusSuccess
 import com.example.ui.theme.TextMuted
@@ -76,6 +77,7 @@ fun DebianTerminalPane(
     modifier: Modifier = Modifier
 ) {
     val palette = LocalOpenCodePalette.current
+    val terminalFollowsTheme = LocalTerminalFollowsTheme.current
     var commandInput by rememberSaveable { mutableStateOf("") }
     val listState = rememberLazyListState()
 
@@ -194,6 +196,7 @@ fun DebianTerminalPane(
                         val baseColor = when {
                             line.isError -> StatusError
                             line.isSystem -> palette.secondaryAccent
+                            terminalFollowsTheme -> palette.primaryAccent.copy(alpha = 0.94f)
                             else -> DiffAddedText.copy(alpha = 0.92f)
                         }
                         val annotated = remember(line, baseColor) {

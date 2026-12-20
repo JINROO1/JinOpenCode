@@ -57,6 +57,7 @@ import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -110,10 +111,14 @@ import com.example.proot.DebianRelease
 import com.example.proot.DeviceCompatibilityReport
 import com.example.proot.NativePtyBridge
 import com.example.ui.GitHubOAuthUiState
+import com.example.ui.theme.DiffAddedText
+import com.example.ui.theme.DiffRemovedText
 import com.example.ui.theme.FreeBadgeContainer
 import com.example.ui.theme.FreeBadgeGreen
 import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.ui.theme.LocalAmoledHighContrast
 import com.example.ui.theme.LocalOpenCodePalette
+import com.example.ui.theme.LocalTerminalFollowsTheme
 import com.example.ui.theme.OpenCodeThemePreset
 import com.example.ui.theme.StatusError
 import com.example.ui.theme.StatusSuccess
@@ -589,15 +594,22 @@ fun ProvidersSettingsPane(
     serverState: OpenCodeServerState = OpenCodeServerState(),
     githubOAuthState: GitHubOAuthUiState = GitHubOAuthUiState.Idle,
     egressState: EgressRuntimeState = EgressRuntimeState(),
+    testingProviderId: String? = null,
+    providerTestResults: Map<String, Pair<Boolean, String>> = emptyMap(),
     onSelectModel: (providerId: String, modelId: String) -> Unit,
     onSaveProviderConfig: (providerId: String, apiKey: String, customUrl: String) -> Unit,
     onRefreshModels: (providerId: String) -> Unit,
+    onTestProviderConnection: (providerId: String, apiKeyDraft: String, customUrlDraft: String) -> Unit = { _, _, _ -> },
     onUpdateApprovalSettings: (autoSafe: Boolean, autoBash: Boolean) -> Unit,
     onSaveEgressConfig: (EgressConfig) -> Unit = {},
     onInstallWarpClient: () -> Unit = {},
     onConnectOrDisconnectEgress: () -> Unit = {},
     onRotateEgressNow: () -> Unit = {},
     onSelectTheme: (String) -> Unit = {},
+    onToggleAmoledHighContrast: (Boolean) -> Unit = {},
+    onToggleTerminalFollowsTheme: (Boolean) -> Unit = {},
+    onExportSettingsJson: () -> String = { "{}" },
+    onImportSettingsJson: (String) -> Unit = {},
     onReloadPlugins: () -> Unit = {},
     onInstallNodeForPlugins: () -> Unit = {},
     onCreateStarterPlugin: () -> Unit = {},
@@ -667,7 +679,8 @@ fun ProvidersSettingsPane(
     )
     val showMcpMatches = isSearching && matchesAny(
         normalizedQuery,
-        "mcp", "stdio", "herramientas", "tools", "bearer", "token", "endpoint", "avanzado"
+        "mcp", "stdio", "herramientas", "tools", "bearer", "token", "endpoint", "avanzado",
+        "backup", "exportar", "importar", "json", "respaldo"
     )
 
     val activeThemeName = remember(settings.themePresetId) {
@@ -863,7 +876,11 @@ fun ProvidersSettingsPane(
                         item {
                             ThemeSelectorCard(
                                 activePresetId = settings.themePresetId,
-                                onSelectTheme = onSelectTheme
+                                amoledHighContrast = settings.amoledHighContrastText,
+                                terminalFollowsTheme = settings.terminalFollowsTheme,
+                                onSelectTheme = onSelectTheme,
+                                onToggleAmoledHighContrast = onToggleAmoledHighContrast,
+                                onToggleTerminalFollowsTheme = onToggleTerminalFollowsTheme
                             )
                         }
                     }
@@ -893,11 +910,14 @@ fun ProvidersSettingsPane(
                                 savedApiKey = settings.apiKeys[provider.id].orEmpty(),
                                 savedBaseUrl = settings.customBaseUrls[provider.id].orEmpty(),
                                 isRefreshing = refreshingProviderId == provider.id,
+                                isTestingConnection = testingProviderId == provider.id,
+                                connectionTestResult = providerTestResults[provider.id],
                                 startExpanded = true,
                                 githubOAuthState = githubOAuthState,
                                 onSelectModel = { modelId -> onSelectModel(provider.id, modelId) },
                                 onSaveConfig = { key, url -> onSaveProviderConfig(provider.id, key, url) },
                                 onRefresh = { onRefreshModels(provider.id) },
+                                onTestConnection = { key, url -> onTestProviderConnection(provider.id, key, url) },
                                 onStartGithubOAuth = onStartGithubOAuth,
                                 onCancelGithubOAuth = onCancelGithubOAuth
                             )
@@ -999,7 +1019,11 @@ fun ProvidersSettingsPane(
                         item {
                             ThemeSelectorCard(
                                 activePresetId = settings.themePresetId,
-                                onSelectTheme = onSelectTheme
+                                amoledHighContrast = settings.amoledHighContrastText,
+                                terminalFollowsTheme = settings.terminalFollowsTheme,
+                                onSelectTheme = onSelectTheme,
+                                onToggleAmoledHighContrast = onToggleAmoledHighContrast,
+                                onToggleTerminalFollowsTheme = onToggleTerminalFollowsTheme
                             )
                         }
 
@@ -1138,11 +1162,14 @@ fun ProvidersSettingsPane(
                                 savedApiKey = settings.apiKeys[provider.id].orEmpty(),
                                 savedBaseUrl = settings.customBaseUrls[provider.id].orEmpty(),
                                 isRefreshing = refreshingProviderId == provider.id,
+                                isTestingConnection = testingProviderId == provider.id,
+                                connectionTestResult = providerTestResults[provider.id],
                                 startExpanded = provider.id == settings.activeProviderId,
                                 githubOAuthState = githubOAuthState,
                                 onSelectModel = { modelId -> onSelectModel(provider.id, modelId) },
                                 onSaveConfig = { key, url -> onSaveProviderConfig(provider.id, key, url) },
                                 onRefresh = { onRefreshModels(provider.id) },
+                                onTestConnection = { key, url -> onTestProviderConnection(provider.id, key, url) },
                                 onStartGithubOAuth = onStartGithubOAuth,
                                 onCancelGithubOAuth = onCancelGithubOAuth
                             )
@@ -1214,6 +1241,18 @@ fun ProvidersSettingsPane(
                                 onToggleServer = onToggleMcpServer,
                                 onRemoveServer = onRemoveMcpServer,
                                 onRefreshTools = onRefreshMcpTools
+                            )
+                        }
+                        item {
+                            SettingsSectionHeader(
+                                title = "Respaldo de configuración",
+                                subtitle = "Exporta o importa tus ajustes sin incluir claves ni tokens"
+                            )
+                        }
+                        item {
+                            ConfigBackupCard(
+                                onExportJson = onExportSettingsJson,
+                                onImportJson = onImportSettingsJson
                             )
                         }
                     }
@@ -1969,7 +2008,11 @@ private fun LocalServeCard(
 @Composable
 private fun ThemeSelectorCard(
     activePresetId: String,
-    onSelectTheme: (String) -> Unit
+    amoledHighContrast: Boolean = false,
+    terminalFollowsTheme: Boolean = false,
+    onSelectTheme: (String) -> Unit,
+    onToggleAmoledHighContrast: (Boolean) -> Unit = {},
+    onToggleTerminalFollowsTheme: (Boolean) -> Unit = {}
 ) {
     val palette = LocalOpenCodePalette.current
     var filterMode by rememberSaveable { mutableStateOf("ALL") } // ALL, AMOLED, CLASSIC
@@ -2011,6 +2054,112 @@ private fun ThemeSelectorCard(
                 text = if (activePreset.isAmoled) "AMOLED" else activePreset.displayName,
                 color = palette.primaryAccent,
                 container = palette.primaryContainer
+            )
+        }
+
+        // Live preview mini-card showing chat, diff, and terminal in the active theme
+        Surface(
+            color = palette.bg,
+            border = BorderStroke(1.dp, palette.border),
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("theme_live_preview")
+        ) {
+            val secondaryPreviewColor = if (amoledHighContrast && activePreset.isAmoled) {
+                Color(0xFFD5DAE2)
+            } else {
+                TextSecondary
+            }
+            val terminalOutColor = if (terminalFollowsTheme) {
+                palette.primaryAccent
+            } else {
+                DiffAddedText
+            }
+            Column(
+                modifier = Modifier.padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Vista previa · ${activePreset.displayName}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = secondaryPreviewColor
+                    )
+                    Text(
+                        text = if (activePreset.isAmoled) "#000000" else "DARK",
+                        fontFamily = JetBrainsMonoFamily,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.primaryAccent
+                    )
+                }
+                Surface(
+                    color = palette.surface,
+                    border = BorderStroke(1.dp, palette.border),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(palette.primaryAccent)
+                        )
+                        Text(
+                            text = "Agente listo",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextPrimary
+                        )
+                        Text(
+                            text = "+12",
+                            fontFamily = JetBrainsMonoFamily,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = DiffAddedText
+                        )
+                        Text(
+                            text = "-3",
+                            fontFamily = JetBrainsMonoFamily,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = DiffRemovedText
+                        )
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            text = "$ ok",
+                            fontFamily = JetBrainsMonoFamily,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = terminalOutColor
+                        )
+                    }
+                }
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            SettingsToggleRow(
+                icon = Icons.Default.Tune,
+                title = "Reforzar contraste en AMOLED",
+                subtitle = "Textos secundarios y bordes aún más nítidos sobre negro puro",
+                checked = amoledHighContrast,
+                onCheckedChange = onToggleAmoledHighContrast,
+                contentPadding = PaddingValues(horizontal = 0.dp, vertical = 6.dp)
+            )
+            HorizontalDivider(color = palette.border.copy(alpha = 0.35f))
+            SettingsToggleRow(
+                icon = Icons.Default.Terminal,
+                title = "Terminal con color del tema",
+                subtitle = "Usa el acento activo en lugar del verde clásico de consola",
+                checked = terminalFollowsTheme,
+                onCheckedChange = onToggleTerminalFollowsTheme,
+                contentPadding = PaddingValues(horizontal = 0.dp, vertical = 6.dp)
             )
         }
         Row(
@@ -2432,11 +2581,14 @@ private fun ProviderCard(
     savedApiKey: String,
     savedBaseUrl: String,
     isRefreshing: Boolean,
+    isTestingConnection: Boolean = false,
+    connectionTestResult: Pair<Boolean, String>? = null,
     startExpanded: Boolean,
     githubOAuthState: GitHubOAuthUiState,
     onSelectModel: (String) -> Unit,
     onSaveConfig: (String, String) -> Unit,
     onRefresh: () -> Unit,
+    onTestConnection: (String, String) -> Unit = { _, _ -> },
     onStartGithubOAuth: () -> Unit,
     onCancelGithubOAuth: () -> Unit
 ) {
@@ -2801,21 +2953,170 @@ private fun ProviderCard(
                                 modifier = Modifier.fillMaxWidth()
                             )
 
-                            Button(
-                                onClick = { onSaveConfig(apiKeyInput, baseUrlInput) },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = palette.surfaceElevated,
-                                    contentColor = TextPrimary
-                                ),
-                                border = BorderStroke(1.dp, palette.border),
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.align(Alignment.End)
+                            if (connectionTestResult != null) {
+                                val (ok, msg) = connectionTestResult
+                                StatusPill(
+                                    text = msg,
+                                    color = if (ok) StatusSuccess else StatusError,
+                                    container = (if (ok) StatusSuccess else StatusError).copy(alpha = 0.14f)
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Text("Guardar credenciales", style = MaterialTheme.typography.labelMedium)
+                                OutlinedButton(
+                                    onClick = { onTestConnection(apiKeyInput, baseUrlInput) },
+                                    enabled = !isTestingConnection,
+                                    border = BorderStroke(1.dp, palette.secondaryAccent.copy(alpha = 0.7f)),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("test_provider_${provider.id}_button")
+                                ) {
+                                    Text(
+                                        text = if (isTestingConnection) "Probando..." else "Probar conexión",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = palette.secondaryAccent
+                                    )
+                                }
+                                Button(
+                                    onClick = { onSaveConfig(apiKeyInput, baseUrlInput) },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = palette.surfaceElevated,
+                                        contentColor = TextPrimary
+                                    ),
+                                    border = BorderStroke(1.dp, palette.border),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Guardar", style = MaterialTheme.typography.labelMedium)
+                                }
                             }
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConfigBackupCard(
+    onExportJson: () -> String,
+    onImportJson: (String) -> Unit
+) {
+    val palette = LocalOpenCodePalette.current
+    val clipboard = LocalClipboardManager.current
+    var exportedNotice by remember { mutableStateOf(false) }
+    var showImportDialog by rememberSaveable { mutableStateOf(false) }
+    var importInput by rememberSaveable { mutableStateOf("") }
+
+    if (showImportDialog) {
+        AlertDialog(
+            onDismissRequest = { showImportDialog = false },
+            containerColor = palette.surface,
+            title = { Text("Importar configuración JSON", color = TextPrimary) },
+            text = {
+                OutlinedTextField(
+                    value = importInput,
+                    onValueChange = { importInput = it },
+                    minLines = 5,
+                    maxLines = 10,
+                    label = { Text("Pega el JSON exportado (sin secretos)") },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = palette.primaryAccent,
+                        unfocusedBorderColor = palette.border,
+                        focusedTextColor = TextPrimary,
+                        unfocusedTextColor = TextPrimary,
+                        cursorColor = palette.primaryAccent
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onImportJson(importInput)
+                        importInput = ""
+                        showImportDialog = false
+                    },
+                    enabled = importInput.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = palette.primaryAccent,
+                        contentColor = palette.bg
+                    )
+                ) {
+                    Text("Importar")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showImportDialog = false }) {
+                    Text("Cancelar", color = TextSecondary)
+                }
+            }
+        )
+    }
+
+    SettingsCard(modifier = Modifier.testTag("config_backup_card")) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconBox(
+                icon = Icons.Default.Tune,
+                tint = palette.primaryAccent,
+                container = palette.primaryContainer
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Exportar / importar ajustes",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = TextPrimary
+                )
+                Text(
+                    text = "Incluye tema, AMOLED, permisos, WARP y MCP sin claves ni tokens",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextMuted
+                )
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = {
+                    val json = onExportJson()
+                    clipboard.setText(AnnotatedString(json))
+                    exportedNotice = true
+                },
+                border = BorderStroke(1.dp, palette.border),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    imageVector = if (exportedNotice) Icons.Default.Check else Icons.Default.ContentCopy,
+                    contentDescription = null,
+                    tint = if (exportedNotice) StatusSuccess else palette.primaryAccent,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = if (exportedNotice) "Copiado" else "Copiar JSON",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (exportedNotice) StatusSuccess else TextPrimary
+                )
+            }
+            Button(
+                onClick = { showImportDialog = true },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = palette.primaryAccent,
+                    contentColor = palette.bg
+                ),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Importar JSON", style = MaterialTheme.typography.labelMedium)
             }
         }
     }

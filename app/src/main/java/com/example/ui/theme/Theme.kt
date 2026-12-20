@@ -211,6 +211,12 @@ private val AmoledLimePalette = OpenCodePalette(
 )
 
 val LocalOpenCodePalette = staticCompositionLocalOf { ObsidianPalette }
+val LocalAmoledHighContrast = staticCompositionLocalOf { false }
+val LocalTerminalFollowsTheme = staticCompositionLocalOf { false }
+
+fun isAmoledPreset(presetId: String): Boolean {
+    return runCatching { OpenCodeThemePreset.valueOf(presetId).isAmoled }.getOrDefault(false)
+}
 
 fun paletteForPreset(presetId: String): OpenCodePalette {
     return when (runCatching { OpenCodeThemePreset.valueOf(presetId) }.getOrDefault(OpenCodeThemePreset.OBSIDIAN)) {
@@ -242,9 +248,12 @@ val OpenCodeShapes = Shapes(
 @Composable
 fun OpenCodeTheme(
     themePresetId: String = "OBSIDIAN",
+    amoledHighContrast: Boolean = false,
+    terminalFollowsTheme: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val palette = paletteForPreset(themePresetId)
+    val boostContrast = amoledHighContrast && isAmoledPreset(themePresetId)
     val scheme = darkColorScheme(
         primary = palette.primaryAccent,
         onPrimary = palette.bg,
@@ -261,18 +270,22 @@ fun OpenCodeTheme(
         surface = palette.surface,
         onSurface = TextPrimary,
         surfaceVariant = palette.surfaceElevated,
-        onSurfaceVariant = TextSecondary,
+        onSurfaceVariant = if (boostContrast) Color(0xFFD5DAE2) else TextSecondary,
         surfaceContainerLowest = palette.bg,
         surfaceContainerLow = palette.sidebar,
         surfaceContainer = palette.surface,
         surfaceContainerHigh = palette.surfaceElevated,
         surfaceContainerHighest = palette.surfaceElevated,
         outline = palette.border,
-        outlineVariant = palette.border.copy(alpha = 0.55f),
+        outlineVariant = palette.border.copy(alpha = if (boostContrast) 0.85f else 0.55f),
         error = StatusError,
         onError = TextPrimary
     )
-    CompositionLocalProvider(LocalOpenCodePalette provides palette) {
+    CompositionLocalProvider(
+        LocalOpenCodePalette provides palette,
+        LocalAmoledHighContrast provides boostContrast,
+        LocalTerminalFollowsTheme provides terminalFollowsTheme
+    ) {
         MaterialTheme(
             colorScheme = scheme,
             typography = OpenCodeTypography,

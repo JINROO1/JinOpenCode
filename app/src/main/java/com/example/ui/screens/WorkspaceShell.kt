@@ -147,6 +147,8 @@ fun OpenCodeWorkspaceShell(
     val liveModelsByProvider by viewModel.liveModelsByProvider.collectAsStateWithLifecycle()
     val refreshingProviderId by viewModel.isRefreshingModels.collectAsStateWithLifecycle()
     val modelRefreshMsg by viewModel.modelRefreshMessage.collectAsStateWithLifecycle()
+    val testingProviderId by viewModel.testingProviderId.collectAsStateWithLifecycle()
+    val providerTestResults by viewModel.providerTestResults.collectAsStateWithLifecycle()
     val debianState by viewModel.debianState.collectAsStateWithLifecycle()
     val compatReport by viewModel.compatibilityReport.collectAsStateWithLifecycle()
     val terminalLines by viewModel.terminalLines.collectAsStateWithLifecycle()
@@ -635,6 +637,13 @@ fun OpenCodeWorkspaceShell(
                             onConnectOrDisconnectEgress = { viewModel.connectOrDisconnectEgress() },
                             onRotateEgressNow = { viewModel.rotateEgressNow("manual") },
                             onSelectTheme = { presetId -> viewModel.setThemePreset(presetId) },
+                            onToggleAmoledHighContrast = { viewModel.setAmoledHighContrastText(it) },
+                            onToggleTerminalFollowsTheme = { viewModel.setTerminalFollowsTheme(it) },
+                            testingProviderId = testingProviderId,
+                            providerTestResults = providerTestResults,
+                            onTestProviderConnection = { pId, key, url -> viewModel.testProviderConnection(pId, key, url) },
+                            onExportSettingsJson = { viewModel.exportNonSecretSettingsJson() },
+                            onImportSettingsJson = { json -> viewModel.importNonSecretSettingsJson(json) },
                             onReloadPlugins = { viewModel.reloadPlugins() },
                             onInstallNodeForPlugins = { viewModel.installNodeForPlugins() },
                             onCreateStarterPlugin = { viewModel.createStarterPlugin() },

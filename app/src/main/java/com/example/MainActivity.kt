@@ -23,7 +23,11 @@ class MainActivity : ComponentActivity() {
         setContent {
             val openCodeViewModel: OpenCodeViewModel = viewModel()
             val settings by openCodeViewModel.providerSettings.collectAsStateWithLifecycle()
-            OpenCodeTheme(themePresetId = settings.themePresetId) {
+            OpenCodeTheme(
+                themePresetId = settings.themePresetId,
+                amoledHighContrast = settings.amoledHighContrastText,
+                terminalFollowsTheme = settings.terminalFollowsTheme
+            ) {
                 OpenCodeWorkspaceShell(viewModel = openCodeViewModel)
             }
         }

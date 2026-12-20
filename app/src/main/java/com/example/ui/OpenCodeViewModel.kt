@@ -231,6 +231,12 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
     private val _modelRefreshMessage = MutableStateFlow<String?>(null)
     val modelRefreshMessage: StateFlow<String?> = _modelRefreshMessage.asStateFlow()
 
+    private val _testingProviderId = MutableStateFlow<String?>(null)
+    val testingProviderId: StateFlow<String?> = _testingProviderId.asStateFlow()
+
+    private val _providerTestResults = MutableStateFlow<Map<String, Pair<Boolean, String>>>(emptyMap())
+    val providerTestResults: StateFlow<Map<String, Pair<Boolean, String>>> = _providerTestResults.asStateFlow()
+
     private val _debianState = MutableStateFlow<DebianInstallState>(DebianInstallState.NotInstalled)
     val debianState: StateFlow<DebianInstallState> = _debianState.asStateFlow()
 
@@ -694,6 +700,61 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
     fun setThemePreset(presetId: String) {
         viewModelScope.launch {
             preferences.setThemePreset(presetId)
+        }
+    }
+
+    fun setAmoledHighContrastText(enabled: Boolean) {
+        viewModelScope.launch {
+            preferences.setAmoledHighContrastText(enabled)
+        }
+    }
+
+    fun setTerminalFollowsTheme(enabled: Boolean) {
+        viewModelScope.launch {
+            preferences.setTerminalFollowsTheme(enabled)
+        }
+    }
+
+    fun exportNonSecretSettingsJson(): String {
+        return preferences.exportNonSecretConfigJson(providerSettings.value)
+    }
+
+    fun importNonSecretSettingsJson(rawJson: String) {
+        viewModelScope.launch {
+            val res = preferences.importNonSecretConfigJson(rawJson, providerSettings.value)
+            res.onSuccess { count ->
+                _statusToast.value = "Configuración importada ($count secciones aplicadas)"
+            }.onFailure { err ->
+                _statusToast.value = "Error importando JSON: ${err.localizedMessage ?: "formato inválido"}"
+            }
+        }
+    }
+
+    fun testProviderConnection(providerId: String, apiKeyDraft: String, customUrlDraft: String) {
+        viewModelScope.launch {
+            val provider = ProviderCatalog.findProvider(providerId)
+            val prefs = providerSettings.value
+            val effectiveKey = apiKeyDraft.trim().ifBlank { prefs.apiKeys[providerId].orEmpty() }
+            val effectiveUrl = customUrlDraft.trim().ifBlank { prefs.customBaseUrls[providerId].orEmpty() }
+            _testingProviderId.value = providerId
+            val start = System.currentTimeMillis()
+            val res = ProviderCatalog.fetchLiveModels(
+                provider = provider,
+                apiKey = effectiveKey.ifBlank { null },
+                customBaseUrl = effectiveUrl.ifBlank { null }
+            )
+            val elapsedMs = (System.currentTimeMillis() - start).coerceAtLeast(1L)
+            val status = res.fold(
+                onSuccess = { models ->
+                    _liveModelsByProvider.value = _liveModelsByProvider.value + (providerId to models)
+                    true to "OK · ${elapsedMs} ms · ${models.size} modelos"
+                },
+                onFailure = { err ->
+                    false to "Error (${elapsedMs} ms): ${err.localizedMessage ?: "sin respuesta"}"
+                }
+            )
+            _providerTestResults.value = _providerTestResults.value + (providerId to status)
+            _testingProviderId.value = null
         }
     }
 

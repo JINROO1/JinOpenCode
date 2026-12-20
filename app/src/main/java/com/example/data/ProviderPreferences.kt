@@ -26,6 +26,8 @@ data class ProviderSettingsState(
     val autoApproveBash: Boolean = false,
     val mcpServers: List<McpServerConfig> = emptyList(),
     val themePresetId: String = "OBSIDIAN",
+    val amoledHighContrastText: Boolean = false,
+    val terminalFollowsTheme: Boolean = false,
     val egressConfig: EgressConfig = EgressConfig(),
     val reasoningEffortsByModel: Map<String, String> = emptyMap()
 ) {
@@ -41,6 +43,8 @@ class ProviderPreferences(private val context: Context) {
     private val autoApproveBashKey = booleanPreferencesKey("auto_approve_bash")
     private val mcpServersKey = stringPreferencesKey("mcp_servers_json")
     private val themePresetKey = stringPreferencesKey("theme_preset_id")
+    private val amoledHighContrastKey = booleanPreferencesKey("amoled_high_contrast_text")
+    private val terminalFollowsThemeKey = booleanPreferencesKey("terminal_follows_theme")
     private val reasoningEffortsKey = stringPreferencesKey("model_reasoning_efforts_json")
 
     private val egressModeKey = stringPreferencesKey("egress_mode")
@@ -103,6 +107,8 @@ class ProviderPreferences(private val context: Context) {
                 ApiKeyCipher.decrypt(prefs[mcpServersKey].orEmpty())
             ),
             themePresetId = prefs[themePresetKey] ?: "OBSIDIAN",
+            amoledHighContrastText = prefs[amoledHighContrastKey] ?: false,
+            terminalFollowsTheme = prefs[terminalFollowsThemeKey] ?: false,
             egressConfig = egressConfig,
             reasoningEffortsByModel = reasoningEfforts
         )
@@ -156,6 +162,106 @@ class ProviderPreferences(private val context: Context) {
     suspend fun setThemePreset(presetId: String) {
         context.openCodeDataStore.edit { prefs ->
             prefs[themePresetKey] = presetId
+        }
+    }
+
+    suspend fun setAmoledHighContrastText(enabled: Boolean) {
+        context.openCodeDataStore.edit { prefs ->
+            prefs[amoledHighContrastKey] = enabled
+        }
+    }
+
+    suspend fun setTerminalFollowsTheme(enabled: Boolean) {
+        context.openCodeDataStore.edit { prefs ->
+            prefs[terminalFollowsThemeKey] = enabled
+        }
+    }
+
+    fun exportNonSecretConfigJson(state: ProviderSettingsState): String {
+        val sanitizedMcp = state.mcpServers.map { it.copy(bearerToken = "") }
+        return JSONObject().apply {
+            put("schemaVersion", 1)
+            put("themePresetId", state.themePresetId)
+            put("amoledHighContrastText", state.amoledHighContrastText)
+            put("terminalFollowsTheme", state.terminalFollowsTheme)
+            put("autoApproveSafeTools", state.autoApproveSafeTools)
+            put("autoApproveBash", state.autoApproveBash)
+            put("activeProviderId", state.activeProviderId)
+            put("activeModelId", state.activeModelId)
+            put("egress", JSONObject().apply {
+                put("mode", state.egressConfig.mode.name)
+                put("autoRotateOnLimit", state.egressConfig.autoRotateOnLimit)
+                put("warpProxyPort", state.egressConfig.warpProxyPort)
+                put("warpWaitSec", state.egressConfig.warpWaitSec)
+                put("rotateTriesMax", state.egressConfig.rotateTriesMax)
+                put("rotateCooldownSec", state.egressConfig.rotateCooldownSec)
+                put("targetCountry", state.egressConfig.targetCountry)
+                put("targetPrefix", state.egressConfig.targetPrefix)
+                put("probeEnabled", state.egressConfig.probeEnabled)
+                put("probeModel", state.egressConfig.probeModel)
+                put("resumeMsg", state.egressConfig.resumeMsg)
+            })
+            put("mcpServers", org.json.JSONArray(McpClientManager.encodeList(sanitizedMcp)))
+        }.toString(2)
+    }
+
+    suspend fun importNonSecretConfigJson(rawJson: String, current: ProviderSettingsState): Result<Int> {
+        return runCatching {
+            val obj = JSONObject(rawJson.trim())
+            var applied = 0
+            obj.optString("themePresetId").takeIf { it.isNotBlank() }?.let { themeId ->
+                setThemePreset(themeId)
+                applied++
+            }
+            if (obj.has("amoledHighContrastText")) {
+                setAmoledHighContrastText(obj.optBoolean("amoledHighContrastText"))
+                applied++
+            }
+            if (obj.has("terminalFollowsTheme")) {
+                setTerminalFollowsTheme(obj.optBoolean("terminalFollowsTheme"))
+                applied++
+            }
+            if (obj.has("autoApproveSafeTools") || obj.has("autoApproveBash")) {
+                setToolApprovalPreferences(
+                    autoApproveSafe = obj.optBoolean("autoApproveSafeTools", current.autoApproveSafeTools),
+                    autoApproveBash = obj.optBoolean("autoApproveBash", current.autoApproveBash)
+                )
+                applied++
+            }
+            obj.optJSONObject("egress")?.let { eg ->
+                val d = current.egressConfig
+                saveEgressConfig(
+                    d.copy(
+                        mode = EgressMode.fromString(eg.optString("mode", d.mode.name)),
+                        autoRotateOnLimit = eg.optBoolean("autoRotateOnLimit", d.autoRotateOnLimit),
+                        warpProxyPort = eg.optInt("warpProxyPort", d.warpProxyPort).coerceIn(1024, 65535),
+                        warpWaitSec = eg.optInt("warpWaitSec", d.warpWaitSec).coerceIn(3, 120),
+                        rotateTriesMax = eg.optInt("rotateTriesMax", d.rotateTriesMax).coerceIn(1, 20),
+                        rotateCooldownSec = eg.optInt("rotateCooldownSec", d.rotateCooldownSec).coerceIn(0, 120),
+                        targetCountry = eg.optString("targetCountry", d.targetCountry),
+                        targetPrefix = eg.optString("targetPrefix", d.targetPrefix),
+                        probeEnabled = eg.optBoolean("probeEnabled", d.probeEnabled),
+                        probeModel = eg.optString("probeModel", d.probeModel),
+                        resumeMsg = eg.optString("resumeMsg", d.resumeMsg)
+                    )
+                )
+                applied++
+            }
+            obj.optJSONArray("mcpServers")?.let { arr ->
+                val imported = McpClientManager.decodeList(arr.toString())
+                val existingByName = current.mcpServers.associateBy { it.name.lowercase() }
+                val merged = imported.map { srv ->
+                    val existing = existingByName[srv.name.lowercase()]
+                    if (srv.bearerToken.isBlank() && existing != null) {
+                        srv.copy(bearerToken = existing.bearerToken)
+                    } else srv
+                }
+                if (merged.isNotEmpty()) {
+                    saveMcpServers(merged)
+                    applied++
+                }
+            }
+            applied
         }
     }
 
