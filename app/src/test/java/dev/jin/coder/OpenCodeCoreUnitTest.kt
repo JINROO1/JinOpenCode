@@ -1974,4 +1974,20 @@ class OpenCodeCoreUnitTest {
         assertTrue(errSnippet != null && errSnippet.contains("SyntaxError"))
         assertTrue(dev.jin.coder.util.TerminalErrorDetector.detectLatestErrorSnippet(listOf("all green", "done")) == null)
     }
+
+    @Test
+    fun testGitStatusPorcelainParser() {
+        val sample = listOf(
+            "M  app/Main.kt",
+            " M README.md",
+            "?? new_file.txt",
+            "R  old.kt -> new.kt"
+        ).joinToString("\n")
+        val entries = dev.jin.coder.ui.screens.GitStatusParser.parsePorcelain(sample)
+        assertEquals(4, entries.size)
+        assertTrue(entries[0].isStaged && entries[0].path == "app/Main.kt")
+        assertFalse(entries[1].isStaged)
+        assertTrue(entries[2].statusCode == "??" && !entries[2].isStaged)
+        assertEquals("new.kt", entries[3].path)
+    }
 }

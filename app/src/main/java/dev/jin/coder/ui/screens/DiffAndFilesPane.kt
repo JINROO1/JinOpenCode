@@ -22,7 +22,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -64,6 +66,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.jin.coder.agent.DiffLine
+import kotlinx.coroutines.launch
 import dev.jin.coder.agent.DiffLineType
 import dev.jin.coder.agent.UnifiedDiffGenerator
 import dev.jin.coder.agent.WorkspaceFileEntry
@@ -107,10 +110,21 @@ fun DiffAndFilesPane(
     onLoadProjectMemory: (() -> String)? = null,
     onSaveProjectMemory: ((String) -> Unit)? = null,
     onOpenWebPreview: (() -> Unit)? = null,
+    onOpenGitControl: (() -> Unit)? = null,
+    onRevertAllDiffs: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalOpenCodePalette.current
     var showFilesTree by rememberSaveable { mutableStateOf(false) }
+    val openTabs = remember { androidx.compose.runtime.mutableStateMapOf<String, String>() }
+    var activeTabPath by rememberSaveable { mutableStateOf<String?>(null) }
+    androidx.compose.runtime.LaunchedEffect(previewFile) {
+        if (previewFile != null) {
+            openTabs[previewFile.first] = previewFile.second
+            activeTabPath = previewFile.first
+        }
+    }
+    val effectivePreview = activeTabPath?.let { p -> openTabs[p]?.let { p to it } } ?: previewFile
     var showCreateFileDialog by rememberSaveable { mutableStateOf(false) }
     var newFilePath by rememberSaveable { mutableStateOf("") }
     var newFileContent by rememberSaveable { mutableStateOf("") }
@@ -312,6 +326,20 @@ fun DiffAndFilesPane(
                     )
                 }
 
+                if (onOpenGitControl != null) {
+                    IconButton(
+                        onClick = onOpenGitControl,
+                        modifier = Modifier.testTag("open_git_control_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.AccountTree,
+                            contentDescription = "Panel Git visual",
+                            tint = palette.secondaryAccent,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+
                 if (onOpenWebPreview != null) {
                     IconButton(
                         onClick = onOpenWebPreview,
@@ -356,13 +384,65 @@ fun DiffAndFilesPane(
             }
         }
 
-        if (previewFile != null) {
-            FileContentPreviewCard(
-                path = previewFile.first,
-                content = previewFile.second,
-                onSave = { updated -> onSaveFile(previewFile.first, updated) },
-                onClose = onClosePreview
-            )
+        if (effectivePreview != null) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                if (openTabs.size > 1) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(palette.surface)
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        openTabs.keys.toList().forEach { tabPath ->
+                            val isActive = tabPath == effectivePreview.first
+                            Surface(
+                                color = if (isActive) palette.primaryContainer else palette.bg,
+                                border = BorderStroke(1.dp, if (isActive) palette.primaryAccent else palette.border),
+                                shape = RoundedCornerShape(6.dp),
+                                modifier = Modifier.clickable { activeTabPath = tabPath }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(start = 8.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = tabPath.substringAfterLast('/'),
+                                        fontFamily = JetBrainsMonoFamily,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isActive) palette.primaryAccent else TextSecondary
+                                    )
+                                    Icon(
+                                        Icons.Default.Close,
+                                        contentDescription = "Cerrar pestaña",
+                                        tint = TextMuted,
+                                        modifier = Modifier.size(13.dp).clickable {
+                                            openTabs.remove(tabPath)
+                                            activeTabPath = openTabs.keys.lastOrNull()
+                                            if (openTabs.isEmpty()) onClosePreview()
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                FileContentPreviewCard(
+                    path = effectivePreview.first,
+                    content = effectivePreview.second,
+                    onSave = { updated ->
+                        openTabs[effectivePreview.first] = updated
+                        onSaveFile(effectivePreview.first, updated)
+                    },
+                    onClose = {
+                        openTabs.remove(effectivePreview.first)
+                        activeTabPath = openTabs.keys.lastOrNull()
+                        if (openTabs.isEmpty()) onClosePreview()
+                    }
+                )
+            }
         } else if (showFilesTree) {
             Column(modifier = Modifier.fillMaxSize()) {
                 if (onSearchProject != null) {
@@ -500,6 +580,22 @@ fun DiffAndFilesPane(
                         )
                     }
                 } else {
+                    val activeCount = diffs.count { !it.reverted }
+                    if (activeCount > 1 && onRevertAllDiffs != null) {
+                        item {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End
+                            ) {
+                                OutlinedButton(
+                                    onClick = onRevertAllDiffs,
+                                    border = BorderStroke(1.dp, dev.jin.coder.ui.theme.StatusError.copy(alpha = 0.5f))
+                                ) {
+                                    Text("Revertir todos ($activeCount)", style = MaterialTheme.typography.labelSmall, color = dev.jin.coder.ui.theme.StatusError)
+                                }
+                            }
+                        }
+                    }
                     items(diffs, key = { it.id }) { diff ->
                         UnifiedDiffCard(diff = diff, onRevert = { onRevertDiff(diff) })
                     }
@@ -803,6 +899,13 @@ private fun FileContentPreviewCard(
     var activeMatchIdx by rememberSaveable(path, searchQuery) { mutableStateOf(0) }
 
     val isDirty = draftContent != content
+    val undoStack = remember(path) { androidx.compose.runtime.mutableStateListOf<String>() }
+    val redoStack = remember(path) { androidx.compose.runtime.mutableStateListOf<String>() }
+    var showJumpDialog by rememberSaveable(path) { mutableStateOf(false) }
+    var jumpInput by rememberSaveable(path) { mutableStateOf("") }
+    var showDiscardDialog by rememberSaveable(path) { mutableStateOf(false) }
+    val previewListState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val coroutineScope = androidx.compose.runtime.rememberCoroutineScope()
     val lines = remember(content) { content.lines() }
     val queryLower = searchQuery.trim().lowercase()
     val matchedLineIndices = remember(lines, queryLower) {
@@ -838,6 +941,12 @@ private fun FileContentPreviewCard(
                 }
             }
             if (!isEditing) {
+                TextButton(
+                    onClick = { showJumpDialog = true },
+                    modifier = Modifier.padding(end = 2.dp)
+                ) {
+                    Text(":L", fontFamily = JetBrainsMonoFamily, style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                }
                 IconButton(
                     onClick = { showSearch = !showSearch },
                     modifier = Modifier.testTag("file_search_toggle")
@@ -867,7 +976,31 @@ private fun FileContentPreviewCard(
             } else {
                 IconButton(
                     onClick = {
+                        if (undoStack.isNotEmpty()) {
+                            redoStack.add(draftContent)
+                            draftContent = undoStack.removeAt(undoStack.lastIndex)
+                        }
+                    },
+                    enabled = undoStack.isNotEmpty()
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Deshacer", tint = if (undoStack.isNotEmpty()) TextPrimary else TextMuted, modifier = Modifier.size(18.dp))
+                }
+                IconButton(
+                    onClick = {
+                        if (redoStack.isNotEmpty()) {
+                            undoStack.add(draftContent)
+                            draftContent = redoStack.removeAt(redoStack.lastIndex)
+                        }
+                    },
+                    enabled = redoStack.isNotEmpty()
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Rehacer", tint = if (redoStack.isNotEmpty()) TextPrimary else TextMuted, modifier = Modifier.size(18.dp))
+                }
+                IconButton(
+                    onClick = {
                         onSave(draftContent)
+                        undoStack.clear()
+                        redoStack.clear()
                         isEditing = false
                     },
                     enabled = isDirty,
@@ -884,7 +1017,11 @@ private fun FileContentPreviewCard(
             IconButton(onClick = {
                 if (isEditing) {
                     draftContent = content
-                    isEditing = false
+                    if (isDirty) {
+                        showDiscardDialog = true
+                    } else {
+                        isEditing = false
+                    }
                 } else {
                     onClose()
                 }
@@ -942,10 +1079,68 @@ private fun FileContentPreviewCard(
             }
         }
 
+        if (showDiscardDialog) {
+            AlertDialog(
+                onDismissRequest = { showDiscardDialog = false },
+                containerColor = palette.surface,
+                title = { Text("Descartar cambios sin guardar", color = TextPrimary) },
+                text = { Text("Tienes cambios sin guardar en este archivo. ¿Quieres descartarlos?", color = TextSecondary, style = MaterialTheme.typography.bodySmall) },
+                dismissButton = { TextButton(onClick = { showDiscardDialog = false }) { Text("Seguir editando") } },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            draftContent = content
+                            undoStack.clear()
+                            redoStack.clear()
+                            isEditing = false
+                            showDiscardDialog = false
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = dev.jin.coder.ui.theme.StatusError, contentColor = palette.bg)
+                    ) { Text("Descartar") }
+                }
+            )
+        }
+
+        if (showJumpDialog) {
+            AlertDialog(
+                onDismissRequest = { showJumpDialog = false },
+                containerColor = palette.surface,
+                title = { Text("Ir a línea (1–${lines.size})", color = TextPrimary) },
+                text = {
+                    OutlinedTextField(
+                        value = jumpInput,
+                        onValueChange = { jumpInput = it.filter(Char::isDigit) },
+                        singleLine = true,
+                        label = { Text("Número de línea") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                },
+                dismissButton = { TextButton(onClick = { showJumpDialog = false }) { Text("Cancelar") } },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            val target = ((jumpInput.toIntOrNull() ?: 1) - 1).coerceIn(0, (lines.size - 1).coerceAtLeast(0))
+                            coroutineScope.launch { previewListState.scrollToItem(target) }
+                            showJumpDialog = false
+                            jumpInput = ""
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.primaryAccent, contentColor = palette.bg)
+                    ) { Text("Ir") }
+                }
+            )
+        }
+
         if (isEditing) {
             OutlinedTextField(
                 value = draftContent,
-                onValueChange = { draftContent = it },
+                onValueChange = { updated ->
+                    if (updated != draftContent) {
+                        if (undoStack.size >= 40) undoStack.removeAt(0)
+                        undoStack.add(draftContent)
+                        redoStack.clear()
+                        draftContent = updated
+                    }
+                },
                 textStyle = MaterialTheme.typography.labelMedium.copy(
                     fontFamily = JetBrainsMonoFamily,
                     color = TextPrimary
@@ -965,6 +1160,7 @@ private fun FileContentPreviewCard(
             )
         } else {
             LazyColumn(
+                state = previewListState,
                 modifier = Modifier
                     .fillMaxSize()
                     .background(palette.bg)

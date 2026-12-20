@@ -188,7 +188,9 @@ fun OpenCodeWorkspaceShell(
     )
     val toolMetrics by viewModel.toolMetrics.collectAsStateWithLifecycle()
     val queuedPrompts by viewModel.queuedPrompts.collectAsStateWithLifecycle()
+    val gitControlState by viewModel.gitControlState.collectAsStateWithLifecycle()
     var showWebPreviewDialog by remember { mutableStateOf(false) }
+    var showGitControlDialog by remember { mutableStateOf(false) }
     var pendingCrashReport by remember { mutableStateOf(dev.jin.coder.util.LocalCrashReporter.readPendingCrash(context)) }
     var pendingExportZipPath by remember { mutableStateOf<String?>(null) }
     val importZipLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
@@ -371,6 +373,19 @@ fun OpenCodeWorkspaceShell(
                     colors = ButtonDefaults.buttonColors(containerColor = palette.primaryAccent, contentColor = palette.bg)
                 ) { Text("Enviar al agente") }
             }
+        )
+    }
+
+    if (showGitControlDialog) {
+        GitControlDialog(
+            state = gitControlState,
+            onRefresh = { viewModel.loadGitControlState() },
+            onToggleStage = { entry -> viewModel.gitToggleStage(entry) },
+            onCommit = { msg -> viewModel.gitCommit(msg) },
+            onSwitchBranch = { b -> viewModel.gitSwitchBranch(b) },
+            onPull = { viewModel.gitPull() },
+            onPush = { viewModel.gitPush() },
+            onDismiss = { showGitControlDialog = false }
         )
     }
 
@@ -715,6 +730,11 @@ fun OpenCodeWorkspaceShell(
                             onLoadProjectMemory = { viewModel.loadProjectMemoryText() },
                             onSaveProjectMemory = { text -> viewModel.saveProjectMemoryText(text) },
                             onOpenWebPreview = { showWebPreviewDialog = true },
+                            onOpenGitControl = {
+                                viewModel.loadGitControlState()
+                                showGitControlDialog = true
+                            },
+                            onRevertAllDiffs = { viewModel.revertAllActiveDiffs() },
                             onRefreshFiles = { viewModel.refreshWorkspaceFiles() },
                             onOpenFile = { viewModel.openWorkspaceFile(it) },
                             onClosePreview = { viewModel.closeFilePreview() },

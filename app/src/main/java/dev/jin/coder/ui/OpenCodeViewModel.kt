@@ -351,6 +351,9 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
     private val _queuedPrompts = MutableStateFlow<List<String>>(emptyList())
     val queuedPrompts: StateFlow<List<String>> = _queuedPrompts.asStateFlow()
 
+    private val _gitControlState = MutableStateFlow(dev.jin.coder.ui.screens.GitControlUiState())
+    val gitControlState: StateFlow<dev.jin.coder.ui.screens.GitControlUiState> = _gitControlState.asStateFlow()
+
     private var activeGenerationJob: Job? = null
     private var githubOAuthJob: Job? = null
 
@@ -507,6 +510,108 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
 
     fun clearQueuedPrompts() {
         _queuedPrompts.value = emptyList()
+    }
+
+    fun loadGitControlState() {
+        viewModelScope.launch {
+            val proj = activeProjectPathDebian()
+            val branchRes = prootManager.executeCommand("git rev-parse --abbrev-ref HEAD", workingDirDebian = proj)
+            val branchesRes = prootManager.executeCommand("git branch --format='%(refname:short)'", workingDirDebian = proj)
+            val statusRes = prootManager.executeCommand("git status --porcelain", workingDirDebian = proj)
+            if (statusRes.exitCode != 0 && branchRes.exitCode != 0) {
+                _gitControlState.value = dev.jin.coder.ui.screens.GitControlUiState(
+                    lastMessage = (statusRes.stderr + "\n" + statusRes.stdout).trim().ifBlank { "No es un repositorio Git." },
+                    isError = true
+                )
+                return@launch
+            }
+            _gitControlState.value = dev.jin.coder.ui.screens.GitControlUiState(
+                branch = branchRes.stdout.trim(),
+                branches = branchesRes.stdout.lines().map { it.trim().trim('\'') }.filter { it.isNotBlank() },
+                entries = dev.jin.coder.ui.screens.GitStatusParser.parsePorcelain(statusRes.stdout),
+                lastMessage = _gitControlState.value.lastMessage,
+                isError = false
+            )
+        }
+    }
+
+    fun gitToggleStage(entry: dev.jin.coder.ui.screens.GitStatusEntry) {
+        viewModelScope.launch {
+            val proj = activeProjectPathDebian()
+            val q = dev.jin.coder.agent.DebianToolExecutor.shellQuote(entry.path)
+            val cmd = if (entry.isStaged) "git reset HEAD -- $q" else "git add -- $q"
+            val res = prootManager.executeCommand(cmd, workingDirDebian = proj)
+            _gitControlState.value = _gitControlState.value.copy(
+                lastMessage = (res.stdout + "\n" + res.stderr).trim().ifBlank { if (entry.isStaged) "Quitado de staging: ${entry.path}" else "En staging: ${entry.path}" },
+                isError = res.exitCode != 0
+            )
+            loadGitControlState()
+        }
+    }
+
+    fun gitCommit(message: String) {
+        viewModelScope.launch {
+            val proj = activeProjectPathDebian()
+            val q = dev.jin.coder.agent.DebianToolExecutor.shellQuote(message)
+            val res = prootManager.executeCommand("git commit -m $q", workingDirDebian = proj)
+            _gitControlState.value = _gitControlState.value.copy(
+                lastMessage = (res.stdout + "\n" + res.stderr).trim(),
+                isError = res.exitCode != 0
+            )
+            loadGitControlState()
+        }
+    }
+
+    fun gitSwitchBranch(branchName: String) {
+        viewModelScope.launch {
+            val proj = activeProjectPathDebian()
+            val clean = branchName.trim()
+            if (clean.isEmpty() || clean.contains(' ') || clean.startsWith("-")) {
+                _gitControlState.value = _gitControlState.value.copy(lastMessage = "Nombre de rama inválido.", isError = true)
+                return@launch
+            }
+            val q = dev.jin.coder.agent.DebianToolExecutor.shellQuote(clean)
+            val cmd = if (clean in _gitControlState.value.branches) "git checkout $q" else "git checkout -b $q"
+            val res = prootManager.executeCommand(cmd, workingDirDebian = proj)
+            _gitControlState.value = _gitControlState.value.copy(
+                lastMessage = (res.stdout + "\n" + res.stderr).trim(),
+                isError = res.exitCode != 0
+            )
+            loadGitControlState()
+        }
+    }
+
+    fun gitPull() {
+        viewModelScope.launch {
+            val res = prootManager.executeCommand("git pull --ff-only", workingDirDebian = activeProjectPathDebian(), timeoutMs = 60_000L)
+            _gitControlState.value = _gitControlState.value.copy(
+                lastMessage = (res.stdout + "\n" + res.stderr).trim().ifBlank { "git pull completado." },
+                isError = res.exitCode != 0
+            )
+            refreshWorkspaceFiles()
+            loadGitControlState()
+        }
+    }
+
+    fun gitPush() {
+        viewModelScope.launch {
+            val res = prootManager.executeCommand("git push", workingDirDebian = activeProjectPathDebian(), timeoutMs = 60_000L)
+            _gitControlState.value = _gitControlState.value.copy(
+                lastMessage = (res.stdout + "\n" + res.stderr).trim().ifBlank { "git push completado." },
+                isError = res.exitCode != 0
+            )
+            loadGitControlState()
+        }
+    }
+
+    fun revertAllActiveDiffs() {
+        viewModelScope.launch {
+            val activeDiffs = diffRecords.value.filter { !it.reverted }
+            activeDiffs.forEach { diff -> revertDiff(diff) }
+            if (activeDiffs.isNotEmpty()) {
+                _statusToast.value = "Revirtiendo ${activeDiffs.size} cambio(s)…"
+            }
+        }
     }
 
     fun buildInlineWebPreviewHtml(): String? =
