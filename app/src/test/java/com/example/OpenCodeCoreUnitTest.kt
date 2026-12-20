@@ -1733,4 +1733,99 @@ class OpenCodeCoreUnitTest {
         listOf(refA, refB, patchTarget, jsonFile, csvFile, zipFile, secretFile, sqliteFile).forEach { it.delete() }
         db.agentDao().deleteSession(sessId)
     }
+
+    @Test
+    fun testWave3MobileAndAdvancedGitTools() = kotlinx.coroutines.runBlocking {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val installer = DebianRootfsInstaller(app)
+        installer.initializeQuickWorkspace()
+        val proot = ProotProcessManager(app, installer)
+        val db = com.example.data.OpenCodeDatabase.getInstance(app)
+
+        var lastUiTarget: Pair<String, String?>? = null
+        var lastNotice: String? = null
+        var attachedImage: String? = null
+        val executor = DebianToolExecutor(
+            installer = installer,
+            prootManager = proot,
+            dao = db.agentDao(),
+            appContext = app,
+            onAttachImageBase64 = { attachedImage = it },
+            onOpenUiTarget = { target, path -> lastUiTarget = target to path },
+            onNotifyFallback = { lastNotice = it }
+        )
+
+        // PLAN guards + package validation
+        assertTrue(com.example.agent.AgentToolsets.isBlockedInPlanMode("package_manager", "{\"manager\":\"npm\",\"action\":\"install\",\"package\":\"lodash\"}"))
+        assertFalse(com.example.agent.AgentToolsets.isBlockedInPlanMode("package_manager", "{\"manager\":\"npm\",\"action\":\"list\"}"))
+        assertTrue(com.example.agent.AgentToolsets.isBlockedInPlanMode("git_stash", "{\"action\":\"push\"}"))
+        assertFalse(com.example.agent.AgentToolsets.isBlockedInPlanMode("git_stash", "{\"action\":\"list\"}"))
+        assertTrue(com.example.agent.AgentToolsets.isBlockedInPlanMode("git_undo_or_restore", "{\"action\":\"soft_undo_commit\"}"))
+        assertTrue(com.example.agent.MobileAndAdvancedGitTools.isValidPackageName("@types/node"))
+        assertFalse(com.example.agent.MobileAndAdvancedGitTools.isValidPackageName("pkg;rm -rf /"))
+        assertFalse(com.example.agent.MobileAndAdvancedGitTools.isValidPackageName("--force"))
+
+        // Clipboard read MUST ask even when autoApproveSafeTools is true
+        val clipReadPerm = executor.evaluateToolPermission(
+            toolCall = ToolCallRequest("cb_1", "clipboard_tool", "{\"action\":\"read\"}"),
+            projectConfig = com.example.agent.OpencodeProjectConfigData(),
+            autoApproveSafeTools = true,
+            autoApproveBash = true
+        )
+        assertEquals(ToolPermissionAction.ASK, clipReadPerm)
+
+        // diff_files
+        val fileA = File(installer.workspaceDir, "diff_a.txt")
+        val fileB = File(installer.workspaceDir, "diff_b.txt")
+        fileA.writeText("uno\ndos\ntres\n")
+        fileB.writeText("uno\nDOS\ntres\n")
+        val diffOut = executor.executeTool(
+            "sess_w3",
+            ToolCallRequest("df_1", "diff_files", JSONObject().put("file_a", "diff_a.txt").put("file_b", "diff_b.txt").toString())
+        )
+        assertFalse(diffOut.isError)
+        assertTrue(diffOut.output.contains("-dos"))
+        assertTrue(diffOut.output.contains("+DOS"))
+
+        // open_in_ui & notify_user
+        val uiOut = executor.executeTool(
+            "sess_w3",
+            ToolCallRequest("ui_1", "open_in_ui", JSONObject().put("target", "file").put("path", "diff_a.txt").toString())
+        )
+        assertFalse(uiOut.isError)
+        assertEquals("file", lastUiTarget?.first)
+        assertTrue(lastUiTarget?.second?.endsWith("/diff_a.txt") == true)
+
+        val badUi = executor.executeTool(
+            "sess_w3",
+            ToolCallRequest("ui_2", "open_in_ui", JSONObject().put("target", "unknown_screen").toString())
+        )
+        assertTrue(badUi.isError)
+
+        val notifyOut = executor.executeTool(
+            "sess_w3",
+            ToolCallRequest("nt_1", "notify_user", JSONObject().put("title", "Build OK").put("message", "Tests listos").toString())
+        )
+        assertFalse(notifyOut.isError)
+        assertTrue(lastNotice?.contains("Tests listos") == true)
+
+        // read_image rejects non-image extensions
+        val imgReject = executor.executeTool(
+            "sess_w3",
+            ToolCallRequest("im_1", "read_image", JSONObject().put("path", "diff_a.txt").toString())
+        )
+        assertTrue(imgReject.isError)
+        assertEquals(null, attachedImage)
+
+        // Verify enabling all toolsets exposes all 26 new extended tool schemas
+        com.example.agent.AgentToolsets.enable("all")
+        val allToolsJson = OpenCodeToolSchemas.openAiToolsJson(AgentMode.BUILD).toString()
+        com.example.agent.AgentToolsets.ALL_TOOLSETS.flatMap { it.toolNames }.forEach { toolName ->
+            assertTrue("Falta esquema para $toolName", allToolsJson.contains("\"$toolName\""))
+        }
+        com.example.agent.AgentToolsets.disable("all")
+
+        fileA.delete()
+        fileB.delete()
+    }
 }

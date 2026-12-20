@@ -46,7 +46,10 @@ class DebianToolExecutor(
         readTimeoutSec = 20L
     ),
     private val snapshotManager: WorkspaceSnapshotManager = WorkspaceSnapshotManager(installer, dao),
-    private val appContext: android.content.Context? = null
+    private val appContext: android.content.Context? = null,
+    private val onAttachImageBase64: ((String) -> Unit)? = null,
+    private val onOpenUiTarget: ((target: String, path: String?) -> Unit)? = null,
+    private val onNotifyFallback: ((String) -> Unit)? = null
 ) {
     private val worktreeManager by lazy { GitWorktreeManager(installer, prootManager) }
     internal val extendedTools by lazy {
@@ -72,6 +75,18 @@ class DebianToolExecutor(
             truncateOutput = { text -> truncateTextHeadTail(text) }
         )
     }
+    internal val mobileAndGitTools by lazy {
+        MobileAndAdvancedGitTools(
+            prootManager = prootManager,
+            resolveFile = ::resolveWorkspaceOrDebianFile,
+            resolveWorkspaceDir = ::resolveWorkspaceDirHost,
+            truncateOutput = { text -> truncateTextHeadTail(text) },
+            appContext = appContext,
+            onAttachImageBase64 = onAttachImageBase64,
+            onOpenUiTarget = onOpenUiTarget,
+            onNotifyFallback = onNotifyFallback
+        )
+    }
 
     companion object {
         private val JOB_ID_REGEX = Regex("^[A-Za-z0-9_-]{1,64}$")
@@ -87,7 +102,8 @@ class DebianToolExecutor(
             "git_commit",
             "move_or_copy_file",
             "run_tests",
-            "apply_unified_diff"
+            "apply_unified_diff",
+            "git_undo_or_restore"
         )
 
         internal fun shellQuote(value: String): String =
@@ -120,13 +136,19 @@ class DebianToolExecutor(
             "lsp_diagnostics", "lsp_query", "webfetch", "websearch", "skill", "app_docs", "question", "task",
             "job_manager", "list_ports", "git_status", "git_diff", "file_tree", "create_checkpoint", "archive_tool",
             "enable_toolset", "code_outline", "session_search", "device_and_env_info", "git_log",
-            "find_references", "structured_data_query", "secret_scan" ->
+            "find_references", "structured_data_query", "secret_scan",
+            "read_image", "notify_user", "open_in_ui", "git_blame", "diff_files" ->
                 if (autoApproveSafeTools) ToolPermissionAction.ALLOW else ToolPermissionAction.ASK
+            "clipboard_tool" -> {
+                val action = args.optString("action", "copy").lowercase()
+                if (action == "read") ToolPermissionAction.ASK
+                else if (autoApproveSafeTools) ToolPermissionAction.ALLOW else ToolPermissionAction.ASK
+            }
             "manage_checkpoints", "git_branch", "git_worktree", "project_memory",
-            "format_and_lint", "http_request", "sqlite_query" ->
+            "format_and_lint", "http_request", "sqlite_query", "package_manager", "git_stash" ->
                 if (AgentToolsets.isBlockedInPlanMode(toolCall.name, toolCall.argumentsJson)) ToolPermissionAction.ALLOW
                 else if (autoApproveSafeTools) ToolPermissionAction.ALLOW else ToolPermissionAction.ASK
-            "write_file", "edit_file", "patch_file", "delete_file", "batch_replace", "restore_checkpoint", "git_commit", "move_or_copy_file", "apply_unified_diff" -> ToolPermissionAction.ALLOW
+            "write_file", "edit_file", "patch_file", "delete_file", "batch_replace", "restore_checkpoint", "git_commit", "move_or_copy_file", "apply_unified_diff", "git_undo_or_restore" -> ToolPermissionAction.ALLOW
             "run_tests" -> if (autoApproveBash) ToolPermissionAction.ALLOW else ToolPermissionAction.ASK
             "bash" -> if (autoApproveBash) ToolPermissionAction.ALLOW else ToolPermissionAction.ASK
             else -> when {
@@ -210,6 +232,15 @@ class DebianToolExecutor(
             "sqlite_query" -> qualityTools.executeSqliteQuery(args, projectPathDebian)
             "structured_data_query" -> qualityTools.executeStructuredDataQuery(args, projectPathDebian)
             "secret_scan" -> qualityTools.executeSecretScan(args, projectPathDebian)
+            "read_image" -> mobileAndGitTools.executeReadImage(args, projectPathDebian)
+            "notify_user" -> mobileAndGitTools.executeNotifyUser(args)
+            "open_in_ui" -> mobileAndGitTools.executeOpenInUi(args, projectPathDebian)
+            "clipboard_tool" -> mobileAndGitTools.executeClipboardTool(args)
+            "package_manager" -> mobileAndGitTools.executePackageManager(args, projectPathDebian)
+            "git_blame" -> mobileAndGitTools.executeGitBlame(args, projectPathDebian)
+            "git_stash" -> mobileAndGitTools.executeGitStash(args, projectPathDebian)
+            "git_undo_or_restore" -> mobileAndGitTools.executeGitUndoOrRestore(args, projectPathDebian)
+            "diff_files" -> mobileAndGitTools.executeDiffFiles(args, projectPathDebian)
             else -> {
                 val matchedPlugin = pluginTools.firstOrNull { it.toolName == toolCall.name }
                 if (matchedPlugin != null && pluginHost != null) {

@@ -146,7 +146,36 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
         dao = dao,
         mcpClient = mcpClient,
         pluginHost = pluginHost,
-        appContext = application
+        appContext = application,
+        onAttachImageBase64 = { b64 ->
+            _attachedImagesBase64.value = (_attachedImagesBase64.value + b64).takeLast(4)
+        },
+        onOpenUiTarget = { target, path ->
+            viewModelScope.launch {
+                when (target) {
+                    "file" -> if (!path.isNullOrBlank()) {
+                        val file = toolExecutor.resolveWorkspaceOrDebianFile(path, activeProjectPathDebian())
+                        if (file.exists() && file.isFile) {
+                            _previewFileContent.value = path to runCatching { file.readText().take(256_000) }.getOrDefault("(archivo binario o ilegible)")
+                            refreshWorkspaceFiles()
+                            _selectedTab.value = WorkspaceTab.DIFFS
+                        }
+                    }
+                    "diffs" -> {
+                        refreshWorkspaceFiles()
+                        _selectedTab.value = WorkspaceTab.DIFFS
+                    }
+                    "terminal" -> _selectedTab.value = WorkspaceTab.TERMINAL
+                    "debian" -> _selectedTab.value = WorkspaceTab.DEBIAN
+                    "providers" -> _selectedTab.value = WorkspaceTab.PROVIDERS
+                    "extensions" -> _selectedTab.value = WorkspaceTab.EXTENSIONS
+                    "projects" -> returnToProjectHub()
+                }
+            }
+        },
+        onNotifyFallback = { text ->
+            _statusToast.value = text
+        }
     )
     private val aiRepository: AiRepository = CompositeAiRepository()
     private val subagentExecutor = SubagentExecutor(aiRepository, toolExecutor)

@@ -763,6 +763,134 @@ object OpenCodeToolSchemas {
                 )
             )
         }
+        if (com.example.agent.AgentToolsets.isToolEnabled("read_image")) {
+            addTool(
+                "read_image",
+                toolDef(
+                    name = "read_image",
+                    description = "Inspecciona una imagen del workspace (dimensiones, formato) y la adjunta como entrada visual JPEG Base64.",
+                    props = JSONObject().apply {
+                        put("path", prop("string", "Ruta a la imagen (.png, .jpg, .webp, .gif)"))
+                    },
+                    required = listOf("path")
+                )
+            )
+        }
+        if (com.example.agent.AgentToolsets.isToolEnabled("notify_user")) {
+            addTool(
+                "notify_user",
+                toolDef(
+                    name = "notify_user",
+                    description = "Muestra una notificación local de Android (o aviso en app) al finalizar tareas largas.",
+                    props = JSONObject().apply {
+                        put("title", prop("string", "Título breve"))
+                        put("message", prop("string", "Mensaje descriptivo"))
+                    },
+                    required = listOf("message")
+                )
+            )
+        }
+        if (com.example.agent.AgentToolsets.isToolEnabled("open_in_ui")) {
+            addTool(
+                "open_in_ui",
+                toolDef(
+                    name = "open_in_ui",
+                    description = "Abre un archivo del workspace o cambia a una pestaña de JinOpenCode (file, diffs, terminal, debian, providers, extensions, projects).",
+                    props = JSONObject().apply {
+                        put("target", prop("string", "file | diffs | terminal | debian | providers | extensions | projects"))
+                        put("path", prop("string", "Ruta del archivo (requerida si target='file')"))
+                    },
+                    required = listOf("target")
+                )
+            )
+        }
+        if (com.example.agent.AgentToolsets.isToolEnabled("clipboard_tool")) {
+            addTool(
+                "clipboard_tool",
+                toolDef(
+                    name = "clipboard_tool",
+                    description = "Copia texto al portapapeles de Android (o lo lee con confirmación explícita del usuario).",
+                    props = JSONObject().apply {
+                        put("action", prop("string", "copy | read"))
+                        put("text", prop("string", "Texto a copiar (para action='copy')"))
+                    },
+                    required = listOf("action")
+                )
+            )
+        }
+        if (com.example.agent.AgentToolsets.isToolEnabled("package_manager")) {
+            addTool(
+                "package_manager",
+                toolDef(
+                    name = "package_manager",
+                    description = "Gestiona paquetes de forma segura con apt, pip, npm, cargo o go (verifica espacio en disco antes de instalar).",
+                    props = JSONObject().apply {
+                        put("manager", prop("string", "apt | pip | npm | cargo | go"))
+                        put("action", prop("string", if (mode == AgentMode.BUILD) "list | search | info | outdated | install | remove" else "list | search | info | outdated"))
+                        put("package", prop("string", "Nombre del paquete (si aplica)"))
+                    },
+                    required = listOf("manager", "action")
+                )
+            )
+        }
+        if (com.example.agent.AgentToolsets.isToolEnabled("git_blame")) {
+            addTool(
+                "git_blame",
+                toolDef(
+                    name = "git_blame",
+                    description = "Muestra autor y commit por rango de líneas de un archivo rastreado por Git.",
+                    props = JSONObject().apply {
+                        put("path", prop("string", "Ruta del archivo"))
+                        put("start_line", prop("integer", "Línea inicial (1-indexed, defecto 1)"))
+                        put("end_line", prop("integer", "Línea final (máx +120 líneas)"))
+                    },
+                    required = listOf("path")
+                )
+            )
+        }
+        if (com.example.agent.AgentToolsets.isToolEnabled("git_stash")) {
+            addTool(
+                "git_stash",
+                toolDef(
+                    name = "git_stash",
+                    description = "Lista o gestiona cambios guardados temporalmente con Git stash.",
+                    props = JSONObject().apply {
+                        put("action", prop("string", if (mode == AgentMode.BUILD) "list | push | pop | apply | drop" else "list"))
+                        put("message", prop("string", "Mensaje opcional para push"))
+                        put("ref", prop("string", "Referencia opcional (ej: stash@{0})"))
+                    },
+                    required = listOf("action")
+                )
+            )
+        }
+        if (mode == AgentMode.BUILD && com.example.agent.AgentToolsets.isToolEnabled("git_undo_or_restore")) {
+            addTool(
+                "git_undo_or_restore",
+                toolDef(
+                    name = "git_undo_or_restore",
+                    description = "Revierte cambios de forma no destructiva: restaura un archivo, quita de staging o deshace el último commit (--soft).",
+                    props = JSONObject().apply {
+                        put("action", prop("string", "restore_file | unstage | soft_undo_commit"))
+                        put("path", prop("string", "Ruta del archivo (para restore_file o unstage)"))
+                    },
+                    required = listOf("action")
+                )
+            )
+        }
+        if (com.example.agent.AgentToolsets.isToolEnabled("diff_files")) {
+            addTool(
+                "diff_files",
+                toolDef(
+                    name = "diff_files",
+                    description = "Compara dos archivos cualesquiera del workspace y genera un diff unificado.",
+                    props = JSONObject().apply {
+                        put("file_a", prop("string", "Primer archivo"))
+                        put("file_b", prop("string", "Segundo archivo"))
+                    },
+                    required = listOf("file_a", "file_b")
+                )
+            )
+        }
 
         mcpTools.filter { mode == AgentMode.BUILD || it.readOnly }.forEach { mcp ->
             addTool(

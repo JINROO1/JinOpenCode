@@ -26,7 +26,7 @@ object AgentToolsets {
             id = GIT_ADVANCED,
             label = "Git Avanzado",
             description = "Historial, ramas, worktrees, blame, stash, restore y diff entre archivos.",
-            toolNames = setOf("git_log", "git_branch", "git_worktree")
+            toolNames = setOf("git_log", "git_branch", "git_worktree", "git_blame", "git_stash", "git_undo_or_restore", "diff_files")
         ),
         ToolsetSpec(
             id = CODE_QUALITY,
@@ -44,13 +44,13 @@ object AgentToolsets {
             id = ENV_SYSTEM,
             label = "Entorno y Dispositivo",
             description = "Información del dispositivo Android/Debian, paquetes e imágenes del workspace.",
-            toolNames = setOf("device_and_env_info")
+            toolNames = setOf("device_and_env_info", "package_manager", "read_image")
         ),
         ToolsetSpec(
             id = MEMORY_UI,
             label = "Memoria, Checkpoints y UI",
-            description = "Gestión de checkpoints, memoria persistente del proyecto y búsqueda en sesiones.",
-            toolNames = setOf("manage_checkpoints", "project_memory", "session_search")
+            description = "Gestión de checkpoints, memoria persistente, búsqueda en sesiones, notificaciones y navegación UI.",
+            toolNames = setOf("manage_checkpoints", "project_memory", "session_search", "notify_user", "open_in_ui", "clipboard_tool")
         )
     )
 
@@ -118,6 +118,8 @@ object AgentToolsets {
                 if (action == "tables" || action == "schema") false
                 else !DeveloperQualityTools.isReadOnlySql(args.optString("sql"))
             }
+            "package_manager" -> args.optString("action", "list").lowercase() !in setOf("list", "search", "outdated", "info")
+            "git_stash" -> args.optString("action", "list").lowercase() != "list"
             else -> false
         }
     }
@@ -142,7 +144,8 @@ object AgentToolsets {
         "git_commit",
         "move_or_copy_file",
         "run_tests",
-        "apply_unified_diff"
+        "apply_unified_diff",
+        "git_undo_or_restore"
     )
 
     fun toolDef(
