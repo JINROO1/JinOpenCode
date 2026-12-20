@@ -1509,9 +1509,10 @@ fun AgentChatPane(
                         )
                     }
 
-                    if (lastUserPromptText.isNotEmpty() && inputText.isEmpty() && !isGenerating) {
+                    val prevPrompt = lastUserPromptText
+                    if (!prevPrompt.isNullOrEmpty() && inputText.isEmpty() && !isGenerating) {
                         TextButton(
-                            onClick = { inputText = lastUserPromptText },
+                            onClick = { inputText = prevPrompt },
                             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
                             modifier = Modifier.height(32.dp)
                         ) {
