@@ -869,7 +869,109 @@ fun OpenCodeWorkspaceShell(
                     }
                 }
                 Box(modifier = Modifier.weight(1f)) {
-                    workspaceBody()
+                    if (isProjectSelected && selectedTab == WorkspaceTab.AGENT && splitSideMode != 0) {
+                        Row(modifier = Modifier.fillMaxSize()) {
+                            Box(modifier = Modifier.weight(1f)) {
+                                workspaceBody()
+                            }
+                            Surface(
+                                color = palette.border,
+                                modifier = Modifier.width(1.dp).fillMaxHeight()
+                            ) {}
+                            Column(modifier = Modifier.weight(0.95f).fillMaxHeight()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().background(palette.surface).padding(horizontal = 8.dp, vertical = 4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    TextButton(onClick = { splitSideMode = 1 }) {
+                                        Text("Diffs/Editor", color = if (splitSideMode == 1) palette.primaryAccent else TextSecondary, style = MaterialTheme.typography.labelSmall)
+                                    }
+                                    TextButton(onClick = { splitSideMode = 2 }) {
+                                        Text("Terminal", color = if (splitSideMode == 2) palette.primaryAccent else TextSecondary, style = MaterialTheme.typography.labelSmall)
+                                    }
+                                    Spacer(Modifier.weight(1f))
+                                    TextButton(onClick = { splitSideMode = 0 }) {
+                                        Text("Cerrar panel", color = TextMuted, style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                                Box(modifier = Modifier.weight(1f)) {
+                                    if (splitSideMode == 1) {
+                                        DiffAndFilesPane(
+                                            diffs = diffs,
+                                            workspaceFiles = workspaceFiles,
+                                            previewFile = previewFile,
+                                            gitDiffOutput = gitDiffOutput,
+                                            activeProjectLabel = activeProjectLabel,
+                                            snapshots = activeSnapshots,
+                                            onRenameFile = { p, newRel -> viewModel.renameWorkspaceFile(p, newRel) },
+                                            onDeleteFile = { p -> viewModel.deleteWorkspaceFile(p) },
+                                            onSearchProject = { q -> viewModel.searchInActiveProject(q) },
+                                            onCreateCheckpoint = { lbl -> viewModel.createManualCheckpoint(lbl) },
+                                            onRestoreCheckpoint = { lbl -> viewModel.restoreManualCheckpoint(lbl) },
+                                            onDeleteCheckpoint = { id -> viewModel.deleteManualCheckpoint(id) },
+                                            onLoadProjectMemory = { viewModel.loadProjectMemoryText() },
+                                            onSaveProjectMemory = { text -> viewModel.saveProjectMemoryText(text) },
+                                            onOpenWebPreview = { showWebPreviewDialog = true },
+                                            onOpenGitControl = { viewModel.loadGitControlState(); showGitControlDialog = true },
+                                            onRevertAllDiffs = { viewModel.revertAllActiveDiffs() },
+                                            onRefreshFiles = { viewModel.refreshWorkspaceFiles() },
+                                            onOpenFile = { viewModel.openFilePreview(it) },
+                                            onClosePreview = { viewModel.closeFilePreview() },
+                                            onRevertDiff = { viewModel.revertDiff(it) },
+                                            onCreateFile = { path, content -> viewModel.createWorkspaceFile(path, content) },
+                                            onSaveFile = { path, content -> viewModel.saveWorkspaceFile(path, content) },
+                                            onRefreshGitDiff = { viewModel.refreshGitDiffStatus() },
+                                            onClearGitDiff = { viewModel.clearGitDiffOutput() }
+                                        )
+                                    } else {
+                                        DebianTerminalPane(
+                                            lines = activeTerminalLines,
+                                            isShellRunning = activeTerminalRunning,
+                                            workingDir = activeTerminalCwd,
+                                            compatibilityReport = compatReport,
+                                            commandHistory = terminalCommandHistory,
+                                            onStartShell = { ensureNotificationPermissionIfNeeded(); viewModel.startTerminal() },
+                                            onSendCommand = { ensureNotificationPermissionIfNeeded(); viewModel.sendTerminalCommand(it) },
+                                            onSendControl = { viewModel.sendTerminalControl(it) },
+                                            onResizeTerminal = { r, c -> viewModel.resizeTerminal(r, c) },
+                                            onSendOutputToChat = { snippet -> viewModel.sendTerminalOutputToChat(snippet) },
+                                            onFixErrorWithAgent = { err -> viewModel.sendErrorToAgentOrQueue("Terminal", err) },
+                                            onClearTerminal = { viewModel.clearTerminal() },
+                                            activeProjectLabel = activeProjectLabel,
+                                            terminalTabs = terminalTabs.map { it.id to it.label },
+                                            activeTerminalTabId = activeTerminalTabId,
+                                            onSelectTerminalTab = { viewModel.selectTerminalTab(it) },
+                                            onCreateTerminalTab = { viewModel.createTerminalTab() },
+                                            onCloseTerminalTab = { viewModel.closeTerminalTab(it) }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            workspaceBody()
+                            if (isProjectSelected && selectedTab == WorkspaceTab.AGENT) {
+                                Surface(
+                                    color = palette.surfaceElevated,
+                                    border = BorderStroke(1.dp, palette.border),
+                                    shape = RoundedCornerShape(999.dp),
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .padding(end = 16.dp, bottom = 76.dp)
+                                        .clickable { splitSideMode = 1 }
+                                ) {
+                                    Text(
+                                        text = "Vista dividida",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.secondaryAccent,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         } else {
@@ -887,7 +989,48 @@ fun OpenCodeWorkspaceShell(
                     }
                 }
             ) {
-                workspaceBody()
+                if (useNavigationRail) {
+                    Row(modifier = Modifier.fillMaxSize()) {
+                        NavigationRail(
+                            containerColor = palette.sidebar,
+                            windowInsets = WindowInsets.safeDrawing.only(
+                                WindowInsetsSides.Vertical + WindowInsetsSides.Start
+                            )
+                        ) {
+                            listOf(
+                                Triple(WorkspaceTab.AGENT, "Agente", Icons.Default.AutoAwesome),
+                                Triple(WorkspaceTab.DIFFS, "Diffs", Icons.Default.Difference),
+                                Triple(WorkspaceTab.TERMINAL, "Term", Icons.Default.Terminal),
+                                Triple(WorkspaceTab.DEBIAN, "Debian", Icons.Default.Dns),
+                                Triple(WorkspaceTab.PROVIDERS, "Ajustes", Icons.Default.ModelTraining)
+                            ).forEach { (tab, label, icon) ->
+                                NavigationRailItem(
+                                    selected = selectedTab == tab,
+                                    onClick = {
+                                        if (tab == WorkspaceTab.TERMINAL || tab == WorkspaceTab.DEBIAN) {
+                                            ensureNotificationPermissionIfNeeded()
+                                        }
+                                        viewModel.selectTab(tab)
+                                    },
+                                    icon = { Icon(icon, contentDescription = label, modifier = Modifier.size(18.dp)) },
+                                    label = { Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+                                    colors = NavigationRailItemDefaults.colors(
+                                        selectedIconColor = palette.primaryAccent,
+                                        selectedTextColor = palette.primaryAccent,
+                                        indicatorColor = palette.primaryContainer,
+                                        unselectedIconColor = TextSecondary,
+                                        unselectedTextColor = TextSecondary
+                                    )
+                                )
+                            }
+                        }
+                        Box(modifier = Modifier.weight(1f)) {
+                            workspaceBody()
+                        }
+                    }
+                } else {
+                    workspaceBody()
+                }
             }
         }
     }

@@ -15,5 +15,8 @@
     <string name="tab_terminal">Terminal</string>
     <string name="tab_debian">Debian</string>
     <string name="tab_providers">Modelos</string>
+    <string name="shortcut_new_project">Nuevo proyecto</string>
+    <string name="shortcut_terminal">Terminal</string>
+    <string name="shortcut_last_session">Última sesión</string>
     <string name="firebase_required_notice">Gemini integrado requiere habilitar Firebase AI Logic en AI Studio. Selecciona otro proveedor gratuito (OpenCode Zen, OpenRouter Free) o configura tu API key.</string>
 </resources>

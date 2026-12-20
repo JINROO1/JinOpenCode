@@ -2023,4 +2023,21 @@ class OpenCodeCoreUnitTest {
         assertFalse(dev.jin.coder.util.AppUpdateChecker.isNewerVersion("1.0.12", "v1.0.12"))
         assertFalse(dev.jin.coder.util.AppUpdateChecker.isNewerVersion("2.0.0", "v1.9.9"))
     }
+
+    @Test
+    fun testCustomThemePaletteParsing() {
+        val spec = dev.jin.coder.data.CustomThemeSpec(
+            name = "Cobalt",
+            bgHex = "#0A0E14",
+            surfaceHex = "#121820",
+            surfaceElevatedHex = "#1A222E",
+            borderHex = "#2A3444",
+            primaryAccentHex = "#00B4D8",
+            secondaryAccentHex = "#90E0EF"
+        )
+        val palette = dev.jin.coder.ui.theme.paletteForPreset("CUSTOM", spec)
+        assertTrue(palette.bg != palette.primaryAccent)
+        assertEquals(androidx.compose.ui.graphics.Color(0xFF00B4D8), palette.primaryAccent)
+        assertEquals(androidx.compose.ui.graphics.Color(0xFF90E0EF), palette.secondaryAccent)
+    }
 }

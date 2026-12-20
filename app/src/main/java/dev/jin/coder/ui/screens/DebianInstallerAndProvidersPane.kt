@@ -608,6 +608,8 @@ fun ProvidersSettingsPane(
     onSelectTheme: (String) -> Unit = {},
     onToggleAmoledHighContrast: (Boolean) -> Unit = {},
     onToggleTerminalFollowsTheme: (Boolean) -> Unit = {},
+    onSaveCustomTheme: (dev.jin.coder.data.CustomThemeSpec) -> Unit = {},
+    onToggleBiometricLock: (Boolean) -> Unit = {},
     onExportSettingsJson: () -> String = { "{}" },
     onImportSettingsJson: (String) -> Unit = {},
     onReloadPlugins: () -> Unit = {},
@@ -883,6 +885,13 @@ fun ProvidersSettingsPane(
                                 onToggleTerminalFollowsTheme = onToggleTerminalFollowsTheme
                             )
                         }
+                        item {
+                            CustomThemeEditorCard(
+                                initialSpec = settings.customThemeSpec ?: dev.jin.coder.data.CustomThemeSpec(),
+                                isActive = settings.themePresetId == "CUSTOM",
+                                onSaveAndApply = onSaveCustomTheme
+                            )
+                        }
                     }
 
                     if (orderedProviders.isNotEmpty()) {
@@ -1024,6 +1033,14 @@ fun ProvidersSettingsPane(
                                 onSelectTheme = onSelectTheme,
                                 onToggleAmoledHighContrast = onToggleAmoledHighContrast,
                                 onToggleTerminalFollowsTheme = onToggleTerminalFollowsTheme
+                            )
+                        }
+
+                        item {
+                            CustomThemeEditorCard(
+                                initialSpec = settings.customThemeSpec ?: dev.jin.coder.data.CustomThemeSpec(),
+                                isActive = settings.themePresetId == "CUSTOM",
+                                onSaveAndApply = onSaveCustomTheme
                             )
                         }
 
@@ -1258,6 +1275,12 @@ fun ProvidersSettingsPane(
                         item {
                             AppUpdateCard()
                         }
+                        item {
+                            SecurityLockCard(
+                                enabled = settings.biometricLockEnabled,
+                                onToggle = onToggleBiometricLock
+                            )
+                        }
                     }
                 }
             }
@@ -1267,6 +1290,118 @@ fun ProvidersSettingsPane(
 
 private fun matchesAny(query: String, vararg keywords: String): Boolean {
     return keywords.any { it.contains(query) || query.contains(it) }
+}
+
+@Composable
+private fun SecurityLockCard(
+    enabled: Boolean,
+    onToggle: (Boolean) -> Unit
+) {
+    val palette = LocalOpenCodePalette.current
+    Surface(
+        color = palette.surface,
+        border = BorderStroke(1.dp, palette.border),
+        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Bloqueo biométrico / PIN", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                Text("Solicita huella, rostro o PIN del dispositivo al abrir JinCoder.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+            }
+            Switch(checked = enabled, onCheckedChange = onToggle)
+        }
+    }
+}
+
+@Composable
+private fun CustomThemeEditorCard(
+    initialSpec: dev.jin.coder.data.CustomThemeSpec,
+    isActive: Boolean,
+    onSaveAndApply: (dev.jin.coder.data.CustomThemeSpec) -> Unit
+) {
+    val palette = LocalOpenCodePalette.current
+    var name by rememberSaveable(initialSpec.name) { mutableStateOf(initialSpec.name) }
+    var bgHex by rememberSaveable(initialSpec.bgHex) { mutableStateOf(initialSpec.bgHex) }
+    var surfaceHex by rememberSaveable(initialSpec.surfaceHex) { mutableStateOf(initialSpec.surfaceHex) }
+    var elevatedHex by rememberSaveable(initialSpec.surfaceElevatedHex) { mutableStateOf(initialSpec.surfaceElevatedHex) }
+    var borderHex by rememberSaveable(initialSpec.borderHex) { mutableStateOf(initialSpec.borderHex) }
+    var primaryHex by rememberSaveable(initialSpec.primaryAccentHex) { mutableStateOf(initialSpec.primaryAccentHex) }
+    var secondaryHex by rememberSaveable(initialSpec.secondaryAccentHex) { mutableStateOf(initialSpec.secondaryAccentHex) }
+
+    val allValid = listOf(bgHex, surfaceHex, elevatedHex, borderHex, primaryHex, secondaryHex).all {
+        dev.jin.coder.data.CustomThemeSpec.isValidHex(it)
+    }
+
+    Surface(
+        color = palette.surface,
+        border = BorderStroke(1.dp, if (isActive) palette.primaryAccent else palette.border),
+        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                text = if (isActive) "Tema personalizado (activo)" else "Crear / editar tema personalizado",
+                style = MaterialTheme.typography.titleSmall,
+                color = TextPrimary
+            )
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                singleLine = true,
+                label = { Text("Nombre del tema") },
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(value = bgHex, onValueChange = { bgHex = it }, singleLine = true, label = { Text("Fondo #HEX") }, modifier = Modifier.weight(1f))
+                OutlinedTextField(value = surfaceHex, onValueChange = { surfaceHex = it }, singleLine = true, label = { Text("Superficie") }, modifier = Modifier.weight(1f))
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(value = elevatedHex, onValueChange = { elevatedHex = it }, singleLine = true, label = { Text("Elevado") }, modifier = Modifier.weight(1f))
+                OutlinedTextField(value = borderHex, onValueChange = { borderHex = it }, singleLine = true, label = { Text("Borde") }, modifier = Modifier.weight(1f))
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(value = primaryHex, onValueChange = { primaryHex = it }, singleLine = true, label = { Text("Acento 1") }, modifier = Modifier.weight(1f))
+                OutlinedTextField(value = secondaryHex, onValueChange = { secondaryHex = it }, singleLine = true, label = { Text("Acento 2") }, modifier = Modifier.weight(1f))
+            }
+            if (allValid) {
+                Row(modifier = Modifier.fillMaxWidth().height(18.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    listOf(bgHex, surfaceHex, elevatedHex, borderHex, primaryHex, secondaryHex).forEach { hex ->
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxSize()
+                                .background(dev.jin.coder.ui.theme.parseHexColorOrFallback(hex, palette.bg), RoundedCornerShape(4.dp))
+                        )
+                    }
+                }
+            } else {
+                Text("Usa formato hexadecimal válido #RRGGBB.", style = MaterialTheme.typography.labelSmall, color = StatusError)
+            }
+            Button(
+                onClick = {
+                    onSaveAndApply(
+                        dev.jin.coder.data.CustomThemeSpec(
+                            name = name.trim().ifBlank { "Mi tema" },
+                            bgHex = bgHex.trim(),
+                            surfaceHex = surfaceHex.trim(),
+                            surfaceElevatedHex = elevatedHex.trim(),
+                            borderHex = borderHex.trim(),
+                            primaryAccentHex = primaryHex.trim(),
+                            secondaryAccentHex = secondaryHex.trim()
+                        )
+                    )
+                },
+                enabled = allValid,
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.buttonColors(containerColor = palette.primaryAccent, contentColor = palette.bg)
+            ) { Text("Guardar y aplicar tema") }
+        }
+    }
 }
 
 @Composable

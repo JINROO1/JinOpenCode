@@ -27,7 +27,8 @@ enum class OpenCodeThemePreset(
     AMOLED_AMBER("AMOLED Ámbar", isAmoled = true),
     AMOLED_CRIMSON("AMOLED Carmesí", isAmoled = true),
     AMOLED_VIOLET("AMOLED Violeta", isAmoled = true),
-    AMOLED_LIME("AMOLED Lima", isAmoled = true)
+    AMOLED_LIME("AMOLED Lima", isAmoled = true),
+    CUSTOM("Personalizado")
 }
 
 data class OpenCodePalette(
@@ -218,7 +219,40 @@ fun isAmoledPreset(presetId: String): Boolean {
     return runCatching { OpenCodeThemePreset.valueOf(presetId).isAmoled }.getOrDefault(false)
 }
 
-fun paletteForPreset(presetId: String): OpenCodePalette {
+fun parseHexColorOrFallback(hex: String, fallback: Color): Color {
+    return runCatching { Color(android.graphics.Color.parseColor(hex.trim())) }.getOrDefault(fallback)
+}
+
+fun paletteFromCustomSpec(spec: dev.jin.coder.data.CustomThemeSpec?): OpenCodePalette {
+    val s = spec ?: dev.jin.coder.data.CustomThemeSpec()
+    val bg = parseHexColorOrFallback(s.bgHex, ObsidianBg)
+    val surface = parseHexColorOrFallback(s.surfaceHex, ObsidianSurface)
+    val elevated = parseHexColorOrFallback(s.surfaceElevatedHex, ObsidianSurfaceElevated)
+    val border = parseHexColorOrFallback(s.borderHex, ObsidianBorder)
+    val primary = parseHexColorOrFallback(s.primaryAccentHex, OpenCodeAmber)
+    val secondary = parseHexColorOrFallback(s.secondaryAccentHex, OpenCodePlanBlue)
+    return OpenCodePalette(
+        bg = bg,
+        sidebar = Color(
+            red = (bg.red * 0.85f).coerceIn(0f, 1f),
+            green = (bg.green * 0.85f).coerceIn(0f, 1f),
+            blue = (bg.blue * 0.85f).coerceIn(0f, 1f),
+            alpha = 1f
+        ),
+        surface = surface,
+        surfaceElevated = elevated,
+        border = border,
+        primaryAccent = primary,
+        primaryContainer = primary.copy(alpha = 0.18f),
+        secondaryAccent = secondary,
+        secondaryContainer = secondary.copy(alpha = 0.18f)
+    )
+}
+
+fun paletteForPreset(
+    presetId: String,
+    customThemeSpec: dev.jin.coder.data.CustomThemeSpec? = null
+): OpenCodePalette {
     return when (runCatching { OpenCodeThemePreset.valueOf(presetId) }.getOrDefault(OpenCodeThemePreset.OBSIDIAN)) {
         OpenCodeThemePreset.OBSIDIAN -> ObsidianPalette
         OpenCodeThemePreset.TOKYO_NIGHT -> TokyoNightPalette
@@ -234,6 +268,7 @@ fun paletteForPreset(presetId: String): OpenCodePalette {
         OpenCodeThemePreset.AMOLED_CRIMSON -> AmoledCrimsonPalette
         OpenCodeThemePreset.AMOLED_VIOLET -> AmoledVioletPalette
         OpenCodeThemePreset.AMOLED_LIME -> AmoledLimePalette
+        OpenCodeThemePreset.CUSTOM -> paletteFromCustomSpec(customThemeSpec)
     }
 }
 
@@ -250,9 +285,10 @@ fun OpenCodeTheme(
     themePresetId: String = "OBSIDIAN",
     amoledHighContrast: Boolean = false,
     terminalFollowsTheme: Boolean = false,
+    customThemeSpec: dev.jin.coder.data.CustomThemeSpec? = null,
     content: @Composable () -> Unit
 ) {
-    val palette = paletteForPreset(themePresetId)
+    val palette = paletteForPreset(themePresetId, customThemeSpec)
     val boostContrast = amoledHighContrast && isAmoledPreset(themePresetId)
     val scheme = darkColorScheme(
         primary = palette.primaryAccent,

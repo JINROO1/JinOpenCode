@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="new_project"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher_round"
+        android:shortcutShortLabel="@string/shortcut_new_project">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="dev.jin.coder"
+            android:targetClass="dev.jin.coder.MainActivity">
+            <extra android:name="jincoder_shortcut" android:value="new_project" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="terminal"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher_round"
+        android:shortcutShortLabel="@string/shortcut_terminal">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="dev.jin.coder"
+            android:targetClass="dev.jin.coder.MainActivity">
+            <extra android:name="jincoder_shortcut" android:value="terminal" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="last_session"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher_round"
+        android:shortcutShortLabel="@string/shortcut_last_session">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="dev.jin.coder"
+            android:targetClass="dev.jin.coder.MainActivity">
+            <extra android:name="jincoder_shortcut" android:value="last_session" />
+        </intent>
+    </shortcut>
+</shortcuts>

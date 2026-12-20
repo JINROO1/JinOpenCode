@@ -177,39 +177,58 @@ fun AgentProjectHubPane(
 
                     Spacer(Modifier.height(4.dp))
 
-                    ProjectHubHeroCard(
-                        title = "Crear Proyecto",
-                        subtitle = "Crea una carpeta nueva con plantilla inicial, Git opcional y memoria del agente.",
-                        badgeText = "Nuevo en /root/workspace",
-                        icon = Icons.Default.CreateNewFolder,
-                        accent = palette.primaryAccent,
-                        containerColor = palette.surface,
-                        borderColor = palette.primaryAccent.copy(alpha = 0.45f),
-                        testTag = "hub_create_project_card",
-                        onClick = {
-                            createError = null
-                            hubView = ProjectHubView.CREATE
+                    androidx.compose.foundation.layout.BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                        val twoColumn = maxWidth >= 600.dp
+                        val createCard: @Composable (Modifier) -> Unit = { m ->
+                            ProjectHubHeroCard(
+                                title = "Crear Proyecto",
+                                subtitle = "Crea una carpeta nueva con plantilla inicial, Git opcional y memoria del agente.",
+                                badgeText = "Nuevo en /root/workspace",
+                                icon = Icons.Default.CreateNewFolder,
+                                accent = palette.primaryAccent,
+                                containerColor = palette.surface,
+                                borderColor = palette.primaryAccent.copy(alpha = 0.45f),
+                                testTag = "hub_create_project_card",
+                                onClick = {
+                                    createError = null
+                                    hubView = ProjectHubView.CREATE
+                                },
+                                modifier = m
+                            )
                         }
-                    )
-
-                    ProjectHubHeroCard(
-                        title = "Seleccionar Proyecto",
-                        subtitle = if (projects.isEmpty()) {
-                            "Aún no hay proyectos creados. Explora el workspace o crea el primero."
+                        val selectCard: @Composable (Modifier) -> Unit = { m ->
+                            ProjectHubHeroCard(
+                                title = "Seleccionar Proyecto",
+                                subtitle = if (projects.isEmpty()) {
+                                    "Aún no hay proyectos creados. Explora el workspace o crea el primero."
+                                } else {
+                                    "Abre uno de tus ${projects.size} proyecto(s) existentes y retoma sus sesiones."
+                                },
+                                badgeText = "${projects.size} disponible(s)",
+                                icon = Icons.Default.FolderOpen,
+                                accent = palette.secondaryAccent,
+                                containerColor = palette.surface,
+                                borderColor = palette.secondaryAccent.copy(alpha = 0.45f),
+                                testTag = "hub_select_project_card",
+                                onClick = {
+                                    onRefreshProjects()
+                                    hubView = ProjectHubView.SELECT
+                                },
+                                modifier = m
+                            )
+                        }
+                        if (twoColumn) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                createCard(Modifier.weight(1f))
+                                selectCard(Modifier.weight(1f))
+                            }
                         } else {
-                            "Abre uno de tus ${projects.size} proyecto(s) existentes y retoma sus sesiones."
-                        },
-                        badgeText = "${projects.size} disponible(s)",
-                        icon = Icons.Default.FolderOpen,
-                        accent = palette.secondaryAccent,
-                        containerColor = palette.surface,
-                        borderColor = palette.secondaryAccent.copy(alpha = 0.45f),
-                        testTag = "hub_select_project_card",
-                        onClick = {
-                            onRefreshProjects()
-                            hubView = ProjectHubView.SELECT
+                            Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                createCard(Modifier.fillMaxWidth())
+                                selectCard(Modifier.fillMaxWidth())
+                            }
                         }
-                    )
+                    }
 
                     if (onImportProjectZip != null) {
                         OutlinedButton(
@@ -761,14 +780,14 @@ private fun ProjectHubHeroCard(
     containerColor: Color,
     borderColor: Color,
     testTag: String,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     Surface(
         color = containerColor,
         border = BorderStroke(1.dp, borderColor),
         shape = RoundedCornerShape(14.dp),
-        modifier = Modifier
-            .fillMaxWidth()
+        modifier = modifier
             .testTag(testTag)
             .clickable(onClick = onClick)
     ) {
