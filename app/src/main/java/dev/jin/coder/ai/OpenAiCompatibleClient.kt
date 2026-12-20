@@ -42,7 +42,9 @@ class OpenAiCompatibleClient(
         usesResponsesApi: Boolean = false,
         modelApiBaseUrl: String? = null,
         reasoningEffort: String = ModelReasoningEffort.AUTO,
-        allowTools: Boolean = true
+        allowTools: Boolean = true,
+        temperatureOverride: Float? = null,
+        maxTokensOverride: Int? = null
     ): Flow<AiStreamEvent> = flow {
         if (provider.requiresApiKey && apiKey.isNullOrBlank()) {
             emit(
@@ -75,9 +77,9 @@ class OpenAiCompatibleClient(
 
         val normalizedEffort = ModelReasoningEffort.normalize(reasoningEffort)
         val payload = if (effectiveUsesResponses) {
-            buildResponsesPayload(modelId, messages, openAiTools, normalizedEffort)
+            buildResponsesPayload(modelId, messages, openAiTools, normalizedEffort, temperatureOverride, maxTokensOverride)
         } else {
-            buildChatCompletionsPayload(provider, modelId, messages, openAiTools, contextTokens, normalizedEffort)
+            buildChatCompletionsPayload(provider, modelId, messages, openAiTools, contextTokens, normalizedEffort, temperatureOverride, maxTokensOverride)
         }
 
         val resolvedAuthToken = when {
@@ -117,6 +119,8 @@ class OpenAiCompatibleClient(
         val fullText = StringBuilder()
         val reasoningSummary = StringBuilder()
         var reportedTokens: Int? = null
+                var reportedInputTokens: Int? = null
+                var reportedOutputTokens: Int? = null
         val toolAccumulators = sortedMapOf<Int, MutableToolCall>()
         val responsesToolCallsById = linkedMapOf<String, MutableToolCall>()
 
@@ -184,8 +188,11 @@ class OpenAiCompatibleClient(
                                 }
                             }
                         }
-                        val tokens = json.optJSONObject("usage")?.optInt("total_tokens", 0) ?: 0
-                        emit(AiStreamEvent.Completed(fullText.toString(), parsedCalls, tokens, reasoningSummary = reasoningSummary.toString(), reportedTokens = tokens.takeIf { it > 0 }))
+                        val uObj = json.optJSONObject("usage")
+                        val tokens = uObj?.optInt("total_tokens", 0) ?: 0
+                        val inTok = uObj?.optInt("prompt_tokens", 0)?.takeIf { it > 0 } ?: uObj?.optInt("input_tokens", 0)?.takeIf { it > 0 }
+                        val outTok = uObj?.optInt("completion_tokens", 0)?.takeIf { it > 0 } ?: uObj?.optInt("output_tokens", 0)?.takeIf { it > 0 }
+                        emit(AiStreamEvent.Completed(fullText.toString(), parsedCalls, tokens, reasoningSummary = reasoningSummary.toString(), reportedTokens = tokens.takeIf { it > 0 }, reportedInputTokens = inTok, reportedOutputTokens = outTok))
                         return@flow
                     } else {
                         val choice = json.optJSONArray("choices")?.optJSONObject(0)
@@ -197,8 +204,11 @@ class OpenAiCompatibleClient(
                         }
                         val parsedCalls = parseNonStreamingToolCalls(msgObj?.optJSONArray("tool_calls"))
                         val summary = msgObj?.optString("reasoning_summary").orEmpty()
-                        val tokens = json.optJSONObject("usage")?.optInt("total_tokens", 0) ?: 0
-                        emit(AiStreamEvent.Completed(fullText.toString(), parsedCalls, tokens, reasoningSummary = summary, reportedTokens = tokens.takeIf { it > 0 }))
+                        val uObj = json.optJSONObject("usage")
+                        val tokens = uObj?.optInt("total_tokens", 0) ?: 0
+                        val inTok = uObj?.optInt("prompt_tokens", 0)?.takeIf { it > 0 } ?: uObj?.optInt("input_tokens", 0)?.takeIf { it > 0 }
+                        val outTok = uObj?.optInt("completion_tokens", 0)?.takeIf { it > 0 } ?: uObj?.optInt("output_tokens", 0)?.takeIf { it > 0 }
+                        emit(AiStreamEvent.Completed(fullText.toString(), parsedCalls, tokens, reasoningSummary = summary, reportedTokens = tokens.takeIf { it > 0 }, reportedInputTokens = inTok, reportedOutputTokens = outTok))
                         return@flow
                     }
                 }
@@ -216,7 +226,15 @@ class OpenAiCompatibleClient(
                         val parsedChunk = runCatching { JSONObject(data) }.getOrNull() ?: continue
                         val usageObj = parsedChunk.optJSONObject("usage")
                             ?: parsedChunk.optJSONObject("response")?.optJSONObject("usage")
-                        usageObj?.optInt("total_tokens", 0)?.takeIf { it > 0 }?.let { reportedTokens = it }
+                        usageObj?.let { u ->
+                            u.optInt("total_tokens", 0).takeIf { it > 0 }?.let { reportedTokens = it }
+                            val inTok = u.optInt("prompt_tokens", 0).takeIf { it > 0 }
+                                ?: u.optInt("input_tokens", 0).takeIf { it > 0 }
+                            val outTok = u.optInt("completion_tokens", 0).takeIf { it > 0 }
+                                ?: u.optInt("output_tokens", 0).takeIf { it > 0 }
+                            if (inTok != null) reportedInputTokens = inTok
+                            if (outTok != null) reportedOutputTokens = outTok
+                        }
                         val errObj = parsedChunk.optJSONObject("error")
                         if (errObj != null) {
                             val codePart = errObj.opt("code")?.toString()?.takeIf { it.isNotBlank() }?.let { "HTTP $it: " } ?: ""
@@ -360,7 +378,9 @@ class OpenAiCompatibleClient(
                     toolCalls = toolCalls,
                     estimatedTokens = (fullText.length / 4),
                     reasoningSummary = reasoningSummary.toString(),
-                    reportedTokens = reportedTokens
+                    reportedTokens = reportedTokens,
+                    reportedInputTokens = reportedInputTokens,
+                    reportedOutputTokens = reportedOutputTokens
                 )
             )
         } catch (ioe: IOException) {
@@ -374,7 +394,9 @@ class OpenAiCompatibleClient(
         messages: List<ChatTurnMessage>,
         openAiTools: JSONArray,
         contextTokens: Int,
-        reasoningEffort: String
+        reasoningEffort: String,
+        temperatureOverride: Float? = null,
+        maxTokensOverride: Int? = null
     ): JSONObject {
         val messagesJson = JSONArray()
         for (msg in messages) {
@@ -433,6 +455,12 @@ class OpenAiCompatibleClient(
             if (reasoningEffort != ModelReasoningEffort.AUTO && provider.id != "ollama") {
                 put("reasoning_effort", reasoningEffort)
             }
+            if (temperatureOverride != null) {
+                put("temperature", temperatureOverride.coerceIn(0f, 2f).toDouble())
+            }
+            if (maxTokensOverride != null && maxTokensOverride >= 256) {
+                put("max_tokens", maxTokensOverride.coerceIn(256, 131_072))
+            }
             if (provider.id == "ollama") {
                 put("options", JSONObject().put("num_ctx", contextTokens.coerceIn(4_096, 262_144)))
             }
@@ -443,7 +471,9 @@ class OpenAiCompatibleClient(
         modelId: String,
         messages: List<ChatTurnMessage>,
         openAiTools: JSONArray,
-        reasoningEffort: String
+        reasoningEffort: String,
+        temperatureOverride: Float? = null,
+        maxTokensOverride: Int? = null
     ): JSONObject {
         val systemInstructions = messages.filter { it.role == "system" }.joinToString("\n") { it.content }
         val inputItems = JSONArray()
@@ -527,6 +557,12 @@ class OpenAiCompatibleClient(
             }
             if (reasoningEffort != ModelReasoningEffort.AUTO) {
                 put("reasoning", JSONObject().put("effort", reasoningEffort).put("summary", "auto"))
+            }
+            if (temperatureOverride != null) {
+                put("temperature", temperatureOverride.coerceIn(0f, 2f).toDouble())
+            }
+            if (maxTokensOverride != null && maxTokensOverride >= 256) {
+                put("max_output_tokens", maxTokensOverride.coerceIn(256, 131_072))
             }
             put("stream", true)
         }

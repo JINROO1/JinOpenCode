@@ -45,6 +45,7 @@ import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
@@ -59,6 +60,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -149,9 +152,14 @@ fun AgentChatPane(
     modeLabel: String = mode.name,
     activeModelLabel: String,
     reasoningEffort: String = "auto",
+    supportsReasoningEffort: Boolean = true,
+    temperatureOverride: Float? = null,
+    maxTokensOverride: Int? = null,
     contextWindowTokens: Int = 128_000,
     maxOutputTokens: Int = 16_384,
     providerReportedTokens: Int? = null,
+    providerInputTokens: Int? = null,
+    providerOutputTokens: Int? = null,
     providerLatencyMillis: Long? = null,
     isGenerating: Boolean,
     streamingText: String,
@@ -170,6 +178,9 @@ fun AgentChatPane(
     onRemoveAttachedImage: (Int) -> Unit = {},
     onForkUpToMessage: (String) -> Unit = {},
     onRetryLastPrompt: () -> Unit = {},
+    onEditAndResendMessage: ((String, String) -> Unit)? = null,
+    onSelectReasoningEffort: ((String) -> Unit)? = null,
+    onSaveModelTuning: ((Float?, Int?) -> Unit)? = null,
     onOpenDiffs: () -> Unit = {},
     onOpenWorkspaceFile: (WorkspaceFileEntry) -> Unit = {},
     onSelectPrimaryAgent: (String?) -> Unit = {},
@@ -206,6 +217,9 @@ fun AgentChatPane(
     var showToolsetsDialog by rememberSaveable { mutableStateOf(false) }
     var showMetricsDialog by rememberSaveable { mutableStateOf(false) }
     var showPromptsDialog by rememberSaveable { mutableStateOf(false) }
+    var showModelTuningDialog by rememberSaveable { mutableStateOf(false) }
+    var editingMessageId by remember { mutableStateOf<String?>(null) }
+    var editingMessageDraft by remember { mutableStateOf("") }
     var newPromptTitle by rememberSaveable { mutableStateOf("") }
     var newPromptBody by rememberSaveable { mutableStateOf("") }
     var sysPromptDraft by rememberSaveable(customSystemPrompt) { mutableStateOf(customSystemPrompt) }
@@ -302,12 +316,18 @@ fun AgentChatPane(
             modelLabel = activeModelLabel,
             modeLabel = modeLabel,
             reasoningEffort = reasoningEffort,
+            supportsReasoningEffort = supportsReasoningEffort,
+            temperatureOverride = temperatureOverride,
+            maxTokensOverride = maxTokensOverride,
             contextUsagePercent = contextUsagePercent,
             estimatedHistoryTokens = estimatedHistoryTokens,
             providerReportedTokens = providerReportedTokens,
+            providerInputTokens = providerInputTokens,
+            providerOutputTokens = providerOutputTokens,
             providerLatencyMillis = providerLatencyMillis,
             isGenerating = isGenerating,
-            onOpenProviders = onOpenProvidersTab
+            onOpenProviders = onOpenProvidersTab,
+            onOpenReasoningTuning = { showModelTuningDialog = true }
         )
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
@@ -521,6 +541,142 @@ fun AgentChatPane(
                 title = { Text("Dictado por voz", color = TextPrimary) },
                 text = { Text(voiceErrorNotice.orEmpty(), color = TextSecondary, style = MaterialTheme.typography.bodySmall) },
                 confirmButton = { TextButton(onClick = { voiceErrorNotice = null }) { Text("Entendido") } }
+            )
+        }
+
+        if (showModelTuningDialog) {
+            var tempEnabled by remember(temperatureOverride) { mutableStateOf(temperatureOverride != null) }
+            var tempValue by remember(temperatureOverride) { mutableStateOf(temperatureOverride ?: 0.7f) }
+            var maxTokInput by remember(maxTokensOverride) { mutableStateOf(maxTokensOverride?.toString().orEmpty()) }
+            AlertDialog(
+                onDismissRequest = { showModelTuningDialog = false },
+                containerColor = palette.surface,
+                title = { Text("Esfuerzo y parámetros del modelo", color = TextPrimary) },
+                text = {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.verticalScroll(rememberScrollState())
+                    ) {
+                        Text(activeModelLabel, style = MaterialTheme.typography.labelMedium, color = palette.secondaryAccent)
+                        Text("Esfuerzo de pensamiento", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
+                        if (!supportsReasoningEffort) {
+                            Text(
+                                "Este modelo no declara soporte explícito de reasoning_effort; puedes ajustarlo igual o dejarlo en AUTO.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = StatusWarning
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            dev.jin.coder.ai.ModelReasoningEffort.options.forEach { eff ->
+                                val selected = eff == reasoningEffort
+                                Surface(
+                                    color = if (selected) palette.primaryContainer else palette.bg,
+                                    border = BorderStroke(1.dp, if (selected) palette.primaryAccent else palette.border),
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier.clickable {
+                                        onSelectReasoningEffort?.invoke(eff)
+                                    }
+                                ) {
+                                    Text(
+                                        text = eff.uppercase(),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                        color = if (selected) palette.primaryAccent else TextSecondary,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                                    )
+                                }
+                            }
+                        }
+                        HorizontalDivider(color = palette.border)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Temperatura personalizada", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
+                                Text(
+                                    if (tempEnabled) "%.2f (0 = determinista, 1+ = creativo)".format(tempValue) else "Automática del proveedor",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextSecondary
+                                )
+                            }
+                            Switch(
+                                checked = tempEnabled,
+                                onCheckedChange = { tempEnabled = it }
+                            )
+                        }
+                        if (tempEnabled) {
+                            Slider(
+                                value = tempValue,
+                                onValueChange = { tempValue = it },
+                                valueRange = 0f..2f,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = palette.primaryAccent,
+                                    activeTrackColor = palette.primaryAccent
+                                )
+                            )
+                        }
+                        OutlinedTextField(
+                            value = maxTokInput,
+                            onValueChange = { v -> maxTokInput = v.filter(Char::isDigit).take(6) },
+                            singleLine = true,
+                            label = { Text("max_tokens opcional (vacío = auto)") },
+                            placeholder = { Text("Ej. 4096 o 16384") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showModelTuningDialog = false }) { Text("Cancelar", color = TextSecondary) }
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            val parsedMax = maxTokInput.toIntOrNull()?.takeIf { it >= 256 }
+                            onSaveModelTuning?.invoke(if (tempEnabled) tempValue else null, parsedMax)
+                            showModelTuningDialog = false
+                        }
+                    ) {
+                        Text("Guardar", color = palette.primaryAccent)
+                    }
+                }
+            )
+        }
+
+        if (editingMessageId != null) {
+            val targetId = editingMessageId.orEmpty()
+            AlertDialog(
+                onDismissRequest = { editingMessageId = null },
+                containerColor = palette.surface,
+                title = { Text("Editar y reenviar mensaje", color = TextPrimary) },
+                text = {
+                    OutlinedTextField(
+                        value = editingMessageDraft,
+                        onValueChange = { editingMessageDraft = it },
+                        label = { Text("Nuevo mensaje") },
+                        minLines = 3,
+                        maxLines = 8,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                },
+                dismissButton = {
+                    TextButton(onClick = { editingMessageId = null }) { Text("Cancelar", color = TextSecondary) }
+                },
+                confirmButton = {
+                    TextButton(
+                        enabled = editingMessageDraft.trim().isNotEmpty() && !isGenerating,
+                        onClick = {
+                            val updated = editingMessageDraft.trim()
+                            editingMessageId = null
+                            onEditAndResendMessage?.invoke(targetId, updated)
+                        }
+                    ) {
+                        Text("Reenviar", color = palette.primaryAccent)
+                    }
+                }
             )
         }
 
@@ -757,6 +913,12 @@ fun AgentChatPane(
                         mode = mode,
                         onForkHere = { onForkUpToMessage(msg.id) },
                         onRetry = if (isLatestAssistant) onRetryLastPrompt else null,
+                        onEditUserMessage = if (msg.role == MessageRole.USER.name && onEditAndResendMessage != null && !isGenerating) {
+                            {
+                                editingMessageId = msg.id
+                                editingMessageDraft = msg.content
+                            }
+                        } else null,
                         onOpenDiffs = onOpenDiffs,
                         workspaceFiles = workspaceFiles,
                         onOpenWorkspaceFile = onOpenWorkspaceFile
@@ -1200,6 +1362,18 @@ fun AgentChatPane(
                 verticalAlignment = Alignment.Bottom
             ) {
                 IconButton(
+                    onClick = { showModelTuningDialog = true },
+                    modifier = Modifier.testTag("chat_reasoning_tuning_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Tune,
+                        contentDescription = "Esfuerzo de pensamiento y parámetros",
+                        tint = if (reasoningEffort != "auto" || temperatureOverride != null || maxTokensOverride != null) palette.primaryAccent else TextSecondary,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+
+                IconButton(
                     onClick = { showPromptsDialog = true },
                     modifier = Modifier.testTag("prompt_library_button")
                 ) {
@@ -1350,12 +1524,18 @@ private fun AgentContextStatusBar(
     modelLabel: String,
     modeLabel: String,
     reasoningEffort: String,
+    supportsReasoningEffort: Boolean,
+    temperatureOverride: Float?,
+    maxTokensOverride: Int?,
     contextUsagePercent: Int,
     estimatedHistoryTokens: Int,
     providerReportedTokens: Int?,
+    providerInputTokens: Int?,
+    providerOutputTokens: Int?,
     providerLatencyMillis: Long?,
     isGenerating: Boolean,
-    onOpenProviders: () -> Unit
+    onOpenProviders: () -> Unit,
+    onOpenReasoningTuning: () -> Unit
 ) {
     val palette = LocalOpenCodePalette.current
     Row(
@@ -1376,14 +1556,35 @@ private fun AgentContextStatusBar(
         )
         ContextStatusPill(modeLabel, palette.secondaryAccent, palette.secondaryContainer, maxWidth = 140.dp)
         ContextStatusPill(
-            "Esfuerzo ${reasoningEffort.uppercase()}",
-            TextSecondary,
-            palette.surfaceElevated,
-            onClick = onOpenProviders
+            if (supportsReasoningEffort) "Esfuerzo ${reasoningEffort.uppercase()}" else "Esfuerzo ${reasoningEffort.uppercase()}*",
+            if (reasoningEffort != "auto") palette.primaryAccent else TextSecondary,
+            if (reasoningEffort != "auto") palette.primaryContainer else palette.surfaceElevated,
+            onClick = onOpenReasoningTuning
         )
+        if (temperatureOverride != null) {
+            ContextStatusPill(
+                "T=${"%.2f".format(temperatureOverride)}",
+                palette.secondaryAccent,
+                palette.secondaryContainer,
+                onClick = onOpenReasoningTuning
+            )
+        }
+        if (maxTokensOverride != null) {
+            ContextStatusPill(
+                "Max ${formatCompactTokenCount(maxTokensOverride)}",
+                TextSecondary,
+                palette.surfaceElevated,
+                onClick = onOpenReasoningTuning
+            )
+        }
         ContextUsageMeter(estimatedHistoryTokens, contextUsagePercent)
         if (providerReportedTokens != null && providerReportedTokens > 0) {
-            ContextStatusPill("Proveedor: $providerReportedTokens tokens", palette.secondaryAccent, palette.secondaryContainer)
+            val tokLabel = if (providerInputTokens != null && providerOutputTokens != null) {
+                "Tokens: ${providerReportedTokens} (E:${providerInputTokens}/S:${providerOutputTokens})"
+            } else {
+                "Proveedor: $providerReportedTokens tokens"
+            }
+            ContextStatusPill(tokLabel, palette.secondaryAccent, palette.secondaryContainer)
         }
         if (providerLatencyMillis != null) {
             ContextStatusPill("Latencia real ${providerLatencyMillis} ms", TextSecondary, palette.surfaceElevated)
@@ -1590,6 +1791,7 @@ private fun MessageCard(
     msg: MessageEntity,
     mode: AgentMode,
     onForkHere: () -> Unit = {},
+    onEditUserMessage: (() -> Unit)? = null,
     onRetry: (() -> Unit)? = null,
     onOpenDiffs: () -> Unit = {},
     workspaceFiles: List<WorkspaceFileEntry> = emptyList(),
@@ -1685,6 +1887,17 @@ private fun MessageCard(
                             expanded = actionsExpanded,
                             onDismissRequest = { actionsExpanded = false }
                         ) {
+                            if (onEditUserMessage != null) {
+                                DropdownMenuItem(
+                                    text = { Text("Editar y reenviar") },
+                                    leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
+                                    onClick = {
+                                        actionsExpanded = false
+                                        onEditUserMessage()
+                                    },
+                                    modifier = Modifier.testTag("edit_resend_message")
+                                )
+                            }
                             if (onRetry != null) {
                                 DropdownMenuItem(
                                     text = { Text("Reintentar última solicitud") },
@@ -2466,11 +2679,7 @@ private fun StreamingAssistantCard(
             )
             if (streamingText.isNotBlank()) {
                 Spacer(Modifier.height(8.dp))
-                Text(
-                    text = "$streamingText ▍",
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = TextPrimary
-                )
+                MarkdownMessageBody(text = "$streamingText ▍")
             }
             if (reasoningSummary.isNotBlank()) {
                 Spacer(Modifier.height(8.dp))

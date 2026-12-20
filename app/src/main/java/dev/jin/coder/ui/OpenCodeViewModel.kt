@@ -328,6 +328,12 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
     val streamingText: StateFlow<String> = _streamingText.asStateFlow()
     private val _providerReportedTokens = MutableStateFlow<Int?>(null)
     val providerReportedTokens: StateFlow<Int?> = _providerReportedTokens.asStateFlow()
+
+    private val _providerInputTokens = MutableStateFlow<Int?>(null)
+    val providerInputTokens: StateFlow<Int?> = _providerInputTokens.asStateFlow()
+
+    private val _providerOutputTokens = MutableStateFlow<Int?>(null)
+    val providerOutputTokens: StateFlow<Int?> = _providerOutputTokens.asStateFlow()
     private val _providerLatencyMillis = MutableStateFlow<Long?>(null)
     val providerLatencyMillis: StateFlow<Long?> = _providerLatencyMillis.asStateFlow()
     private val _streamingReasoningSummary = MutableStateFlow("")
@@ -1444,6 +1450,46 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun setModelTemperature(providerId: String, modelId: String, temperature: Float?) {
+        viewModelScope.launch {
+            preferences.setModelTemperature(providerId, modelId, temperature)
+            _statusToast.value = if (temperature == null) {
+                "Temperatura: automática del proveedor"
+            } else {
+                "Temperatura: %.2f".format(temperature.coerceIn(0f, 2f))
+            }
+        }
+    }
+
+    fun setModelMaxTokens(providerId: String, modelId: String, maxTokens: Int?) {
+        viewModelScope.launch {
+            preferences.setModelMaxTokens(providerId, modelId, maxTokens)
+            _statusToast.value = if (maxTokens == null || maxTokens < 256) {
+                "max_tokens: automático del proveedor"
+            } else {
+                "max_tokens: $maxTokens"
+            }
+        }
+    }
+
+    fun editAndResendUserMessage(messageId: String, newContent: String) {
+        val cleaned = newContent.trim()
+        if (cleaned.isEmpty() || _isGenerating.value) return
+        viewModelScope.launch {
+            val sid = _activeSessionId.value ?: return@launch
+            val history = dao.getMessagesOnce(sid)
+            val idx = history.indexOfFirst { it.id == messageId && it.role == MessageRole.USER.name }
+            if (idx < 0) {
+                _statusToast.value = "No se encontró el mensaje a editar."
+                return@launch
+            }
+            val keep = history.take(idx)
+            dao.clearMessagesForSession(sid)
+            keep.forEach { dao.insertMessage(it) }
+            sendPrompt(cleaned)
+        }
+    }
+
     fun saveProviderConfig(providerId: String, apiKey: String, customUrl: String) {
         viewModelScope.launch {
             preferences.saveProviderConfig(providerId, apiKey, customUrl)
@@ -2015,6 +2061,8 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
             _streamingText.value = ""
             _streamingReasoningSummary.value = ""
             _providerReportedTokens.value = null
+            _providerInputTokens.value = null
+            _providerOutputTokens.value = null
             _providerLatencyMillis.value = null
 
             try {
@@ -2113,6 +2161,8 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                         _streamingText.value = ""
                         _streamingReasoningSummary.value = ""
                         _providerReportedTokens.value = null
+            _providerInputTokens.value = null
+            _providerOutputTokens.value = null
                         _providerLatencyMillis.value = null
                         val providerRequestStartedAt = SystemClock.elapsedRealtime()
                         try {
@@ -2136,7 +2186,9 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                                 reasoningEffort = if (resolvedModel.supportsReasoningEffort) {
                                     prefs.reasoningEffortFor(provider.id, modelId)
                                 } else ModelReasoningEffort.AUTO,
-                                allowTools = allowToolsThisTurn
+                                allowTools = allowToolsThisTurn,
+                                temperatureOverride = prefs.temperatureFor(provider.id, modelId),
+                                maxTokensOverride = prefs.maxTokensFor(provider.id, modelId)
                             ).collect { event ->
                                 when (event) {
                                     is AiStreamEvent.TextDelta -> {
@@ -2147,6 +2199,8 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                                     is AiStreamEvent.Completed -> {
                                         completedEvent = event
                                         _providerReportedTokens.value = event.reportedTokens
+                                        _providerInputTokens.value = event.reportedInputTokens
+                                        _providerOutputTokens.value = event.reportedOutputTokens
                                         if (event.reasoningSummary.isNotBlank()) _streamingReasoningSummary.value = event.reasoningSummary
                                     }
                                     is AiStreamEvent.Error -> streamError = event.message

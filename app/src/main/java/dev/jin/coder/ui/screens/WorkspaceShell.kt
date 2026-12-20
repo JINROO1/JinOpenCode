@@ -173,6 +173,8 @@ fun OpenCodeWorkspaceShell(
     val isGenerating by viewModel.isGenerating.collectAsStateWithLifecycle()
     val streamingText by viewModel.streamingText.collectAsStateWithLifecycle()
     val providerReportedTokens by viewModel.providerReportedTokens.collectAsStateWithLifecycle()
+    val providerInputTokens by viewModel.providerInputTokens.collectAsStateWithLifecycle()
+    val providerOutputTokens by viewModel.providerOutputTokens.collectAsStateWithLifecycle()
     val providerLatencyMillis by viewModel.providerLatencyMillis.collectAsStateWithLifecycle()
     val streamingReasoningSummary by viewModel.streamingReasoningSummary.collectAsStateWithLifecycle()
     val activeToolBanner by viewModel.activeToolBanner.collectAsStateWithLifecycle()
@@ -682,12 +684,15 @@ fun OpenCodeWorkspaceShell(
                             mode = activeMode,
                             modeLabel = activePrimaryAgentName ?: activeModeDefinition.label,
                             activeModelLabel = activeModel.displayName,
-                            reasoningEffort = if (activeModel.supportsReasoningEffort) {
-                                providerSettings.reasoningEffortFor(activeModel.providerId, activeModel.id)
-                            } else ModelReasoningEffort.AUTO,
+                            reasoningEffort = providerSettings.reasoningEffortFor(activeModel.providerId, activeModel.id),
+                            supportsReasoningEffort = activeModel.supportsReasoningEffort,
+                            temperatureOverride = providerSettings.temperatureFor(activeModel.providerId, activeModel.id),
+                            maxTokensOverride = providerSettings.maxTokensFor(activeModel.providerId, activeModel.id),
                             contextWindowTokens = activeModel.contextTokens,
                             maxOutputTokens = activeModel.maxOutputTokens,
                             providerReportedTokens = providerReportedTokens,
+                            providerInputTokens = providerInputTokens,
+                            providerOutputTokens = providerOutputTokens,
                             providerLatencyMillis = providerLatencyMillis,
                             isGenerating = isGenerating,
                             streamingText = streamingText,
@@ -706,6 +711,12 @@ fun OpenCodeWorkspaceShell(
                             onRemoveAttachedImage = { viewModel.removeAttachedImage(it) },
                             onForkUpToMessage = { viewModel.forkSession(it) },
                             onRetryLastPrompt = { viewModel.retryLastPrompt() },
+                            onEditAndResendMessage = { msgId, newText -> viewModel.editAndResendUserMessage(msgId, newText) },
+                            onSelectReasoningEffort = { effort -> viewModel.setModelReasoningEffort(activeModel.providerId, activeModel.id, effort) },
+                            onSaveModelTuning = { temp, maxTok ->
+                                viewModel.setModelTemperature(activeModel.providerId, activeModel.id, temp)
+                                viewModel.setModelMaxTokens(activeModel.providerId, activeModel.id, maxTok)
+                            },
                             onOpenDiffs = { viewModel.selectTab(WorkspaceTab.DIFFS) },
                             onOpenWorkspaceFile = { viewModel.openWorkspaceFile(it) },
                             onSelectPrimaryAgent = { viewModel.selectPrimaryAgent(it) },

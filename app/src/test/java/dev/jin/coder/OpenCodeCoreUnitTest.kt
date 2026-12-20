@@ -2092,4 +2092,28 @@ class OpenCodeCoreUnitTest {
         assertTrue(gitScript.contains("apt-get"))
         assertTrue(gitScript.contains("Acquire::Check-Valid-Until=false"))
     }
+
+    @Test
+    fun testModelReasoningEffortAndTuningPayloadOverrides() {
+        assertEquals("minimal", dev.jin.coder.ai.ModelReasoningEffort.normalize("MINIMAL"))
+        assertEquals("xhigh", dev.jin.coder.ai.ModelReasoningEffort.normalize("xhigh"))
+        assertEquals("auto", dev.jin.coder.ai.ModelReasoningEffort.normalize("invalid"))
+        assertTrue(dev.jin.coder.ai.ModelReasoningEffort.options.containsAll(listOf("auto", "minimal", "low", "medium", "high", "xhigh")))
+
+        val client = dev.jin.coder.ai.OpenAiCompatibleClient()
+        val provider = dev.jin.coder.ai.ProviderCatalog.defaultProviders.first { it.id == "openrouter" }
+        val payload = client.buildChatCompletionsPayload(
+            provider = provider,
+            modelId = "test-model",
+            messages = listOf(dev.jin.coder.ai.ChatTurnMessage("user", "hi")),
+            openAiTools = org.json.JSONArray(),
+            contextTokens = 32_000,
+            reasoningEffort = "xhigh",
+            temperatureOverride = 0.25f,
+            maxTokensOverride = 4096
+        )
+        assertEquals("xhigh", payload.getString("reasoning_effort"))
+        assertEquals(0.25, payload.getDouble("temperature"), 0.001)
+        assertEquals(4096, payload.getInt("max_tokens"))
+    }
 }

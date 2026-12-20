@@ -33,7 +33,9 @@ sealed interface AiStreamEvent {
         val estimatedTokens: Int = 0,
         val isPlaceholderNotice: Boolean = false,
         val reasoningSummary: String = "",
-        val reportedTokens: Int? = null
+        val reportedTokens: Int? = null,
+        val reportedInputTokens: Int? = null,
+        val reportedOutputTokens: Int? = null
     ) : AiStreamEvent
 
     data class Error(val message: String) : AiStreamEvent
@@ -58,7 +60,9 @@ interface AiRepository {
         usesResponsesApi: Boolean = false,
         modelApiBaseUrl: String? = null,
         reasoningEffort: String = ModelReasoningEffort.AUTO,
-        allowTools: Boolean = true
+        allowTools: Boolean = true,
+        temperatureOverride: Float? = null,
+        maxTokensOverride: Int? = null
     ): Flow<AiStreamEvent>
 }
 
@@ -985,7 +989,9 @@ class CompositeAiRepository(
         usesResponsesApi: Boolean,
         modelApiBaseUrl: String?,
         reasoningEffort: String,
-        allowTools: Boolean
+        allowTools: Boolean,
+        temperatureOverride: Float?,
+        maxTokensOverride: Int?
     ): Flow<AiStreamEvent> {
         if (provider.id == "bansos" || provider.id == "opencode-free" || provider.protocol == ProviderProtocol.BANSOS || provider.protocol == ProviderProtocol.OPENCODE_FREE) {
             return bansosClient.streamChat(
@@ -1022,7 +1028,9 @@ class CompositeAiRepository(
                 usesResponsesApi = usesResponsesApi,
                 modelApiBaseUrl = modelApiBaseUrl,
                 reasoningEffort = reasoningEffort,
-                allowTools = allowTools
+                allowTools = allowTools,
+                temperatureOverride = temperatureOverride,
+                maxTokensOverride = maxTokensOverride
             )
             ProviderProtocol.ANTHROPIC -> anthropicClient.streamChat(
                 provider = provider,

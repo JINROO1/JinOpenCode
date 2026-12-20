@@ -256,7 +256,9 @@ class AnthropicClient(
                                         fullText = textBuilder.toString(),
                                         toolCalls = calls,
                                         estimatedTokens = inputTokens + outputTokens,
-                                        reportedTokens = (inputTokens + outputTokens).takeIf { it > 0 }
+                                        reportedTokens = (inputTokens + outputTokens).takeIf { it > 0 },
+                                        reportedInputTokens = inputTokens.takeIf { it > 0 },
+                                        reportedOutputTokens = outputTokens.takeIf { it > 0 }
                                     )
                                 )
                                 completed = true

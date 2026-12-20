@@ -40,10 +40,12 @@ data class OpenCodeModel(
 
 object ModelReasoningEffort {
     const val AUTO = "auto"
+    const val MINIMAL = "minimal"
     const val LOW = "low"
     const val MEDIUM = "medium"
     const val HIGH = "high"
-    val options = listOf(AUTO, LOW, MEDIUM, HIGH)
+    const val XHIGH = "xhigh"
+    val options = listOf(AUTO, MINIMAL, LOW, MEDIUM, HIGH, XHIGH)
 
     fun normalize(value: String?): String = value?.trim()?.lowercase()
         ?.takeIf { it in options } ?: AUTO

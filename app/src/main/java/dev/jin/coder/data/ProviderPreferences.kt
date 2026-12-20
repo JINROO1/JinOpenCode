@@ -118,10 +118,26 @@ data class ProviderSettingsState(
     val customThemeSpec: CustomThemeSpec? = null,
     val biometricLockEnabled: Boolean = false,
     val egressConfig: EgressConfig = EgressConfig(),
-    val reasoningEffortsByModel: Map<String, String> = emptyMap()
+    val reasoningEffortsByModel: Map<String, String> = emptyMap(),
+    val modelTemperatures: Map<String, Float> = emptyMap(),
+    val modelMaxTokensOverrides: Map<String, Int> = emptyMap(),
+    val editorFontSizeSp: Float = 12f,
+    val terminalFontSizeSp: Float = 11.5f,
+    val pinnedSessionIds: Set<String> = emptySet(),
+    val archivedSessionIds: Set<String> = emptySet(),
+    val terminalAliases: List<String> = emptyList(),
+    val selectedToolchainIds: Set<String> = setOf("base", "git", "node_lts", "python", "build_essential"),
+    val keepScreenOnDuringTasks: Boolean = true,
+    val notifyOnTaskCompletion: Boolean = true
 ) {
     fun reasoningEffortFor(providerId: String, modelId: String): String =
         ModelReasoningEffort.normalize(reasoningEffortsByModel["$providerId/$modelId"])
+
+    fun temperatureFor(providerId: String, modelId: String): Float? =
+        modelTemperatures["$providerId/$modelId"]
+
+    fun maxTokensFor(providerId: String, modelId: String): Int? =
+        modelMaxTokensOverrides["$providerId/$modelId"]
 }
 
 class ProviderPreferences(private val context: Context) {
@@ -144,6 +160,16 @@ class ProviderPreferences(private val context: Context) {
     private val customThemeSpecKey = stringPreferencesKey("custom_theme_spec_json")
     private val biometricLockKey = booleanPreferencesKey("biometric_lock_enabled")
     private val reasoningEffortsKey = stringPreferencesKey("model_reasoning_efforts_json")
+    private val modelTemperaturesKey = stringPreferencesKey("model_temperatures_json")
+    private val modelMaxTokensKey = stringPreferencesKey("model_max_tokens_json")
+    private val editorFontSizeKey = stringPreferencesKey("editor_font_size_sp")
+    private val terminalFontSizeKey = stringPreferencesKey("terminal_font_size_sp")
+    private val pinnedSessionsKey = stringPreferencesKey("pinned_session_ids_csv")
+    private val archivedSessionsKey = stringPreferencesKey("archived_session_ids_csv")
+    private val terminalAliasesKey = stringPreferencesKey("terminal_aliases_json")
+    private val selectedToolchainKey = stringPreferencesKey("selected_toolchain_ids_csv")
+    private val keepScreenOnKey = booleanPreferencesKey("keep_screen_on_during_tasks")
+    private val notifyOnCompletionKey = booleanPreferencesKey("notify_on_task_completion")
 
     private val egressModeKey = stringPreferencesKey("egress_mode")
     private val autoRotateOnLimitKey = booleanPreferencesKey("egress_auto_rotate_on_limit")
@@ -181,6 +207,35 @@ class ProviderPreferences(private val context: Context) {
                 if (effort != ModelReasoningEffort.AUTO) reasoningEfforts[key] = effort
             }
         }
+        val modelTemps = mutableMapOf<String, Float>()
+        runCatching { JSONObject(prefs[modelTemperaturesKey].orEmpty()) }.getOrNull()?.let { stored ->
+            val it = stored.keys()
+            while (it.hasNext()) {
+                val k = it.next()
+                val v = stored.optDouble(k, Double.NaN)
+                if (!v.isNaN()) modelTemps[k] = v.toFloat().coerceIn(0f, 2f)
+            }
+        }
+        val modelMaxTok = mutableMapOf<String, Int>()
+        runCatching { JSONObject(prefs[modelMaxTokensKey].orEmpty()) }.getOrNull()?.let { stored ->
+            val it = stored.keys()
+            while (it.hasNext()) {
+                val k = it.next()
+                val v = stored.optInt(k, 0)
+                if (v >= 256) modelMaxTok[k] = v.coerceIn(256, 131_072)
+            }
+        }
+        val aliases = mutableListOf<String>()
+        runCatching { org.json.JSONArray(prefs[terminalAliasesKey].orEmpty()) }.getOrNull()?.let { arr ->
+            for (idx in 0 until arr.length()) {
+                val cmd = arr.optString(idx).trim()
+                if (cmd.isNotBlank()) aliases.add(cmd)
+            }
+        }
+        val savedToolchain = prefs[selectedToolchainKey]?.let { raw ->
+            if (raw == "__NONE__") emptySet()
+            else raw.split(',').map { it.trim() }.filter { it.isNotBlank() }.toSet()
+        } ?: setOf("base", "git", "node_lts", "python", "build_essential")
         val egressConfig = EgressConfig(
             mode = EgressMode.fromString(prefs[egressModeKey]),
             autoRotateOnLimit = prefs[autoRotateOnLimitKey] ?: defaults.autoRotateOnLimit,
@@ -227,7 +282,17 @@ class ProviderPreferences(private val context: Context) {
             customThemeSpec = CustomThemeSpec.fromJson(prefs[customThemeSpecKey].orEmpty()),
             biometricLockEnabled = prefs[biometricLockKey] ?: false,
             egressConfig = egressConfig,
-            reasoningEffortsByModel = reasoningEfforts
+            reasoningEffortsByModel = reasoningEfforts,
+            modelTemperatures = modelTemps,
+            modelMaxTokensOverrides = modelMaxTok,
+            editorFontSizeSp = prefs[editorFontSizeKey]?.toFloatOrNull()?.coerceIn(9f, 22f) ?: 12f,
+            terminalFontSizeSp = prefs[terminalFontSizeKey]?.toFloatOrNull()?.coerceIn(8f, 20f) ?: 11.5f,
+            pinnedSessionIds = prefs[pinnedSessionsKey].orEmpty().split(',').map { it.trim() }.filter { it.isNotBlank() }.toSet(),
+            archivedSessionIds = prefs[archivedSessionsKey].orEmpty().split(',').map { it.trim() }.filter { it.isNotBlank() }.toSet(),
+            terminalAliases = aliases,
+            selectedToolchainIds = savedToolchain,
+            keepScreenOnDuringTasks = prefs[keepScreenOnKey] ?: true,
+            notifyOnTaskCompletion = prefs[notifyOnCompletionKey] ?: true
         )
     }
 
@@ -345,10 +410,81 @@ class ProviderPreferences(private val context: Context) {
         }
     }
 
+    suspend fun setModelTemperature(providerId: String, modelId: String, temperature: Float?) {
+        val key = "$providerId/$modelId"
+        context.openCodeDataStore.edit { prefs ->
+            val stored = runCatching { JSONObject(prefs[modelTemperaturesKey].orEmpty()) }.getOrDefault(JSONObject())
+            if (temperature == null) stored.remove(key) else stored.put(key, temperature.coerceIn(0f, 2f).toDouble())
+            prefs[modelTemperaturesKey] = stored.toString()
+        }
+    }
+
+    suspend fun setModelMaxTokens(providerId: String, modelId: String, maxTokens: Int?) {
+        val key = "$providerId/$modelId"
+        context.openCodeDataStore.edit { prefs ->
+            val stored = runCatching { JSONObject(prefs[modelMaxTokensKey].orEmpty()) }.getOrDefault(JSONObject())
+            if (maxTokens == null || maxTokens < 256) stored.remove(key) else stored.put(key, maxTokens.coerceIn(256, 131_072))
+            prefs[modelMaxTokensKey] = stored.toString()
+        }
+    }
+
+    suspend fun setEditorFontSizeSp(sp: Float) {
+        context.openCodeDataStore.edit { prefs ->
+            prefs[editorFontSizeKey] = sp.coerceIn(9f, 22f).toString()
+        }
+    }
+
+    suspend fun setTerminalFontSizeSp(sp: Float) {
+        context.openCodeDataStore.edit { prefs ->
+            prefs[terminalFontSizeKey] = sp.coerceIn(8f, 20f).toString()
+        }
+    }
+
+    suspend fun togglePinnedSession(sessionId: String) {
+        context.openCodeDataStore.edit { prefs ->
+            val cur = prefs[pinnedSessionsKey].orEmpty().split(',').map { it.trim() }.filter { it.isNotBlank() }.toMutableSet()
+            if (!cur.add(sessionId)) cur.remove(sessionId)
+            prefs[pinnedSessionsKey] = cur.joinToString(",")
+        }
+    }
+
+    suspend fun toggleArchivedSession(sessionId: String) {
+        context.openCodeDataStore.edit { prefs ->
+            val cur = prefs[archivedSessionsKey].orEmpty().split(',').map { it.trim() }.filter { it.isNotBlank() }.toMutableSet()
+            if (!cur.add(sessionId)) cur.remove(sessionId)
+            prefs[archivedSessionsKey] = cur.joinToString(",")
+        }
+    }
+
+    suspend fun saveTerminalAliases(aliases: List<String>) {
+        context.openCodeDataStore.edit { prefs ->
+            val clean = aliases.map { it.trim() }.filter { it.isNotBlank() }.distinct().take(24)
+            prefs[terminalAliasesKey] = org.json.JSONArray(clean).toString()
+        }
+    }
+
+    suspend fun saveSelectedToolchainIds(ids: Set<String>) {
+        context.openCodeDataStore.edit { prefs ->
+            prefs[selectedToolchainKey] = if (ids.isEmpty()) "__NONE__" else ids.sorted().joinToString(",")
+        }
+    }
+
+    suspend fun setKeepScreenOnDuringTasks(enabled: Boolean) {
+        context.openCodeDataStore.edit { prefs ->
+            prefs[keepScreenOnKey] = enabled
+        }
+    }
+
+    suspend fun setNotifyOnTaskCompletion(enabled: Boolean) {
+        context.openCodeDataStore.edit { prefs ->
+            prefs[notifyOnCompletionKey] = enabled
+        }
+    }
+
     fun exportNonSecretConfigJson(state: ProviderSettingsState): String {
         val sanitizedMcp = state.mcpServers.map { it.copy(bearerToken = "") }
         return JSONObject().apply {
-            put("schemaVersion", 3)
+            put("schemaVersion", 4)
             put("themePresetId", state.themePresetId)
             put("amoledHighContrastText", state.amoledHighContrastText)
             put("terminalFollowsTheme", state.terminalFollowsTheme)
@@ -361,6 +497,12 @@ class ProviderPreferences(private val context: Context) {
             put("savedPrompts", org.json.JSONArray(SavedPromptTemplate.encodeList(state.savedPrompts)))
             state.customThemeSpec?.let { put("customThemeSpec", JSONObject(it.toJson())) }
             put("biometricLockEnabled", state.biometricLockEnabled)
+            put("editorFontSizeSp", state.editorFontSizeSp.toDouble())
+            put("terminalFontSizeSp", state.terminalFontSizeSp.toDouble())
+            put("terminalAliases", org.json.JSONArray(state.terminalAliases))
+            put("selectedToolchainIds", org.json.JSONArray(state.selectedToolchainIds.sorted()))
+            put("keepScreenOnDuringTasks", state.keepScreenOnDuringTasks)
+            put("notifyOnTaskCompletion", state.notifyOnTaskCompletion)
             put("enabledToolsets", org.json.JSONArray(state.enabledToolsets.sorted()))
             put("pinnedProjectPaths", org.json.JSONArray(state.pinnedProjectPaths.sorted()))
             put("activeProviderId", state.activeProviderId)
@@ -435,6 +577,32 @@ class ProviderPreferences(private val context: Context) {
             obj.optJSONArray("pinnedProjectPaths")?.let { arr ->
                 val parsed = (0 until arr.length()).mapNotNull { i -> arr.optString(i).takeIf { it.isNotBlank() } }.toSet()
                 setPinnedProjectPaths(parsed)
+                applied++
+            }
+            if (obj.has("editorFontSizeSp")) {
+                setEditorFontSizeSp(obj.optDouble("editorFontSizeSp", 12.0).toFloat())
+                applied++
+            }
+            if (obj.has("terminalFontSizeSp")) {
+                setTerminalFontSizeSp(obj.optDouble("terminalFontSizeSp", 11.5).toFloat())
+                applied++
+            }
+            obj.optJSONArray("terminalAliases")?.let { arr ->
+                val list = (0 until arr.length()).mapNotNull { arr.optString(it).trim().takeIf(String::isNotBlank) }
+                saveTerminalAliases(list)
+                applied++
+            }
+            obj.optJSONArray("selectedToolchainIds")?.let { arr ->
+                val ids = (0 until arr.length()).mapNotNull { arr.optString(it).trim().takeIf(String::isNotBlank) }.toSet()
+                saveSelectedToolchainIds(ids)
+                applied++
+            }
+            if (obj.has("keepScreenOnDuringTasks")) {
+                setKeepScreenOnDuringTasks(obj.optBoolean("keepScreenOnDuringTasks", true))
+                applied++
+            }
+            if (obj.has("notifyOnTaskCompletion")) {
+                setNotifyOnTaskCompletion(obj.optBoolean("notifyOnTaskCompletion", true))
                 applied++
             }
             if (obj.has("autoApproveSafeTools") || obj.has("autoApproveBash")) {
