@@ -237,6 +237,9 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
     private val _providerTestResults = MutableStateFlow<Map<String, Pair<Boolean, String>>>(emptyMap())
     val providerTestResults: StateFlow<Map<String, Pair<Boolean, String>>> = _providerTestResults.asStateFlow()
 
+    private val _terminalCommandHistory = MutableStateFlow<List<String>>(emptyList())
+    val terminalCommandHistory: StateFlow<List<String>> = _terminalCommandHistory.asStateFlow()
+
     private val _debianState = MutableStateFlow<DebianInstallState>(DebianInstallState.NotInstalled)
     val debianState: StateFlow<DebianInstallState> = _debianState.asStateFlow()
 
@@ -2515,7 +2518,23 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun sendTerminalCommand(cmd: String) {
+        val clean = cmd.trim()
+        if (clean.isNotEmpty()) {
+            val prev = _terminalCommandHistory.value
+            if (prev.lastOrNull() != clean) {
+                _terminalCommandHistory.value = (prev + clean).takeLast(50)
+            }
+        }
         viewModelScope.launch { prootManager.sendTerminalInput(cmd) }
+    }
+
+    fun sendTerminalOutputToChat(snippet: String) {
+        val clean = snippet.trim()
+        if (clean.isEmpty()) return
+        _selectedTab.value = WorkspaceTab.AGENT
+        sendPrompt(
+            "Analiza esta salida reciente de la terminal Debian y explícame si hay algún error o cómo solucionarlo:\n```\n${clean.take(6_000)}\n```"
+        )
     }
 
     fun sendTerminalControl(ctrlChar: String) {
@@ -2540,8 +2559,47 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
         if (entry.isDirectory) return
         val file = toolExecutor.resolveWorkspaceOrDebianFile(entry.debianPath, activeProjectPathDebian())
         if (file.exists() && file.isFile) {
-            val text = runCatching { file.readText().take(30_000) }.getOrDefault("(archivo binario o ilegible)")
+            val text = runCatching { file.readText().take(256_000) }.getOrDefault("(archivo binario o ilegible)")
             _previewFileContent.value = entry.debianPath to text
+        }
+    }
+
+    fun saveWorkspaceFile(debianPath: String, newContent: String) {
+        viewModelScope.launch {
+            val projectPath = activeProjectPathDebian()
+            val target = toolExecutor.resolveWorkspaceOrDebianFile(debianPath, projectPath)
+            runCatching {
+                val before = if (target.exists() && target.isFile) target.readText() else ""
+                if (before.length > 256_000) {
+                    error("El archivo supera 256 KB y está en modo solo lectura.")
+                }
+                target.parentFile?.mkdirs()
+                target.writeText(newContent)
+                if (before != newContent) {
+                    val sessionId = _activeSessionId.value
+                    if (!sessionId.isNullOrBlank()) {
+                        val comp = com.example.agent.UnifiedDiffGenerator.compute(debianPath, before, newContent)
+                        dao.insertDiff(
+                            DiffRecordEntity(
+                                id = UUID.randomUUID().toString(),
+                                sessionId = sessionId,
+                                filePath = debianPath,
+                                beforeContent = before,
+                                afterContent = newContent,
+                                unifiedDiff = comp.unifiedDiff,
+                                additions = comp.additions,
+                                deletions = comp.deletions
+                            )
+                        )
+                    }
+                }
+            }.onSuccess {
+                refreshWorkspaceFiles()
+                _previewFileContent.value = debianPath to newContent
+                _statusToast.value = "Guardado: ${target.name}"
+            }.onFailure { err ->
+                _statusToast.value = "Error guardando archivo: ${err.localizedMessage}"
+            }
         }
     }
 

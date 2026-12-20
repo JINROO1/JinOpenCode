@@ -24,12 +24,17 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Difference
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -85,6 +90,7 @@ fun DiffAndFilesPane(
     onClosePreview: () -> Unit,
     onRevertDiff: (DiffRecordEntity) -> Unit,
     onCreateFile: (relativePath: String, content: String) -> Unit = { _, _ -> },
+    onSaveFile: (debianPath: String, content: String) -> Unit = { _, _ -> },
     onRefreshGitDiff: () -> Unit = {},
     onClearGitDiff: () -> Unit = {},
     modifier: Modifier = Modifier
@@ -291,6 +297,7 @@ fun DiffAndFilesPane(
             FileContentPreviewCard(
                 path = previewFile.first,
                 content = previewFile.second,
+                onSave = { updated -> onSaveFile(previewFile.first, updated) },
                 onClose = onClosePreview
             )
         } else if (showFilesTree) {
@@ -517,44 +524,203 @@ private fun DiffCodeRow(line: DiffLine) {
 private fun FileContentPreviewCard(
     path: String,
     content: String,
+    onSave: (String) -> Unit,
     onClose: () -> Unit
 ) {
     val palette = LocalOpenCodePalette.current
+    var isEditing by rememberSaveable(path) { mutableStateOf(false) }
+    var draftContent by rememberSaveable(path, content) { mutableStateOf(content) }
+    var showSearch by rememberSaveable(path) { mutableStateOf(false) }
+    var searchQuery by rememberSaveable(path) { mutableStateOf("") }
+    var activeMatchIdx by rememberSaveable(path, searchQuery) { mutableStateOf(0) }
+
+    val isDirty = draftContent != content
+    val lines = remember(content) { content.lines() }
+    val queryLower = searchQuery.trim().lowercase()
+    val matchedLineIndices = remember(lines, queryLower) {
+        if (queryLower.isEmpty()) emptyList()
+        else lines.indices.filter { lines[it].lowercase().contains(queryLower) }
+    }
+    val safeMatchIndex = if (matchedLineIndices.isEmpty()) -1 else activeMatchIdx.mod(matchedLineIndices.size)
+    val highlightedLine = if (safeMatchIndex >= 0) matchedLineIndices[safeMatchIndex] else -1
+
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(palette.surfaceElevated)
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = path,
-                fontFamily = JetBrainsMonoFamily,
-                style = MaterialTheme.typography.labelLarge,
-                color = TextPrimary,
-                modifier = Modifier.weight(1f)
-            )
-            IconButton(onClick = onClose) {
-                Icon(Icons.Default.Close, contentDescription = "Cerrar vista de archivo", tint = TextSecondary)
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = path,
+                    fontFamily = JetBrainsMonoFamily,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (isEditing && isDirty) {
+                    Text(
+                        text = "Cambios sin guardar",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.primaryAccent
+                    )
+                }
+            }
+            if (!isEditing) {
+                IconButton(
+                    onClick = { showSearch = !showSearch },
+                    modifier = Modifier.testTag("file_search_toggle")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Search,
+                        contentDescription = "Buscar en archivo",
+                        tint = if (showSearch) palette.primaryAccent else TextSecondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                IconButton(
+                    onClick = {
+                        draftContent = content
+                        isEditing = true
+                        showSearch = false
+                    },
+                    modifier = Modifier.testTag("file_edit_toggle")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Edit,
+                        contentDescription = "Editar archivo",
+                        tint = palette.secondaryAccent,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            } else {
+                IconButton(
+                    onClick = {
+                        onSave(draftContent)
+                        isEditing = false
+                    },
+                    enabled = isDirty,
+                    modifier = Modifier.testTag("file_save_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Check,
+                        contentDescription = "Guardar archivo",
+                        tint = if (isDirty) palette.primaryAccent else TextMuted,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+            IconButton(onClick = {
+                if (isEditing) {
+                    draftContent = content
+                    isEditing = false
+                } else {
+                    onClose()
+                }
+            }) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = if (isEditing) "Cancelar edición" else "Cerrar vista de archivo",
+                    tint = TextSecondary
+                )
             }
         }
-        val lines = remember(content) { content.lines() }
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(palette.bg)
-                .horizontalScroll(rememberScrollState()),
-            contentPadding = PaddingValues(12.dp)
-        ) {
-            items(lines.indices.toList()) { idx ->
-                SelectionContainer {
-                    Text(
-                        text = "${(idx + 1).toString().padStart(4)} │ ${lines[idx]}",
-                        fontFamily = JetBrainsMonoFamily,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = TextPrimary
-                    )
+
+        if (!isEditing && showSearch) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(palette.surface)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text("Buscar texto...", style = MaterialTheme.typography.bodySmall, color = TextMuted) },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = palette.primaryAccent,
+                        unfocusedBorderColor = palette.border,
+                        focusedTextColor = TextPrimary,
+                        unfocusedTextColor = TextPrimary
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("file_search_input")
+                )
+                Text(
+                    text = if (matchedLineIndices.isEmpty()) "0" else "${safeMatchIndex + 1}/${matchedLineIndices.size}",
+                    fontFamily = JetBrainsMonoFamily,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (matchedLineIndices.isEmpty()) TextMuted else palette.primaryAccent
+                )
+                IconButton(
+                    onClick = { activeMatchIdx = (activeMatchIdx - 1) },
+                    enabled = matchedLineIndices.isNotEmpty()
+                ) {
+                    Icon(Icons.Default.ExpandLess, contentDescription = "Coincidencia anterior", tint = TextSecondary)
+                }
+                IconButton(
+                    onClick = { activeMatchIdx = (activeMatchIdx + 1) },
+                    enabled = matchedLineIndices.isNotEmpty()
+                ) {
+                    Icon(Icons.Default.ExpandMore, contentDescription = "Siguiente coincidencia", tint = TextSecondary)
+                }
+            }
+        }
+
+        if (isEditing) {
+            OutlinedTextField(
+                value = draftContent,
+                onValueChange = { draftContent = it },
+                textStyle = MaterialTheme.typography.labelMedium.copy(
+                    fontFamily = JetBrainsMonoFamily,
+                    color = TextPrimary
+                ),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = palette.primaryAccent,
+                    unfocusedBorderColor = palette.border,
+                    focusedContainerColor = palette.bg,
+                    unfocusedContainerColor = palette.bg,
+                    focusedTextColor = TextPrimary,
+                    unfocusedTextColor = TextPrimary
+                ),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(8.dp)
+                    .testTag("file_editor_input")
+            )
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(palette.bg)
+                    .horizontalScroll(rememberScrollState()),
+                contentPadding = PaddingValues(12.dp)
+            ) {
+                items(lines.indices.toList()) { idx ->
+                    val isMatched = idx == highlightedLine || (queryLower.isNotEmpty() && idx in matchedLineIndices)
+                    val rowBg = when {
+                        idx == highlightedLine -> palette.primaryContainer
+                        isMatched -> palette.secondaryContainer
+                        else -> Color.Transparent
+                    }
+                    SelectionContainer {
+                        Text(
+                            text = "${(idx + 1).toString().padStart(4)} │ ${lines[idx]}",
+                            fontFamily = JetBrainsMonoFamily,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (idx == highlightedLine) palette.primaryAccent else TextPrimary,
+                            modifier = Modifier
+                                .background(rowBg)
+                                .padding(horizontal = 4.dp, vertical = 1.dp)
+                        )
+                    }
                 }
             }
         }

@@ -29,6 +29,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardReturn
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -50,6 +51,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.proot.AnsiScreenLine
 import com.example.proot.AnsiTerminalBuffer
 import com.example.proot.DeviceCompatibilityReport
@@ -69,16 +71,20 @@ fun DebianTerminalPane(
     isShellRunning: Boolean,
     workingDir: String,
     compatibilityReport: DeviceCompatibilityReport,
+    commandHistory: List<String> = emptyList(),
     onStartShell: () -> Unit,
     onSendCommand: (String) -> Unit,
     onSendControl: (String) -> Unit,
     onResizeTerminal: (rows: Int, cols: Int) -> Unit = { _, _ -> },
+    onSendOutputToChat: (String) -> Unit = {},
     onClearTerminal: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalOpenCodePalette.current
     val terminalFollowsTheme = LocalTerminalFollowsTheme.current
     var commandInput by rememberSaveable { mutableStateOf("") }
+    var fontSizeSp by rememberSaveable { mutableStateOf(12) }
+    var historyCursor by rememberSaveable(commandHistory.size) { mutableStateOf(-1) }
     val listState = rememberLazyListState()
 
     LaunchedEffect(lines.size) {
@@ -149,6 +155,22 @@ fun DebianTerminalPane(
                 }
 
                 IconButton(
+                    onClick = {
+                        val snippet = lines.takeLast(40).joinToString("\n") { it.plainText }
+                        if (snippet.isNotBlank()) onSendOutputToChat(snippet)
+                    },
+                    enabled = lines.isNotEmpty(),
+                    modifier = Modifier.testTag("terminal_send_to_chat_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.SmartToy,
+                        contentDescription = "Enviar salida al chat del agente",
+                        tint = if (lines.isNotEmpty()) palette.secondaryAccent else TextMuted,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+
+                IconButton(
                     onClick = onClearTerminal,
                     modifier = Modifier.testTag("terminal_clear_button")
                 ) {
@@ -206,7 +228,10 @@ fun DebianTerminalPane(
                             Text(
                                 text = annotated,
                                 fontFamily = JetBrainsMonoFamily,
-                                style = MaterialTheme.typography.labelMedium
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontSize = fontSizeSp.sp,
+                                    lineHeight = (fontSizeSp + 4).sp
+                                )
                             )
                         }
                     }
@@ -231,9 +256,30 @@ fun DebianTerminalPane(
                 "CTRL+Z" to { onSendControl("Z") },
                 "↑" to { onSendControl("UP") },
                 "↓" to { onSendControl("DOWN") },
+                "H◄" to {
+                    if (commandHistory.isNotEmpty()) {
+                        val nextIdx = if (historyCursor < 0) commandHistory.lastIndex else (historyCursor - 1).coerceAtLeast(0)
+                        historyCursor = nextIdx
+                        commandInput = commandHistory[nextIdx]
+                    }
+                },
+                "H►" to {
+                    if (commandHistory.isNotEmpty() && historyCursor >= 0) {
+                        val nextIdx = historyCursor + 1
+                        if (nextIdx > commandHistory.lastIndex) {
+                            historyCursor = -1
+                            commandInput = ""
+                        } else {
+                            historyCursor = nextIdx
+                            commandInput = commandHistory[nextIdx]
+                        }
+                    }
+                },
                 "ls -la" to { onSendCommand("ls -la") },
                 "uname -a" to { onSendCommand("uname -a") },
                 "cat /etc/os-release" to { onSendCommand("cat /etc/os-release") },
+                "A-" to { fontSizeSp = (fontSizeSp - 1).coerceAtLeast(9) },
+                "A+" to { fontSizeSp = (fontSizeSp + 1).coerceAtMost(20) },
                 "|" to { commandInput += "|" },
                 "/" to { commandInput += "/" },
                 "-" to { commandInput += "-" }

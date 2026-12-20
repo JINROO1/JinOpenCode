@@ -152,6 +152,7 @@ fun OpenCodeWorkspaceShell(
     val debianState by viewModel.debianState.collectAsStateWithLifecycle()
     val compatReport by viewModel.compatibilityReport.collectAsStateWithLifecycle()
     val terminalLines by viewModel.terminalLines.collectAsStateWithLifecycle()
+    val terminalCommandHistory by viewModel.terminalCommandHistory.collectAsStateWithLifecycle()
     val isShellRunning by viewModel.isShellRunning.collectAsStateWithLifecycle()
     val workingDir by viewModel.workingDirectory.collectAsStateWithLifecycle()
     val workspaceFiles by viewModel.workspaceFiles.collectAsStateWithLifecycle()
@@ -581,6 +582,7 @@ fun OpenCodeWorkspaceShell(
                             onClosePreview = { viewModel.closeFilePreview() },
                             onRevertDiff = { viewModel.revertSpecificDiff(it) },
                             onCreateFile = { path, content -> viewModel.createWorkspaceFile(path, content) },
+                            onSaveFile = { path, content -> viewModel.saveWorkspaceFile(path, content) },
                             onRefreshGitDiff = { viewModel.refreshGitDiffStatus() },
                             onClearGitDiff = { viewModel.clearGitDiffOutput() }
                         )
@@ -589,6 +591,7 @@ fun OpenCodeWorkspaceShell(
                             isShellRunning = isShellRunning,
                             workingDir = workingDir,
                             compatibilityReport = compatReport,
+                            commandHistory = terminalCommandHistory,
                             onStartShell = {
                                 ensureNotificationPermissionIfNeeded()
                                 viewModel.startTerminal()
@@ -599,6 +602,7 @@ fun OpenCodeWorkspaceShell(
                             },
                             onSendControl = { viewModel.sendTerminalControl(it) },
                             onResizeTerminal = { r, c -> viewModel.resizeTerminal(r, c) },
+                            onSendOutputToChat = { snippet -> viewModel.sendTerminalOutputToChat(snippet) },
                             onClearTerminal = { viewModel.clearTerminal() }
                         )
                         WorkspaceTab.DEBIAN -> DebianSetupPane(
