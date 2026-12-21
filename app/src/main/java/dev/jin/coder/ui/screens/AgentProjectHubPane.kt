@@ -104,6 +104,9 @@ fun AgentProjectHubPane(
     onRefreshProotProcesses: (() -> Unit)? = null,
     onKillProotProcess: ((pid: Int) -> Unit)? = null,
     onCleanupProotProcesses: (() -> Unit)? = null,
+    unsafeViteIssues: Map<String, List<String>> = emptyMap(),
+    doctorReport: List<dev.jin.coder.proot.ToolchainCatalog.DoctorCheckItem> = emptyList(),
+    onRunProotDoctor: (() -> Unit)? = null,
     onImportProjectZip: (() -> Unit)? = null,
     onOpenInTerminal: ((debianPath: String) -> Unit)? = null,
     onGetQuickScripts: ((debianPath: String) -> List<dev.jin.coder.ui.ProjectQuickScript>)? = null,
@@ -290,6 +293,53 @@ fun AgentProjectHubPane(
                         }
                     }
 
+                    if (onRunProotDoctor != null) {
+                        var showDoctor by rememberSaveable { mutableStateOf(false) }
+                        Spacer(Modifier.height(10.dp))
+                        Surface(
+                            color = palette.surface,
+                            border = BorderStroke(1.dp, palette.border),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().clickable {
+                                        showDoctor = !showDoctor
+                                        if (showDoctor && doctorReport.isEmpty()) onRunProotDoctor()
+                                    },
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Diagnóstico PRoot (doctor)",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = TextPrimary,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TextButton(onClick = { onRunProotDoctor(); showDoctor = true }) {
+                                        Text("Ejecutar", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                                if (showDoctor) {
+                                    if (doctorReport.isEmpty()) {
+                                        Text("Pulsa Ejecutar para verificar /dev/shm, disco y binarios.", style = MaterialTheme.typography.bodySmall, color = TextMuted)
+                                    } else {
+                                        doctorReport.forEach { item ->
+                                            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                                Text(
+                                                    text = if (item.ok) "✓ ${item.label}" else "✗ ${item.label}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (item.ok) StatusSuccess else StatusError,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                Text(item.detail, style = MaterialTheme.typography.labelSmall, color = TextSecondary, fontFamily = JetBrainsMonoFamily)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if (onRefreshProotProcesses != null) {
                         var showProotProcs by rememberSaveable { mutableStateOf(false) }
                         Spacer(Modifier.height(12.dp))
@@ -751,6 +801,7 @@ fun AgentProjectHubPane(
                                 }) else null,
                                 onExportZip = onExportProjectZip?.let { cb -> { cb(project.debianPath) } },
                                 onRepairVite = onRepairViteProject?.let { cb -> { cb(project.debianPath) } },
+                                viteIssues = unsafeViteIssues[project.debianPath].orEmpty(),
                                 onOpenInTerminal = onOpenInTerminal?.let { cb -> { cb(project.debianPath) } },
                                 quickScripts = onGetQuickScripts?.invoke(project.debianPath) ?: emptyList(),
                                 onRunQuickScript = onRunQuickScript?.let { cb -> { cmd -> cb(project.debianPath, cmd) } },
@@ -924,6 +975,7 @@ private fun ProjectListCard(
     onRename: (() -> Unit)? = null,
     onExportZip: (() -> Unit)? = null,
     onRepairVite: (() -> Unit)? = null,
+    viteIssues: List<String> = emptyList(),
     onOpenInTerminal: (() -> Unit)? = null,
     quickScripts: List<dev.jin.coder.ui.ProjectQuickScript> = emptyList(),
     onRunQuickScript: ((String) -> Unit)? = null,
@@ -1067,6 +1119,7 @@ private fun ProjectListCard(
                 ProjectMetaBadge("${project.sessionCount} ses.", palette.primaryAccent)
                 if (project.hasGit) ProjectMetaBadge("Git", StatusSuccess)
                 if (project.hasMemory) ProjectMetaBadge("Memoria", palette.secondaryAccent)
+                if (!viteIssues.isNullOrEmpty()) ProjectMetaBadge("Vite inseguro", StatusError)
                 Text(
                     text = dateText,
                     style = MaterialTheme.typography.labelSmall,
@@ -1074,6 +1127,24 @@ private fun ProjectListCard(
                 )
             }
 
+            if (viteIssues.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().background(StatusError.copy(alpha = 0.12f), RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "PRoot: ${viteIssues.joinToString(", ")}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = StatusError,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (onRepairVite != null) {
+                        TextButton(onClick = onRepairVite) {
+                            Text("Reparar", style = MaterialTheme.typography.labelSmall, color = palette.primaryAccent)
+                        }
+                    }
+                }
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End,

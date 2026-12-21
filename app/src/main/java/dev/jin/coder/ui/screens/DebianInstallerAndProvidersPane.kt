@@ -3598,6 +3598,9 @@ private fun ConfigBackupCard(
                 Text("Importar JSON", style = MaterialTheme.typography.labelMedium)
             }
         }
+        TextButton(onClick = { showEncryptExportDialog = true }) {
+            Text("Exportar cifrado (con API keys)...", style = MaterialTheme.typography.labelMedium, color = palette.secondaryAccent)
+        }
     }
 }
 

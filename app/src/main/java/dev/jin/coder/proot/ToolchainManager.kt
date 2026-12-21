@@ -9,7 +9,8 @@ enum class ToolchainItemId(val id: String) {
     GO("go"),
     RUST("rust"),
     PHP("php"),
-    RUST_CLI("rust_cli")
+    RUST_CLI("rust_cli"),
+    JS_PKG("js_pkg")
 }
 
 data class ToolchainToolSpec(
@@ -122,6 +123,13 @@ object ToolchainCatalog {
             sizeHint = "~22 MB",
             defaultSelected = false,
             aptPackages = listOf("fd-find")
+        ),
+        ToolchainToolSpec(
+            id = ToolchainItemId.JS_PKG,
+            title = "Gestores JS (pnpm / corepack / bun)",
+            subtitle = "Activa corepack + pnpm y opcionalmente instala bun (arm64/x64) para proyectos rápidos",
+            sizeHint = "~45 MB",
+            defaultSelected = false
         )
     )
 
@@ -193,6 +201,12 @@ object ToolchainCatalog {
               command -v ruff >/dev/null 2>&1 && RC="${'$'}RC ruff"
               echo "TC:rust_cli=${'$'}(echo ${'$'}RC | xargs)"
             fi
+            if command -v pnpm >/dev/null 2>&1 || command -v bun >/dev/null 2>&1; then
+              JP=""
+              command -v pnpm >/dev/null 2>&1 && JP="${'$'}JP pnpm"
+              command -v bun >/dev/null 2>&1 && JP="${'$'}JP bun"
+              echo "TC:js_pkg=${'$'}(echo ${'$'}JP | xargs)"
+            fi
         """.trimIndent()
     }
 
@@ -227,6 +241,26 @@ object ToolchainCatalog {
 
     fun buildInstallScriptForItem(id: ToolchainItemId): String {
         val spec = byId(id)
+        if (id == ToolchainItemId.JS_PKG) {
+            return """
+                set -e
+                export PATH="/usr/local/bin:/root/.bun/bin:${'$'}PATH"
+                if command -v corepack >/dev/null 2>&1; then
+                  echo "[js-pkg] Activando corepack y pnpm..."
+                  corepack enable || true
+                  corepack prepare pnpm@latest --activate || true
+                elif command -v npm >/dev/null 2>&1; then
+                  echo "[js-pkg] Instalando pnpm vía npm..."
+                  npm install -g pnpm || true
+                fi
+                if ! command -v bun >/dev/null 2>&1; then
+                  echo "[js-pkg] Instalando bun..."
+                  curl -fsSL https://bun.sh/install | bash || true
+                  [ -x /root/.bun/bin/bun ] && ln -sf /root/.bun/bin/bun /usr/local/bin/bun || true
+                fi
+                echo "[js-pkg] Listo: pnpm=${'$'}(pnpm -v 2>/dev/null || echo no), bun=${'$'}(bun -v 2>/dev/null || echo no)"
+            """.trimIndent()
+        }
         if (id == ToolchainItemId.RUST_CLI) {
             return """
                 set -e
@@ -350,5 +384,63 @@ object ToolchainCatalog {
             echo "[clean] Limpieza completada."
             du -sh /root/workspace /var/cache/apt/archives /root/.npm /root/.cache 2>/dev/null || true
         """.trimIndent()
+    }
+
+    data class DoctorCheckItem(
+        val key: String,
+        val label: String,
+        val ok: Boolean,
+        val detail: String
+    )
+
+    fun buildProotDoctorCommand(): String = """
+        export PATH="/usr/local/bin:/root/.local/bin:/root/.bun/bin:${'$'}PATH"
+        SHM_OK="NO"; [ -d /dev/shm ] && [ -w /dev/shm ] && SHM_OK="OK"
+        echo "DOC:dev_shm=${'$'}SHM_OK|/dev/shm"
+        echo "DOC:io_uring=${'$'}{UV_USE_IO_URING:-unset}|UV_USE_IO_URING"
+        DISK="${'$'}(df -h / 2>/dev/null | awk 'NR==2{print ${'$'}4}' || echo '?')"
+        echo "DOC:disk=OK|libre ${'$'}DISK"
+        for tool in node npm pnpm bun python3 uv ruff fd rg git; do
+          if command -v "${'$'}tool" >/dev/null 2>&1; then
+            VER="${'$'}(${'$'}tool --version 2>/dev/null | head -n1 | cut -c1-40 || echo 'ok')"
+            echo "DOC:${'$'}tool=OK|${'$'}VER"
+          else
+            echo "DOC:${'$'}tool=MISSING|no instalado"
+          fi
+        done
+    """.trimIndent()
+
+    fun parseDoctorOutput(output: String): List<DoctorCheckItem> {
+        val labels = mapOf(
+            "dev_shm" to "/dev/shm escribible",
+            "io_uring" to "UV_USE_IO_URING=0",
+            "disk" to "Espacio en disco",
+            "node" to "Node.js",
+            "npm" to "npm",
+            "pnpm" to "pnpm",
+            "bun" to "bun",
+            "python3" to "Python 3",
+            "uv" to "uv (Rust)",
+            "ruff" to "ruff (Rust)",
+            "fd" to "fd (Rust)",
+            "rg" to "ripgrep (Rust)",
+            "git" to "Git"
+        )
+        return output.lineSequence().mapNotNull { raw ->
+            val line = raw.trim()
+            if (!line.startsWith("DOC:")) return@mapNotNull null
+            val body = line.removePrefix("DOC:")
+            val eq = body.indexOf('=')
+            val bar = body.indexOf('|')
+            if (eq <= 0 || bar <= eq) return@mapNotNull null
+            val key = body.substring(0, eq).trim()
+            val status = body.substring(eq + 1, bar).trim()
+            val detail = body.substring(bar + 1).trim()
+            val ok = when (key) {
+                "io_uring" -> status == "0"
+                else -> status == "OK"
+            }
+            DoctorCheckItem(key = key, label = labels[key] ?: key, ok = ok, detail = if (status == "unset") "sin definir" else detail)
+        }.toList()
     }
 }

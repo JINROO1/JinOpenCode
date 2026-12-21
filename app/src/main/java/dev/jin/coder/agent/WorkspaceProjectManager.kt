@@ -734,4 +734,51 @@ object WorkspaceProjectManager {
         }
         return ViteRepairResult(updated = actions.isNotEmpty(), summary = summary, actions = actions)
     }
+
+    data class ViteHealthReport(
+        val usesVite: Boolean,
+        val isSafeForProot: Boolean,
+        val issues: List<String>
+    )
+
+    fun detectUnsafeViteConfig(projectDir: File): ViteHealthReport {
+        val pkgFile = File(projectDir, "package.json")
+        if (!pkgFile.exists()) return ViteHealthReport(usesVite = false, isSafeForProot = true, issues = emptyList())
+        val pkg = runCatching { org.json.JSONObject(pkgFile.readText()) }.getOrNull()
+            ?: return ViteHealthReport(usesVite = false, isSafeForProot = true, issues = emptyList())
+        val deps = pkg.optJSONObject("dependencies")
+        val devDeps = pkg.optJSONObject("devDependencies")
+        val viteVer = devDeps?.optString("vite")?.ifBlank { null } ?: deps?.optString("vite")?.ifBlank { null }
+        val hasRolldown = (devDeps?.has("rolldown") == true) || (deps?.has("rolldown") == true)
+        if (viteVer == null && !hasRolldown) {
+            return ViteHealthReport(usesVite = false, isSafeForProot = true, issues = emptyList())
+        }
+        val issues = mutableListOf<String>()
+        if (hasRolldown) issues.add("usa rolldown nativo")
+        if (viteVer != null) {
+            val major = Regex("(\\d+)").find(viteVer)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            if (major != null && major >= 7) {
+                issues.add("vite $viteVer (usa Vite 6 WASM en PRoot)")
+            }
+        }
+        val reactPluginVer = devDeps?.optString("@vitejs/plugin-react")?.ifBlank { null }
+        if (reactPluginVer != null) {
+            val major = Regex("(\\d+)").find(reactPluginVer)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            if (major != null && major >= 5) {
+                issues.add("@vitejs/plugin-react $reactPluginVer (requiere ^4.7.0)")
+            }
+        }
+        val overrides = pkg.optJSONObject("overrides")
+        if (overrides?.optString("esbuild")?.contains("esbuild-wasm") != true) {
+            issues.add("falta override esbuild-wasm")
+        }
+        if (overrides?.optString("rollup")?.contains("@rollup/wasm-node") != true) {
+            issues.add("falta override @rollup/wasm-node")
+        }
+        return ViteHealthReport(
+            usesVite = true,
+            isSafeForProot = issues.isEmpty(),
+            issues = issues
+        )
+    }
 }

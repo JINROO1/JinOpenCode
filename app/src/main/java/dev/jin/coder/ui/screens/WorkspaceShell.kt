@@ -144,6 +144,8 @@ fun OpenCodeWorkspaceShell(
     val isProjectSelected by viewModel.isProjectSelected.collectAsStateWithLifecycle()
     val workspaceProjects by viewModel.workspaceProjects.collectAsStateWithLifecycle()
     val prootProcesses by viewModel.prootProcesses.collectAsStateWithLifecycle()
+    val doctorReport by viewModel.doctorReport.collectAsStateWithLifecycle()
+    val unsafeViteIssues by viewModel.unsafeViteIssues.collectAsStateWithLifecycle()
     val activeTodos by viewModel.activeTodos.collectAsStateWithLifecycle()
     val projectConfig by viewModel.projectConfig.collectAsStateWithLifecycle()
     val messages by viewModel.messages.collectAsStateWithLifecycle()
@@ -692,6 +694,9 @@ fun OpenCodeWorkspaceShell(
                                 onRefreshProotProcesses = { viewModel.refreshProotProcesses() },
                                 onKillProotProcess = { pid -> viewModel.killProotProcess(pid) },
                                 onCleanupProotProcesses = { viewModel.cleanupStaleProotProcesses() },
+                                unsafeViteIssues = unsafeViteIssues,
+                                doctorReport = doctorReport,
+                                onRunProotDoctor = { viewModel.runProotDoctor() },
                                 onExportProjectZip = { path ->
                                     pendingExportZipPath = path
                                     val slug = dev.jin.coder.agent.WorkspaceProjectManager.sanitizeSlug(

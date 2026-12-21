@@ -1604,11 +1604,45 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
     private val _prootProcesses = MutableStateFlow<List<ProotProcessEntry>>(emptyList())
     val prootProcesses: StateFlow<List<ProotProcessEntry>> = _prootProcesses.asStateFlow()
 
+    private val _doctorReport = MutableStateFlow<List<ToolchainCatalog.DoctorCheckItem>>(emptyList())
+    val doctorReport: StateFlow<List<ToolchainCatalog.DoctorCheckItem>> = _doctorReport.asStateFlow()
+
+    private val _unsafeViteIssues = MutableStateFlow<Map<String, List<String>>>(emptyMap())
+    val unsafeViteIssues: StateFlow<Map<String, List<String>>> = _unsafeViteIssues.asStateFlow()
+
+    fun scanUnsafeViteProjects() {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val map = linkedMapOf<String, List<String>>()
+            _workspaceProjects.value.forEach { proj ->
+                val dir = WorkspaceProjectManager.resolveHostProjectDir(installer, proj.debianPath)
+                val health = WorkspaceProjectManager.detectUnsafeViteConfig(dir)
+                if (health.usesVite && !health.isSafeForProot) {
+                    map[proj.debianPath] = health.issues
+                }
+            }
+            _unsafeViteIssues.value = map
+        }
+    }
+
+    fun runProotDoctor() {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val res = runCatching {
+                prootManager.executeCommand(ToolchainCatalog.buildProotDoctorCommand(), timeoutMs = 15_000L).stdout
+            }.getOrDefault("")
+            _doctorReport.value = ToolchainCatalog.parseDoctorOutput(res)
+            scanUnsafeViteProjects()
+            if (_doctorReport.value.isEmpty()) {
+                _statusToast.value = "Debian PRoot no respondió al diagnóstico"
+            }
+        }
+    }
+
     fun repairViteProject(projectDebianPath: String) {
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             val dir = WorkspaceProjectManager.resolveHostProjectDir(installer, projectDebianPath)
             val res = WorkspaceProjectManager.repairViteProjectForProot(dir)
             _statusToast.value = res.summary
+            scanUnsafeViteProjects()
         }
     }
 

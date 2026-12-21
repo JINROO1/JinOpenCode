@@ -109,6 +109,14 @@ fun DebianTerminalPane(
     var renameTabTarget by remember { mutableStateOf<Pair<Int, String>?>(null) }
     var renameTabInput by rememberSaveable { mutableStateOf("") }
     val termContext = androidx.compose.ui.platform.LocalContext.current
+    val hasViteSigbusHint = remember(lines) {
+        lines.takeLast(30).any { l ->
+            val t = l.plainText
+            t.contains("SIGBUS", ignoreCase = true) ||
+                t.contains("SIGILL", ignoreCase = true) ||
+                (t.contains("esbuild", ignoreCase = true) && t.contains("Segmentation", ignoreCase = true))
+        }
+    }
     val visibleLines = remember(lines, searchQuery) {
         val q = searchQuery.trim()
         if (q.isEmpty()) lines else lines.filter { it.plainText.contains(q, ignoreCase = true) }
@@ -228,6 +236,16 @@ fun DebianTerminalPane(
                     androidx.compose.material3.TextButton(onClick = { renameTabTarget = null }) { Text("Cancelar") }
                 }
             )
+        }
+        if (hasViteSigbusHint) {
+            Surface(color = StatusError.copy(alpha = 0.14f), border = BorderStroke(1.dp, StatusError.copy(alpha = 0.5f)), modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = "Aviso PRoot: se detectó SIGBUS/SIGILL. Abre Proyectos → ⋮ → Reparar Vite (PRoot) y reinstala con: rm -rf node_modules package-lock.json && npm install",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextPrimary,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                )
+            }
         }
         if (searchOpen) {
             Surface(color = palette.surfaceElevated, border = BorderStroke(1.dp, palette.border), modifier = Modifier.fillMaxWidth()) {
