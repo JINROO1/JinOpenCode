@@ -1,5 +1,7 @@
 package dev.jin.coder.ui.screens
 
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -99,6 +101,12 @@ fun DebianTerminalPane(
     var showAliasDialog by rememberSaveable { mutableStateOf(false) }
     var newAliasInput by rememberSaveable { mutableStateOf("") }
     var historyCursor by rememberSaveable(commandHistory.size) { mutableStateOf(-1) }
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    val visibleLines = remember(lines, searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) lines else lines.filter { it.text.contains(q, ignoreCase = true) }
+    }
     val listState = rememberLazyListState()
 
     LaunchedEffect(lines.size) {
@@ -164,6 +172,38 @@ fun DebianTerminalPane(
                         color = palette.secondaryAccent,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                     )
+                }
+                Spacer(Modifier.width(4.dp))
+                IconButton(onClick = { searchOpen = !searchOpen; if (!searchOpen) searchQuery = "" }, modifier = Modifier.size(28.dp)) {
+                    Icon(
+                        imageVector = Icons.Default.Search,
+                        contentDescription = "Buscar en terminal",
+                        tint = if (searchOpen) palette.primaryAccent else TextSecondary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+        }
+        if (searchOpen) {
+            Surface(color = palette.surfaceElevated, border = BorderStroke(1.dp, palette.border), modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Default.Search, contentDescription = null, tint = TextMuted, modifier = Modifier.size(14.dp))
+                    BasicTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.labelSmall.copy(color = TextPrimary, fontFamily = JetBrainsMonoFamily),
+                        modifier = Modifier.weight(1f),
+                        decorationBox = { inner ->
+                            if (searchQuery.isEmpty()) Text("Filtrar salida del terminal...", color = TextMuted, style = MaterialTheme.typography.labelSmall)
+                            inner()
+                        }
+                    )
+                    Text("${visibleLines.size}/${lines.size}", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
                 }
             }
         }
@@ -284,7 +324,7 @@ fun DebianTerminalPane(
                         )
                     }
                 } else {
-                    items(lines, key = { it.id }) { line ->
+                    items(visibleLines, key = { it.id }) { line ->
                         val baseColor = when {
                             line.isError -> StatusError
                             line.isSystem -> palette.secondaryAccent

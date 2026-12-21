@@ -1,5 +1,6 @@
 package dev.jin.coder.ui.screens
 
+import androidx.compose.foundation.layout.Box
 import android.annotation.SuppressLint
 import android.webkit.ConsoleMessage
 import android.webkit.WebChromeClient
@@ -114,6 +115,8 @@ fun LocalWebPreviewDialog(
     var reloadNonce by remember { mutableIntStateOf(0) }
     var urlError by rememberSaveable { mutableStateOf<String?>(null) }
     val consoleLogs = remember { mutableStateListOf<Pair<String, String>>() }
+    var viewportMode by rememberSaveable { mutableStateOf("desktop") }
+    var errorsOnly by rememberSaveable { mutableStateOf(false) }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -212,11 +215,43 @@ fun LocalWebPreviewDialog(
                     }
                 }
 
-                Surface(
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Vista:", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                    listOf("mobile" to "Móvil 390", "tablet" to "Tablet 768", "desktop" to "Escritorio").forEach { (id, label) ->
+                        val active = viewportMode == id
+                        Surface(
+                            color = if (active) palette.primaryContainer else palette.surface,
+                            border = BorderStroke(1.dp, if (active) palette.primaryAccent else palette.border),
+                            shape = RoundedCornerShape(6.dp),
+                            modifier = Modifier.clickable { viewportMode = id }
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (active) palette.primaryAccent else TextSecondary,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                }
+                Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
                         .padding(horizontal = 8.dp),
+                    contentAlignment = Alignment.TopCenter
+                ) {
+                    val frameMod = when (viewportMode) {
+                        "mobile" -> Modifier.fillMaxHeight().width(390.dp)
+                        "tablet" -> Modifier.fillMaxHeight().width(768.dp)
+                        else -> Modifier.fillMaxSize()
+                    }
+                Surface(
+                    modifier = frameMod,
                     shape = RoundedCornerShape(8.dp),
                     border = BorderStroke(1.dp, palette.border)
                 ) {
@@ -251,6 +286,7 @@ fun LocalWebPreviewDialog(
                         }
                     )
                 }
+                }
 
                 Spacer(Modifier.height(6.dp))
                 Surface(
@@ -262,20 +298,28 @@ fun LocalWebPreviewDialog(
                 ) {
                     Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
                         val jsErrors = consoleLogs.filter { it.first == "ERROR" }
+                        val shownLogs = if (errorsOnly) jsErrors else consoleLogs
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
-                                text = "Consola JS (${consoleLogs.size})",
+                                text = "Consola JS (${shownLogs.size}/${consoleLogs.size})",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = TextSecondary,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = if (errorsOnly) "Solo errores ✓" else "Filtrar errores",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (errorsOnly) StatusError else TextMuted,
+                                modifier = Modifier.clickable { errorsOnly = !errorsOnly }
                             )
                             if (jsErrors.isNotEmpty() && onFixConsoleError != null) {
                                 Text(
-                                    text = "Arreglar error con agente",
+                                    text = "Enviar error al Agente",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = palette.primaryAccent,
                                     fontWeight = FontWeight.Bold,
@@ -286,11 +330,11 @@ fun LocalWebPreviewDialog(
                                 )
                             }
                         }
-                        if (consoleLogs.isEmpty()) {
-                            Text("Sin mensajes de consola.", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                        if (shownLogs.isEmpty()) {
+                            Text(if (errorsOnly) "Sin errores de consola." else "Sin mensajes de consola.", style = MaterialTheme.typography.labelSmall, color = TextMuted)
                         } else {
                             LazyColumn(modifier = Modifier.fillMaxSize()) {
-                                items(consoleLogs) { (level, msg) ->
+                                items(shownLogs) { (level, msg) ->
                                     Text(
                                         text = "[$level] $msg",
                                         fontFamily = JetBrainsMonoFamily,

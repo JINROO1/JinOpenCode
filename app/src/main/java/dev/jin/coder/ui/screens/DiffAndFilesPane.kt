@@ -1,5 +1,6 @@
 package dev.jin.coder.ui.screens
 
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -769,6 +770,7 @@ private fun UnifiedDiffCard(
     val palette = LocalOpenCodePalette.current
     val lines = remember(diff.unifiedDiff) { UnifiedDiffGenerator.parseUnifiedDiff(diff.unifiedDiff) }
     val changeHunks = remember(diff.unifiedDiff) { UnifiedDiffGenerator.splitChangeHunks(diff.unifiedDiff) }
+    var splitMode by rememberSaveable(diff.filePath) { mutableStateOf(false) }
 
     Surface(
         color = palette.surface,
@@ -807,7 +809,14 @@ private fun UnifiedDiffCard(
                     style = MaterialTheme.typography.labelMedium,
                     color = DiffRemovedText
                 )
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = if (splitMode) "Unificado" else "Dividido",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.secondaryAccent,
+                    modifier = Modifier.clickable { splitMode = !splitMode }.padding(horizontal = 4.dp, vertical = 2.dp)
+                )
+                Spacer(Modifier.width(6.dp))
                 if (!diff.reverted) {
                     OutlinedButton(
                         onClick = onRevert,
@@ -859,13 +868,29 @@ private fun UnifiedDiffCard(
                     }
                 }
             }
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-            ) {
-                lines.take(220).forEach { line ->
-                    DiffCodeRow(line)
+            if (splitMode) {
+                val leftLines = remember(lines) { lines.filter { it.type != DiffLineType.ADDED }.take(220) }
+                val rightLines = remember(lines) { lines.filter { it.type != DiffLineType.REMOVED }.take(220) }
+                Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+                    Column(modifier = Modifier.width(300.dp)) {
+                        Text("ANTES", style = MaterialTheme.typography.labelSmall, color = DiffRemovedText, modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp))
+                        leftLines.forEach { DiffCodeRow(it) }
+                    }
+                    VerticalDivider(color = palette.border)
+                    Column(modifier = Modifier.width(300.dp)) {
+                        Text("DESPUÉS", style = MaterialTheme.typography.labelSmall, color = DiffAddedText, modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp))
+                        rightLines.forEach { DiffCodeRow(it) }
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                ) {
+                    lines.take(220).forEach { line ->
+                        DiffCodeRow(line)
+                    }
                 }
             }
         }

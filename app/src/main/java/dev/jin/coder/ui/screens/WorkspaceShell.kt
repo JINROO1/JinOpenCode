@@ -813,14 +813,14 @@ fun OpenCodeWorkspaceShell(
                             isShellRunning = activeTerminalRunning,
                             workingDir = activeTerminalCwd,
                             compatibilityReport = compatReport,
-                            commandHistory = terminalCommandHistory,
+                            commandHistory = remember(providerSettings.terminalHistory, terminalCommandHistory) { (providerSettings.terminalHistory + terminalCommandHistory).distinct().takeLast(80) },
                             onStartShell = {
                                 ensureNotificationPermissionIfNeeded()
                                 viewModel.startTerminal()
                             },
                             onSendCommand = {
                                 ensureNotificationPermissionIfNeeded()
-                                viewModel.sendTerminalCommand(it)
+                                viewModel.appendTerminalHistory(it); viewModel.sendTerminalCommand(it)
                             },
                             onSendControl = { viewModel.sendTerminalControl(it) },
                             onResizeTerminal = { r, c -> viewModel.resizeTerminal(r, c) },
@@ -1010,9 +1010,9 @@ fun OpenCodeWorkspaceShell(
                                             isShellRunning = activeTerminalRunning,
                                             workingDir = activeTerminalCwd,
                                             compatibilityReport = compatReport,
-                                            commandHistory = terminalCommandHistory,
+                                            commandHistory = remember(providerSettings.terminalHistory, terminalCommandHistory) { (providerSettings.terminalHistory + terminalCommandHistory).distinct().takeLast(80) },
                                             onStartShell = { ensureNotificationPermissionIfNeeded(); viewModel.startTerminal() },
-                                            onSendCommand = { ensureNotificationPermissionIfNeeded(); viewModel.sendTerminalCommand(it) },
+                                            onSendCommand = { ensureNotificationPermissionIfNeeded(); viewModel.appendTerminalHistory(it); viewModel.sendTerminalCommand(it) },
                                             onSendControl = { viewModel.sendTerminalControl(it) },
                                             onResizeTerminal = { r, c -> viewModel.resizeTerminal(r, c) },
                                             onSendOutputToChat = { snippet -> viewModel.sendTerminalOutputToChat(snippet) },
