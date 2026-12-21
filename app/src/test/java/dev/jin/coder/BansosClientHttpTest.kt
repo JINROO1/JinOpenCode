@@ -133,7 +133,7 @@ class BansosClientHttpTest {
             modelId = "subq-savant-1.4-free",
             mode = AgentMode.BUILD,
             messages = listOf(ChatTurnMessage("user", "hola")),
-            allowTools = false
+            allowTools = true
         ).toList()
         val okDone = okEvents.filterIsInstance<AiStreamEvent.Completed>().single()
         assertEquals("Respuesta nativa", okDone.fullText)
