@@ -2427,7 +2427,7 @@ class OpenCodeCoreUnitTest {
         val prov = spec.toOpenCodeProvider()
         assertEquals(listOf("qwen3:8b", "llama3.2", "deepseek-r1"), prov.models.map { it.id })
         val decoded = dev.jin.coder.ai.CustomProviderSpec.decodeList(dev.jin.coder.ai.CustomProviderSpec.encodeList(listOf(spec)))
-        assertEquals(listOf("llama3.2", "deepseek-r1"), decoded.first().additionalModels)
+        assertEquals(listOf("llama3.2", "qwen3:8b", "deepseek-r1"), decoded.first().additionalModels)
 
         val existing = setOf("custom_ollama", "custom_ollama_2")
         assertEquals("custom_ollama_3", dev.jin.coder.ai.CustomProviderSpec.slugifyUniqueId("Ollama", existing))

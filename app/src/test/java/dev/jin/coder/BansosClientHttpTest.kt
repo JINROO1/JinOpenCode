@@ -71,7 +71,7 @@ class BansosClientHttpTest {
         assertEquals("Hola mundo", completed.fullText)
         assertEquals(1, completed.toolCalls.size)
         assertEquals("call_abc", completed.toolCalls.first().id)
-        assertEquals("shell", completed.toolCalls.first().name)
+        assertEquals("bash", completed.toolCalls.first().name)
         assertEquals("""{"cmd":"echo hi"}""", completed.toolCalls.first().argumentsJson)
 
         val req = server.takeRequest()

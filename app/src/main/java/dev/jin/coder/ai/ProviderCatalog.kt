@@ -460,7 +460,7 @@ object ProviderCatalog {
             maxOutputTokens = devMatch?.maxOutputTokens ?: 16_384
         )
 
-        val ov = limitOverrides["$providerId/$modelId"] ?: limitOverrides[modelId]
+        val ov = limitOverrides["$providerId/$modelId"] ?: limitOverrides["${provider.id}/$modelId"] ?: limitOverrides[modelId]
         val finalCtx = ov?.contextTokens ?: base.contextTokens
         val finalOut = ov?.maxOutputTokens ?: base.maxOutputTokens
         return if (finalCtx != base.contextTokens || finalOut != base.maxOutputTokens) {
