@@ -1,5 +1,6 @@
 package dev.jin.coder.ai
 
+import kotlinx.coroutines.flow.FlowCollector
 import dev.jin.coder.agent.CustomAgentSpec
 import dev.jin.coder.agent.PluginDiscoveredTool
 import dev.jin.coder.data.AgentMode
@@ -44,6 +45,7 @@ class BansosClient(
         const val DEFAULT_KILO_FALLBACK_MODEL = "kilo-auto/free"
 
         const val OPENCODE_UA_FALLBACK = "opencode/dev/0.0.0-dev-202610272228/opencode"
+        const val OPENCODE_RESPONSES_URL = "https://opencode.ai/inference/openai/v1/responses"
         const val OPENCODE_CLIENT = "opencode"
         const val AUTH_HEADER = "Bearer public"
 
@@ -70,6 +72,100 @@ class BansosClient(
          * Modelos gratuitos de KiloCode Gateway con soporte real de entrada de imagen (input_modalities contiene "image").
          * kilo-auto/free es solo texto y devuelve HTTP 404 "Filter by Image Support" cuando se adjunta una imagen.
          */
+        val RESPONSES_ONLY_MODELS = setOf(
+            "subq-savant-1.4-free",
+            "muse-ember-1.1-free"
+        )
+
+        internal fun isResponsesOnlyModel(modelId: String): Boolean =
+            RESPONSES_ONLY_MODELS.contains(modelId)
+
+        internal fun buildResponsesInputJson(messages: List<ChatTurnMessage>): JSONArray {
+            val input = JSONArray()
+            messages.forEach { msg ->
+                when (msg.role) {
+                    "system" -> input.put(JSONObject().apply {
+                        put("role", "system")
+                        put("content", msg.content)
+                    })
+                    "user" -> {
+                        if (msg.imageBase64List.isEmpty()) {
+                            input.put(JSONObject().apply {
+                                put("role", "user")
+                                put("content", msg.content)
+                            })
+                        } else {
+                            val parts = JSONArray()
+                            parts.put(JSONObject().put("type", "input_text").put("text", msg.content))
+                            msg.imageBase64List.forEach { rawB64 ->
+                                val clean = rawB64.trim()
+                                val dataUrl = if (clean.startsWith("data:")) clean else "data:image/jpeg;base64,$clean"
+                                parts.put(JSONObject().put("type", "input_image").put("image_url", dataUrl))
+                            }
+                            input.put(JSONObject().apply {
+                                put("role", "user")
+                                put("content", parts)
+                            })
+                        }
+                    }
+                    "assistant" -> {
+                        if (msg.content.isNotBlank()) {
+                            input.put(JSONObject().apply {
+                                put("role", "assistant")
+                                put("content", msg.content)
+                            })
+                        }
+                        msg.toolCalls.forEach { tc ->
+                            input.put(JSONObject().apply {
+                                put("type", "function_call")
+                                put("call_id", tc.id)
+                                put("name", tc.name)
+                                put("arguments", tc.argumentsJson.ifBlank { "{}" })
+                            })
+                        }
+                    }
+                    "tool" -> input.put(JSONObject().apply {
+                        put("type", "function_call_output")
+                        put("call_id", msg.toolCallId.orEmpty().ifBlank { "call_0" })
+                        put("output", msg.content)
+                    })
+                }
+            }
+            return input
+        }
+
+        internal fun buildResponsesToolsJson(openAiTools: JSONArray): JSONArray {
+            val out = JSONArray()
+            for (i in 0 until openAiTools.length()) {
+                val t = openAiTools.optJSONObject(i) ?: continue
+                val fn = t.optJSONObject("function") ?: continue
+                out.put(JSONObject().apply {
+                    put("type", "function")
+                    put("name", fn.optString("name"))
+                    put("description", fn.optString("description"))
+                    fn.optJSONObject("parameters")?.let { put("parameters", it) }
+                })
+            }
+            return out
+        }
+
+        internal fun buildResponsesPayloadJson(
+            modelId: String,
+            messages: List<ChatTurnMessage>,
+            openAiTools: JSONArray,
+            sessionId: String
+        ): JSONObject = JSONObject().apply {
+            put("model", modelId)
+            put("stream", true)
+            put("prompt_cache_key", sessionId)
+            put("input", buildResponsesInputJson(messages))
+            val rTools = buildResponsesToolsJson(openAiTools)
+            if (rTools.length() > 0) {
+                put("tools", rTools)
+                put("tool_choice", "auto")
+            }
+        }
+
         val KILO_VISION_FALLBACK_MODELS = listOf(
             "nvidia/nemotron-3.5-super-vl:free",
             "subquadratic/subq-savant-1.4",
@@ -298,6 +394,24 @@ class BansosClient(
                 listOf(modelId)
             }
             executeKiloStreamWithFallback(kiloCandidates, messages, callerTools, hasImages = hasImages)
+            return@flow
+        }
+
+        // Despacho nativo /responses para modelos Responses-API-only (subq-savant-1.4-free, muse-ember-1.1-free)
+        if (isResponsesOnlyModel(modelId)) {
+            val rSession = if (!sessionId.isNullOrBlank() && SESSION_REGEX.matches(sessionId)) sessionId else currentSession(conversationId)
+            val responsesOk = executeOpencodeResponsesStream(
+                modelId = modelId,
+                messages = messages,
+                callerTools = callerTools,
+                sessionId = rSession
+            )
+            if (responsesOk) return@flow
+            val fallbacks = resolveKiloFallbackModels(modelId, hasImages = hasImages)
+            emit(AiStreamEvent.TextDelta("
+> *(Bansos: /responses no disponible para `$modelId`; usando respaldo KiloCode gratuito)*
+"))
+            executeKiloStreamWithFallback(fallbacks, messages, callerTools, hasImages = hasImages)
             return@flow
         }
 
@@ -785,4 +899,112 @@ class BansosClient(
         var name: String,
         val arguments: StringBuilder
     )
+    private suspend fun FlowCollector<AiStreamEvent>.executeOpencodeResponsesStream(
+        modelId: String,
+        messages: List<ChatTurnMessage>,
+        callerTools: JSONArray,
+        sessionId: String
+    ): Boolean {
+        val payload = buildResponsesPayloadJson(modelId, messages, callerTools, sessionId)
+        val traceId = randomHex(16)
+        val spanId = randomHex(8)
+        val request = Request.Builder()
+            .url(OPENCODE_RESPONSES_URL)
+            .header("User-Agent", getOpenCodeUA())
+            .header("Authorization", AUTH_HEADER)
+            .header("x-opencode-client", OPENCODE_CLIENT)
+            .header("x-opencode-project", bootProjectId)
+            .header("x-opencode-session", sessionId)
+            .header("x-opencode-session-id", sessionId)
+            .header("x-session-affinity", sessionId)
+            .header("X-Session-Id", sessionId)
+            .header("x-opencode-request", generateRequestId())
+            .header("b3", "$traceId-$spanId-1-$spanId")
+            .header("traceparent", "00-$traceId-$spanId-01")
+            .header("Accept", "text/event-stream")
+            .header("Content-Type", "application/json")
+            .post(payload.toString().toRequestBody("application/json".toMediaType()))
+            .build()
+
+        return runCatching {
+            httpClient.newCall(request).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    return@use false
+                }
+                val body = resp.body ?: return@use false
+                val textOut = StringBuilder()
+                val reasoningOut = StringBuilder()
+                val callsById = linkedMapOf<String, MutableToolCall>()
+                var activeCallId: String? = null
+                var promptTokens = 0
+                var completionTokens = 0
+
+                body.charStream().buffered().use { reader ->
+                    while (true) {
+                        val rawLine = reader.readLine() ?: break
+                        if (!rawLine.startsWith("data:")) continue
+                        val dataStr = rawLine.removePrefix("data:").trim()
+                        if (dataStr.isEmpty() || dataStr == "[DONE]") continue
+                        val evt = runCatching { JSONObject(dataStr) }.getOrNull() ?: continue
+                        when (evt.optString("type")) {
+                            "response.output_text.delta" -> {
+                                val delta = optNonNullString(evt, "delta") ?: continue
+                                textOut.append(delta)
+                                emit(AiStreamEvent.TextDelta(delta))
+                            }
+                            "response.reasoning_summary_text.delta" -> {
+                                val delta = optNonNullString(evt, "delta") ?: continue
+                                reasoningOut.append(delta)
+                                emit(AiStreamEvent.ReasoningSummaryDelta(delta))
+                            }
+                            "response.output_item.added" -> {
+                                val item = evt.optJSONObject("item") ?: continue
+                                if (item.optString("type") == "function_call") {
+                                    val cId = item.optString("call_id").ifBlank { item.optString("id").ifBlank { "call_${callsById.size}" } }
+                                    activeCallId = cId
+                                    callsById[cId] = MutableToolCall(
+                                        id = cId,
+                                        name = item.optString("name"),
+                                        arguments = StringBuilder(item.optString("arguments"))
+                                    )
+                                }
+                            }
+                            "response.function_call_arguments.delta" -> {
+                                val delta = optNonNullString(evt, "delta") ?: continue
+                                val cId = evt.optString("item_id").takeIf { callsById.containsKey(it) } ?: activeCallId ?: continue
+                                callsById[cId]?.arguments?.append(delta)
+                            }
+                            "response.completed" -> {
+                                val respObj = evt.optJSONObject("response")
+                                val usage = respObj?.optJSONObject("usage")
+                                if (usage != null) {
+                                    promptTokens = usage.optInt("input_tokens", promptTokens)
+                                    completionTokens = usage.optInt("output_tokens", completionTokens)
+                                }
+                            }
+                        }
+                    }
+                }
+                val parsedCalls = callsById.values
+                    .filter { it.name.isNotBlank() }
+                    .map { ToolCallRequest(id = it.id, name = it.name, argumentsJson = it.arguments.toString().ifBlank { "{}" }) }
+                if (textOut.isEmpty() && parsedCalls.isEmpty() && reasoningOut.isEmpty()) {
+                    false
+                } else {
+                    emit(
+                        AiStreamEvent.Completed(
+                            fullText = textOut.toString(),
+                            toolCalls = parsedCalls,
+                            reasoningSummary = reasoningOut.toString(),
+                            reportedTokens = (promptTokens + completionTokens).takeIf { it > 0 },
+                            reportedInputTokens = promptTokens.takeIf { it > 0 },
+                            reportedOutputTokens = completionTokens.takeIf { it > 0 }
+                        )
+                    )
+                    true
+                }
+            }
+        }.getOrDefault(false)
+    }
+
 }

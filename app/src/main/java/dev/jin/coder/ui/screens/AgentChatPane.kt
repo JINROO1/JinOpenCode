@@ -1,5 +1,12 @@
 package dev.jin.coder.ui.screens
 
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -1072,14 +1079,28 @@ fun AgentChatPane(
                             )
                         }
                     }
-                    if (isRateLimitOrLoopError) {
-                        Spacer(Modifier.height(6.dp))
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onRetryLastPrompt,
+                            modifier = Modifier.testTag("error_retry_button"),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                         ) {
+                            Text("Reintentar", style = MaterialTheme.typography.labelMedium)
+                        }
+                        OutlinedButton(
+                            onClick = onOpenProvidersTab,
+                            modifier = Modifier.testTag("error_change_model_button"),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                        ) {
+                            Text("Cambiar modelo", style = MaterialTheme.typography.labelMedium)
+                        }
+                        if (isRateLimitOrLoopError) {
                             OutlinedButton(
                                 onClick = onResetAntiLoopAndRotate,
                                 modifier = Modifier.testTag("error_reset_rotate_button"),
@@ -1093,13 +1114,6 @@ fun AgentChatPane(
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                             ) {
                                 Text("Usar Proxy HTTP", style = MaterialTheme.typography.labelMedium)
-                            }
-                            OutlinedButton(
-                                onClick = onOpenProvidersTab,
-                                modifier = Modifier.testTag("error_change_model_button"),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                            ) {
-                                Text("Cambiar modelo", style = MaterialTheme.typography.labelMedium)
                             }
                         }
                     }
@@ -2143,6 +2157,13 @@ private fun MarkdownMessageBody(text: String) {
                 }
                 is MarkdownSegment.CodeBlock -> {
                     var codeExpanded by remember(seg.code) { mutableStateOf(seg.code.lineSequence().count() <= 24) }
+                    var copiedCode by remember(seg.code) { mutableStateOf(false) }
+                    LaunchedEffect(copiedCode) {
+                        if (copiedCode) {
+                            kotlinx.coroutines.delay(1500)
+                            copiedCode = false
+                        }
+                    }
                     Surface(
                         color = palette.bg,
                         border = BorderStroke(1.dp, palette.border),
@@ -2176,11 +2197,14 @@ private fun MarkdownMessageBody(text: String) {
                                         tint = palette.secondaryAccent
                                     )
                                 }
-                                IconButton(onClick = { copyPlainTextToClipboard(context, seg.code) }) {
+                                IconButton(onClick = {
+                                    copyPlainTextToClipboard(context, seg.code)
+                                    copiedCode = true
+                                }) {
                                     Icon(
-                                        imageVector = Icons.Default.ContentCopy,
-                                        contentDescription = "Copiar código",
-                                        tint = TextSecondary,
+                                        imageVector = if (copiedCode) Icons.Default.Check else Icons.Default.ContentCopy,
+                                        contentDescription = if (copiedCode) "Copiado" else "Copiar código",
+                                        tint = if (copiedCode) StatusSuccess else TextSecondary,
                                         modifier = Modifier.size(16.dp)
                                     )
                                 }
@@ -2217,16 +2241,35 @@ private fun MarkdownMessageBody(text: String) {
                                     }
                                 }
                             } else {
-                                Text(
-                                    text = seg.code,
-                                    fontFamily = JetBrainsMonoFamily,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = TextPrimary,
+                                val ext = seg.language.trim().lowercase().ifBlank { "txt" }
+                                val highlightedLines = remember(seg.code, ext, palette) {
+                                    seg.code.lines().map { line ->
+                                        SyntaxHighlighter.highlightLine(
+                                            line = line,
+                                            fileExtension = ext,
+                                            baseColor = TextPrimary,
+                                            keywordColor = palette.primaryAccent,
+                                            stringColor = StatusSuccess,
+                                            commentColor = TextMuted,
+                                            numberColor = palette.secondaryAccent
+                                        )
+                                    }
+                                }
+                                Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .horizontalScroll(rememberScrollState())
                                         .padding(10.dp)
-                                )
+                                ) {
+                                    highlightedLines.forEach { hl ->
+                                        Text(
+                                            text = hl,
+                                            fontFamily = JetBrainsMonoFamily,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -2911,11 +2954,15 @@ private fun AttachedImageChip(
     onRemove: () -> Unit
 ) {
     val palette = LocalOpenCodePalette.current
+    var showZoomDialog by remember(base64) { mutableStateOf(false) }
     val bmp = remember(base64) {
         runCatching {
             val bytes = Base64.decode(base64, Base64.DEFAULT)
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
         }.getOrNull()
+    }
+    if (showZoomDialog && bmp != null) {
+        FullscreenZoomImageDialog(bitmap = bmp, onDismiss = { showZoomDialog = false })
     }
     Surface(
         color = palette.surfaceElevated,
@@ -2929,11 +2976,12 @@ private fun AttachedImageChip(
             if (bmp != null) {
                 Image(
                     bitmap = bmp,
-                    contentDescription = "Miniatura adjunta",
+                    contentDescription = "Miniatura adjunta (tocar para ampliar)",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .size(40.dp)
                         .clip(RoundedCornerShape(6.dp))
+                        .clickable { showZoomDialog = true }
                 )
             }
             IconButton(onClick = onRemove) {
@@ -3073,6 +3121,84 @@ private fun RateLimitRotationCard(
                     Text("Cancelar rotación", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun FullscreenZoomImageDialog(
+    bitmap: androidx.compose.ui.graphics.ImageBitmap,
+    onDismiss: () -> Unit
+) {
+    var scale by remember { mutableFloatStateOf(1f) }
+    var offsetX by remember { mutableFloatStateOf(0f) }
+    var offsetY by remember { mutableFloatStateOf(0f) }
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.94f))
+                .pointerInput(Unit) {
+                    detectTapGestures(
+                        onDoubleTap = {
+                            if (scale > 1.2f) {
+                                scale = 1f; offsetX = 0f; offsetY = 0f
+                            } else {
+                                scale = 2.5f
+                            }
+                        }
+                    )
+                }
+                .pointerInput(Unit) {
+                    detectTransformGestures { _, pan, zoom, _ ->
+                        val next = (scale * zoom).coerceIn(1f, 5f)
+                        scale = next
+                        if (next > 1f) {
+                            offsetX += pan.x
+                            offsetY += pan.y
+                        } else {
+                            offsetX = 0f
+                            offsetY = 0f
+                        }
+                    }
+                }
+        ) {
+            Image(
+                bitmap = bitmap,
+                contentDescription = "Vista ampliada",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer(
+                        scaleX = scale,
+                        scaleY = scale,
+                        translationX = offsetX,
+                        translationY = offsetY
+                    )
+            )
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(16.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "Cerrar visor",
+                    tint = androidx.compose.ui.graphics.Color.White
+                )
+            }
+            Text(
+                text = "Pellizca o doble toque para zoom (${"%.1f".format(scale)}x)",
+                color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.75f),
+                style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 20.dp)
+            )
         }
     }
 }
