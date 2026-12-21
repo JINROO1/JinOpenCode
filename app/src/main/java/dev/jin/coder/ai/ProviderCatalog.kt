@@ -35,7 +35,8 @@ data class OpenCodeModel(
     val badge: String = if (isFree) "FREE" else "API",
     val usesResponsesApi: Boolean = false,
     val apiBaseUrl: String? = null,
-    val supportsReasoningEffort: Boolean = false
+    val supportsReasoningEffort: Boolean = false,
+    val supportsVision: Boolean = false
 )
 
 object ModelReasoningEffort {
@@ -62,6 +63,105 @@ data class OpenCodeProvider(
     val modelsEndpointPath: String? = "/models",
     val models: List<OpenCodeModel>
 )
+
+data class CustomProviderSpec(
+    val id: String,
+    val name: String,
+    val baseUrl: String,
+    val protocol: ProviderProtocol = ProviderProtocol.OPENAI_COMPATIBLE,
+    val defaultModelId: String,
+    val requiresApiKey: Boolean = true,
+    val supportsVision: Boolean = false,
+    val supportsReasoningEffort: Boolean = false
+) {
+    fun toOpenCodeProvider(): OpenCodeProvider {
+        val cleanProtocol = when (protocol) {
+            ProviderProtocol.ANTHROPIC -> ProviderProtocol.ANTHROPIC
+            else -> ProviderProtocol.OPENAI_COMPATIBLE
+        }
+        val cleanModel = defaultModelId.trim().ifBlank { "default" }
+        return OpenCodeProvider(
+            id = id,
+            name = name.trim().ifBlank { id },
+            subtitle = "Proveedor personalizado (${if (cleanProtocol == ProviderProtocol.ANTHROPIC) "Anthropic" else "OpenAI Compatible"})",
+            defaultBaseUrl = baseUrl.trim().trimEnd('/'),
+            protocol = cleanProtocol,
+            requiresApiKey = requiresApiKey,
+            hasFreeModels = !requiresApiKey,
+            modelsEndpointPath = "/models",
+            models = listOf(
+                OpenCodeModel(
+                    id = cleanModel,
+                    displayName = cleanModel,
+                    providerId = id,
+                    isFree = !requiresApiKey,
+                    contextTokens = ProviderCatalog.inferContextTokensByModelId(cleanModel),
+                    maxOutputTokens = 16_384,
+                    badge = "CUSTOM",
+                    supportsReasoningEffort = supportsReasoningEffort,
+                    supportsVision = supportsVision
+                )
+            )
+        )
+    }
+
+    companion object {
+        fun encodeList(list: List<CustomProviderSpec>): String {
+            val arr = org.json.JSONArray()
+            list.forEach { spec ->
+                arr.put(JSONObject().apply {
+                    put("id", spec.id)
+                    put("name", spec.name)
+                    put("baseUrl", spec.baseUrl)
+                    put("protocol", spec.protocol.name)
+                    put("defaultModelId", spec.defaultModelId)
+                    put("requiresApiKey", spec.requiresApiKey)
+                    put("supportsVision", spec.supportsVision)
+                    put("supportsReasoningEffort", spec.supportsReasoningEffort)
+                })
+            }
+            return arr.toString()
+        }
+
+        fun decodeList(raw: String): List<CustomProviderSpec> {
+            if (raw.isBlank()) return emptyList()
+            return runCatching {
+                val arr = org.json.JSONArray(raw)
+                (0 until arr.length()).mapNotNull { idx ->
+                    val o = arr.optJSONObject(idx) ?: return@mapNotNull null
+                    val id = o.optString("id").trim()
+                    val baseUrl = o.optString("baseUrl").trim()
+                    if (id.isBlank() || id == "bansos" || baseUrl.isBlank()) return@mapNotNull null
+                    val proto = runCatching {
+                        ProviderProtocol.valueOf(o.optString("protocol", ProviderProtocol.OPENAI_COMPATIBLE.name))
+                    }.getOrDefault(ProviderProtocol.OPENAI_COMPATIBLE)
+                    CustomProviderSpec(
+                        id = id,
+                        name = o.optString("name", id).trim().ifBlank { id },
+                        baseUrl = baseUrl,
+                        protocol = if (proto == ProviderProtocol.ANTHROPIC) ProviderProtocol.ANTHROPIC else ProviderProtocol.OPENAI_COMPATIBLE,
+                        defaultModelId = o.optString("defaultModelId", "default").trim().ifBlank { "default" },
+                        requiresApiKey = o.optBoolean("requiresApiKey", true),
+                        supportsVision = o.optBoolean("supportsVision", false),
+                        supportsReasoningEffort = o.optBoolean("supportsReasoningEffort", false)
+                    )
+                }
+            }.getOrDefault(emptyList())
+        }
+
+        fun slugifyId(name: String): String {
+            val base = name.lowercase(Locale.ROOT)
+                .replace(Regex("[^a-z0-9]+"), "_")
+                .trim('_')
+                .ifBlank { "provider" }
+            return if (base == "bansos" || base == "opencode_zen" || base == "opencode-free") {
+                "custom_$base"
+            } else {
+                "custom_$base"
+            }
+        }
+    }
+}
 
 private data class ModelsDevEntry(
     val contextTokens: Int,
@@ -92,6 +192,9 @@ object ProviderCatalog {
         }
     }
 
+    @Volatile
+    var customProviders: List<OpenCodeProvider> = emptyList()
+
     val defaultProviders: List<OpenCodeProvider> = listOf(
         OpenCodeProvider(
             id = "bansos",
@@ -103,14 +206,15 @@ object ProviderCatalog {
             hasFreeModels = true,
             modelsEndpointPath = "/models",
             models = listOf(
-                // 11 Modelos OpenCode Zen (v3 wire)
+                // 11 Modelos OpenCode Zen (wire v3 / responses)
                 OpenCodeModel(
                     id = "deepseek-v4.1-flash-free",
                     displayName = "DeepSeek Flash Free",
                     providerId = "bansos",
                     isFree = true,
                     contextTokens = 200_000,
-                    maxOutputTokens = 32_000
+                    maxOutputTokens = 32_000,
+                    supportsVision = true
                 ),
                 OpenCodeModel(
                     id = "big-pickle",
@@ -118,7 +222,8 @@ object ProviderCatalog {
                     providerId = "bansos",
                     isFree = true,
                     contextTokens = 200_000,
-                    maxOutputTokens = 32_000
+                    maxOutputTokens = 32_000,
+                    supportsReasoningEffort = true
                 ),
                 OpenCodeModel(
                     id = "mimo-v2.6-flash-free",
@@ -126,7 +231,8 @@ object ProviderCatalog {
                     providerId = "bansos",
                     isFree = true,
                     contextTokens = 200_000,
-                    maxOutputTokens = 32_000
+                    maxOutputTokens = 32_000,
+                    supportsVision = true
                 ),
                 OpenCodeModel(
                     id = "flint-v1.1-free",
@@ -158,7 +264,10 @@ object ProviderCatalog {
                     providerId = "bansos",
                     isFree = true,
                     contextTokens = 1_048_576,
-                    maxOutputTokens = 270_000
+                    maxOutputTokens = 270_000,
+                    usesResponsesApi = true,
+                    apiBaseUrl = "https://opencode.ai/inference/openai/v1",
+                    supportsVision = true
                 ),
                 OpenCodeModel(
                     id = "nemotron-3.5-lightning-free",
@@ -174,7 +283,8 @@ object ProviderCatalog {
                     providerId = "bansos",
                     isFree = true,
                     contextTokens = 1_048_576,
-                    maxOutputTokens = 131_072
+                    maxOutputTokens = 131_072,
+                    supportsVision = true
                 ),
                 OpenCodeModel(
                     id = "seaglass-alpha-free",
@@ -190,9 +300,21 @@ object ProviderCatalog {
                     providerId = "bansos",
                     isFree = true,
                     contextTokens = 4_194_304,
-                    maxOutputTokens = 4_194_304
+                    maxOutputTokens = 4_194_304,
+                    usesResponsesApi = true,
+                    apiBaseUrl = "https://opencode.ai/inference/openai/v1",
+                    supportsVision = true
                 ),
-                // 11 Modelos KiloCode Gateway (keyless free lane)
+                // Modelos KiloCode Gateway (keyless free lane)
+                OpenCodeModel(
+                    id = "subquadratic/subq-savant-1.4",
+                    displayName = "SubQ Savant 1.4 (Kilo)",
+                    providerId = "bansos",
+                    isFree = true,
+                    contextTokens = 4_194_304,
+                    maxOutputTokens = 131_072,
+                    supportsVision = true
+                ),
                 OpenCodeModel(
                     id = "kilo-auto/free",
                     displayName = "Kilo Auto Free (Kilo)",
@@ -215,7 +337,9 @@ object ProviderCatalog {
                     providerId = "bansos",
                     isFree = true,
                     contextTokens = 256_000,
-                    maxOutputTokens = 65_536
+                    maxOutputTokens = 65_536,
+                    supportsReasoningEffort = true,
+                    supportsVision = true
                 ),
                 OpenCodeModel(
                     id = "nvidia/nemotron-3-ultra-550b-a55b:free",
@@ -239,7 +363,8 @@ object ProviderCatalog {
                     providerId = "bansos",
                     isFree = true,
                     contextTokens = 1_048_576,
-                    maxOutputTokens = 131_072
+                    maxOutputTokens = 131_072,
+                    supportsVision = true
                 ),
                 OpenCodeModel(
                     id = "openrouter/free",
@@ -247,7 +372,8 @@ object ProviderCatalog {
                     providerId = "bansos",
                     isFree = true,
                     contextTokens = 200_000,
-                    maxOutputTokens = 65_536
+                    maxOutputTokens = 65_536,
+                    supportsVision = true
                 ),
                 OpenCodeModel(
                     id = "recursive/flint-v1.1:free",
@@ -282,627 +408,18 @@ object ProviderCatalog {
                     maxOutputTokens = 8_192
                 )
             )
-        ),
-        OpenCodeProvider(
-            id = "opencode_zen",
-            name = "OpenCode Zen",
-            subtitle = "Gateway oficial de OpenCode con modelos gratuitos rotativos",
-            defaultBaseUrl = "https://opencode.ai/zen/v1",
-            protocol = ProviderProtocol.OPENAI_COMPATIBLE,
-            requiresApiKey = false,
-            hasFreeModels = true,
-            modelsEndpointPath = "/models",
-            models = listOf(
-                OpenCodeModel(
-                    id = "deepseek-v4.1-flash-free",
-                    displayName = "DeepSeek Flash Free",
-                    providerId = "opencode_zen",
-                    isFree = true,
-                    contextTokens = 131_072,
-                    maxOutputTokens = 32_768,
-                    apiBaseUrl = "https://opencode.ai/inference/openai/v1"
-                ),
-                OpenCodeModel(
-                    id = "big-pickle",
-                    displayName = "Big Pickle Free",
-                    providerId = "opencode_zen",
-                    isFree = true,
-                    contextTokens = 200_000,
-                    maxOutputTokens = 32_000,
-                    apiBaseUrl = "https://opencode.ai/inference/openai/v1"
-                ),
-                OpenCodeModel(
-                    id = "mimo-v2.6-flash-free",
-                    displayName = "MiMo Flash Free",
-                    providerId = "opencode_zen",
-                    isFree = true,
-                    contextTokens = 262_144,
-                    maxOutputTokens = 32_768,
-                    apiBaseUrl = "https://opencode.ai/inference/openai/v1"
-                ),
-                OpenCodeModel(
-                    id = "flint-v1.1-free",
-                    displayName = "Flint v1.1 Free",
-                    providerId = "opencode_zen",
-                    isFree = true,
-                    contextTokens = 200_000,
-                    maxOutputTokens = 32_768,
-                    apiBaseUrl = "https://opencode.ai/inference/openai/v1"
-                ),
-                OpenCodeModel(
-                    id = "nemotron-3.5-super-vl-free",
-                    displayName = "Nemotron 3.5 Super VL Free",
-                    providerId = "opencode_zen",
-                    isFree = true,
-                    contextTokens = 262_144,
-                    maxOutputTokens = 32_768,
-                    apiBaseUrl = "https://opencode.ai/inference/openai/v1"
-                ),
-                OpenCodeModel(
-                    id = "nemotron-3.5-lightning-free",
-                    displayName = "Nemotron 3.5 Lightning Free",
-                    providerId = "opencode_zen",
-                    isFree = true,
-                    contextTokens = 262_144,
-                    maxOutputTokens = 32_768,
-                    apiBaseUrl = "https://opencode.ai/inference/openai/v1"
-                ),
-                OpenCodeModel(
-                    id = "iceman-free",
-                    displayName = "Iceman Free",
-                    providerId = "opencode_zen",
-                    isFree = true,
-                    contextTokens = 200_000,
-                    maxOutputTokens = 32_768,
-                    apiBaseUrl = "https://opencode.ai/inference/openai/v1"
-                ),
-                OpenCodeModel(
-                    id = "hy4-flash-free",
-                    displayName = "HY4 Flash Free",
-                    providerId = "opencode_zen",
-                    isFree = true,
-                    contextTokens = 200_000,
-                    maxOutputTokens = 32_768,
-                    apiBaseUrl = "https://opencode.ai/inference/openai/v1"
-                ),
-                OpenCodeModel(
-                    id = "muse-ember-1.1-free",
-                    displayName = "Muse Ember 1.1 Free",
-                    providerId = "opencode_zen",
-                    isFree = true,
-                    contextTokens = 131_072,
-                    maxOutputTokens = 32_768,
-                    usesResponsesApi = true,
-                    apiBaseUrl = "https://opencode.ai/inference/openai/v1",
-                    supportsReasoningEffort = true
-                ),
-                OpenCodeModel(
-                    id = "subq-savant-1.4-free",
-                    displayName = "SubQ Savant 1.4 Free",
-                    providerId = "opencode_zen",
-                    isFree = true,
-                    contextTokens = 131_072,
-                    maxOutputTokens = 32_768,
-                    usesResponsesApi = true,
-                    apiBaseUrl = "https://opencode.ai/inference/openai/v1",
-                    supportsReasoningEffort = true
-                ),
-                OpenCodeModel(
-                    id = "nemotron-3-ultra-free",
-                    displayName = "Nemotron 3 Ultra Free",
-                    providerId = "opencode_zen",
-                    isFree = true,
-                    contextTokens = 1_048_576,
-                    maxOutputTokens = 32_768
-                ),
-                OpenCodeModel(
-                    id = "gpt-5-nano",
-                    displayName = "GPT-5 Nano Free",
-                    providerId = "opencode_zen",
-                    isFree = true,
-                    contextTokens = 400_000,
-                    maxOutputTokens = 128_000,
-                    supportsReasoningEffort = true
-                ),
-                OpenCodeModel(
-                    id = "kimi-k2.5-free",
-                    displayName = "Kimi K2.5 Free",
-                    providerId = "opencode_zen",
-                    isFree = true,
-                    contextTokens = 262_144,
-                    maxOutputTokens = 32_768
-                ),
-                OpenCodeModel(
-                    id = "minimax-m2.5-free",
-                    displayName = "MiniMax M2.5 Free",
-                    providerId = "opencode_zen",
-                    isFree = true,
-                    contextTokens = 204_800,
-                    maxOutputTokens = 32_768
-                )
-            )
-        ),
-        OpenCodeProvider(
-            id = "openrouter",
-            name = "OpenRouter",
-            subtitle = "Modelos :free (Qwen3 Coder, DeepSeek, Llama) y catálogo completo",
-            defaultBaseUrl = "https://openrouter.ai/api/v1",
-            protocol = ProviderProtocol.OPENAI_COMPATIBLE,
-            requiresApiKey = true,
-            hasFreeModels = true,
-            modelsEndpointPath = "/models",
-            models = listOf(
-                OpenCodeModel(
-                    id = "qwen/qwen3-coder:free",
-                    displayName = "Qwen3 Coder (:free)",
-                    providerId = "openrouter",
-                    isFree = true,
-                    contextTokens = 262_144,
-                    maxOutputTokens = 32_768
-                ),
-                OpenCodeModel(
-                    id = "deepseek/deepseek-r1:free",
-                    displayName = "DeepSeek R1 (:free)",
-                    providerId = "openrouter",
-                    isFree = true,
-                    contextTokens = 163_840,
-                    maxOutputTokens = 16_384
-                ),
-                OpenCodeModel(
-                    id = "deepseek/deepseek-chat-v3-0324:free",
-                    displayName = "DeepSeek V3 0324 (:free)",
-                    providerId = "openrouter",
-                    isFree = true,
-                    contextTokens = 163_840,
-                    maxOutputTokens = 16_384
-                ),
-                OpenCodeModel(
-                    id = "meta-llama/llama-3.3-70b-instruct:free",
-                    displayName = "Llama 3.3 70B (:free)",
-                    providerId = "openrouter",
-                    isFree = true,
-                    contextTokens = 131_072,
-                    maxOutputTokens = 16_384
-                ),
-                OpenCodeModel(
-                    id = "mistralai/devstral-small:free",
-                    displayName = "Devstral Small (:free)",
-                    providerId = "openrouter",
-                    isFree = true,
-                    contextTokens = 131_072,
-                    maxOutputTokens = 32_768
-                ),
-                OpenCodeModel(
-                    id = "qwen/qwen-2.5-coder-32b-instruct:free",
-                    displayName = "Qwen 2.5 Coder 32B (:free)",
-                    providerId = "openrouter",
-                    isFree = true,
-                    contextTokens = 32_768,
-                    maxOutputTokens = 8_192
-                )
-            )
-        ),
-        OpenCodeProvider(
-            id = "groq",
-            name = "Groq",
-            subtitle = "Inferencia ultrarrápida con tier gratuito",
-            defaultBaseUrl = "https://api.groq.com/openai/v1",
-            protocol = ProviderProtocol.OPENAI_COMPATIBLE,
-            requiresApiKey = true,
-            hasFreeModels = true,
-            modelsEndpointPath = "/models",
-            models = listOf(
-                OpenCodeModel(
-                    id = "llama-3.3-70b-versatile",
-                    displayName = "Llama 3.3 70B Versatile",
-                    providerId = "groq",
-                    isFree = true,
-                    contextTokens = 131_072,
-                    maxOutputTokens = 32_768
-                ),
-                OpenCodeModel(
-                    id = "qwen-qwq-32b",
-                    displayName = "Qwen QwQ 32B",
-                    providerId = "groq",
-                    isFree = true,
-                    contextTokens = 131_072,
-                    maxOutputTokens = 16_384
-                ),
-                OpenCodeModel(
-                    id = "llama-3.1-8b-instant",
-                    displayName = "Llama 3.1 8B Instant",
-                    providerId = "groq",
-                    isFree = true,
-                    contextTokens = 131_072,
-                    maxOutputTokens = 8_192
-                )
-            )
-        ),
-        OpenCodeProvider(
-            id = "ollama",
-            name = "Ollama / Local Server",
-            subtitle = "Modelos locales 100% gratis con num_ctx ampliado",
-            defaultBaseUrl = "http://127.0.0.1:11434/v1",
-            protocol = ProviderProtocol.OPENAI_COMPATIBLE,
-            requiresApiKey = false,
-            hasFreeModels = true,
-            modelsEndpointPath = "/models",
-            models = listOf(
-                OpenCodeModel(
-                    id = "qwen2.5-coder:7b",
-                    displayName = "Qwen 2.5 Coder 7B (Local)",
-                    providerId = "ollama",
-                    isFree = true,
-                    contextTokens = 32_768,
-                    maxOutputTokens = 8_192,
-                    badge = "LOCAL"
-                ),
-                OpenCodeModel(
-                    id = "deepseek-coder-v2:latest",
-                    displayName = "DeepSeek Coder V2 (Local)",
-                    providerId = "ollama",
-                    isFree = true,
-                    contextTokens = 131_072,
-                    maxOutputTokens = 16_384,
-                    badge = "LOCAL"
-                ),
-                OpenCodeModel(
-                    id = "llama3.2:latest",
-                    displayName = "Llama 3.2 (Local)",
-                    providerId = "ollama",
-                    isFree = true,
-                    contextTokens = 131_072,
-                    maxOutputTokens = 8_192,
-                    badge = "LOCAL"
-                )
-            )
-        ),
-        OpenCodeProvider(
-            id = "deepseek",
-            name = "DeepSeek",
-            subtitle = "DeepSeek V3 Chat y R1 Reasoner (128K contexto)",
-            defaultBaseUrl = "https://api.deepseek.com/v1",
-            protocol = ProviderProtocol.OPENAI_COMPATIBLE,
-            requiresApiKey = true,
-            hasFreeModels = false,
-            modelsEndpointPath = "/models",
-            models = listOf(
-                OpenCodeModel(
-                    id = "deepseek-chat",
-                    displayName = "DeepSeek Chat (V3)",
-                    providerId = "deepseek",
-                    isFree = false,
-                    contextTokens = 131_072,
-                    maxOutputTokens = 8_192
-                ),
-                OpenCodeModel(
-                    id = "deepseek-reasoner",
-                    displayName = "DeepSeek Reasoner (R1)",
-                    providerId = "deepseek",
-                    isFree = false,
-                    contextTokens = 131_072,
-                    maxOutputTokens = 64_000
-                )
-            )
-        ),
-        OpenCodeProvider(
-            id = "anthropic",
-            name = "Anthropic",
-            subtitle = "Claude Sonnet & Haiku con llamadas a herramientas nativas",
-            defaultBaseUrl = "https://api.anthropic.com/v1",
-            protocol = ProviderProtocol.ANTHROPIC,
-            requiresApiKey = true,
-            hasFreeModels = false,
-            modelsEndpointPath = null,
-            models = listOf(
-                OpenCodeModel(
-                    id = "claude-sonnet-4-20250514",
-                    displayName = "Claude Sonnet 4",
-                    providerId = "anthropic",
-                    isFree = false,
-                    contextTokens = 200_000,
-                    maxOutputTokens = 64_000
-                ),
-                OpenCodeModel(
-                    id = "claude-3-7-sonnet-latest",
-                    displayName = "Claude 3.7 Sonnet",
-                    providerId = "anthropic",
-                    isFree = false,
-                    contextTokens = 200_000,
-                    maxOutputTokens = 64_000
-                ),
-                OpenCodeModel(
-                    id = "claude-3-5-haiku-latest",
-                    displayName = "Claude 3.5 Haiku",
-                    providerId = "anthropic",
-                    isFree = false,
-                    contextTokens = 200_000,
-                    maxOutputTokens = 8_192
-                )
-            )
-        ),
-        OpenCodeProvider(
-            id = "openai",
-            name = "OpenAI",
-            subtitle = "GPT-5, GPT-4.1, o4-mini y GPT-4o-mini (BYOK)",
-            defaultBaseUrl = "https://api.openai.com/v1",
-            protocol = ProviderProtocol.OPENAI_COMPATIBLE,
-            requiresApiKey = true,
-            hasFreeModels = false,
-            modelsEndpointPath = "/models",
-            models = listOf(
-                OpenCodeModel(
-                    id = "gpt-5",
-                    displayName = "GPT-5",
-                    providerId = "openai",
-                    isFree = false,
-                    contextTokens = 400_000,
-                    maxOutputTokens = 128_000,
-                    supportsReasoningEffort = true
-                ),
-                OpenCodeModel(
-                    id = "gpt-4.1",
-                    displayName = "GPT-4.1",
-                    providerId = "openai",
-                    isFree = false,
-                    contextTokens = 1_047_576,
-                    maxOutputTokens = 32_768
-                ),
-                OpenCodeModel(
-                    id = "o4-mini",
-                    displayName = "o4-mini",
-                    providerId = "openai",
-                    isFree = false,
-                    contextTokens = 200_000,
-                    maxOutputTokens = 100_000,
-                    supportsReasoningEffort = true
-                ),
-                OpenCodeModel(
-                    id = "gpt-4o-mini",
-                    displayName = "GPT-4o mini",
-                    providerId = "openai",
-                    isFree = false,
-                    contextTokens = 128_000,
-                    maxOutputTokens = 16_384
-                )
-            )
-        ),
-        OpenCodeProvider(
-            id = "github_copilot",
-            name = "GitHub Copilot (OAuth)",
-            subtitle = "Inicia sesión vía Device Flow OAuth con tu suscripción Copilot",
-            defaultBaseUrl = "https://api.githubcopilot.com",
-            protocol = ProviderProtocol.GITHUB_COPILOT,
-            requiresApiKey = true,
-            hasFreeModels = true,
-            modelsEndpointPath = null,
-            models = listOf(
-                OpenCodeModel(
-                    id = "gpt-4.1",
-                    displayName = "GPT-4.1 (Copilot)",
-                    providerId = "github_copilot",
-                    isFree = true,
-                    contextTokens = 128_000,
-                    maxOutputTokens = 16_384,
-                    badge = "COPILOT"
-                ),
-                OpenCodeModel(
-                    id = "claude-sonnet-4",
-                    displayName = "Claude Sonnet 4 (Copilot)",
-                    providerId = "github_copilot",
-                    isFree = false,
-                    contextTokens = 200_000,
-                    maxOutputTokens = 16_000,
-                    badge = "COPILOT"
-                ),
-                OpenCodeModel(
-                    id = "claude-3.5-sonnet",
-                    displayName = "Claude 3.5 Sonnet (Copilot)",
-                    providerId = "github_copilot",
-                    isFree = false,
-                    contextTokens = 200_000,
-                    maxOutputTokens = 8_192,
-                    badge = "COPILOT"
-                ),
-                OpenCodeModel(
-                    id = "gpt-4o",
-                    displayName = "GPT-4o (Copilot)",
-                    providerId = "github_copilot",
-                    isFree = true,
-                    contextTokens = 128_000,
-                    maxOutputTokens = 16_384,
-                    badge = "COPILOT"
-                )
-            )
-        ),
-        OpenCodeProvider(
-            id = "github_models",
-            name = "GitHub Models",
-            subtitle = "Modelos gratuitos con tu GitHub PAT (GPT-4.1, Llama, DeepSeek)",
-            defaultBaseUrl = "https://models.inference.ai.azure.com",
-            protocol = ProviderProtocol.OPENAI_COMPATIBLE,
-            requiresApiKey = true,
-            hasFreeModels = true,
-            modelsEndpointPath = "/models",
-            models = listOf(
-                OpenCodeModel(
-                    id = "gpt-4.1",
-                    displayName = "GPT-4.1 (GitHub Free)",
-                    providerId = "github_models",
-                    isFree = true,
-                    contextTokens = 1_047_576,
-                    maxOutputTokens = 32_768,
-                    badge = "FREE"
-                ),
-                OpenCodeModel(
-                    id = "DeepSeek-R1",
-                    displayName = "DeepSeek R1 (GitHub Free)",
-                    providerId = "github_models",
-                    isFree = true,
-                    contextTokens = 131_072,
-                    maxOutputTokens = 16_384,
-                    badge = "FREE"
-                ),
-                OpenCodeModel(
-                    id = "Llama-3.3-70B-Instruct",
-                    displayName = "Llama 3.3 70B (GitHub Free)",
-                    providerId = "github_models",
-                    isFree = true,
-                    contextTokens = 131_072,
-                    maxOutputTokens = 16_384,
-                    badge = "FREE"
-                )
-            )
-        ),
-        OpenCodeProvider(
-            id = "mistral",
-            name = "Mistral / Codestral",
-            subtitle = "Codestral & Mistral Large (API oficial)",
-            defaultBaseUrl = "https://api.mistral.ai/v1",
-            protocol = ProviderProtocol.OPENAI_COMPATIBLE,
-            requiresApiKey = true,
-            hasFreeModels = true,
-            modelsEndpointPath = "/models",
-            models = listOf(
-                OpenCodeModel(
-                    id = "codestral-latest",
-                    displayName = "Codestral Latest",
-                    providerId = "mistral",
-                    isFree = true,
-                    contextTokens = 256_000,
-                    maxOutputTokens = 32_768,
-                    badge = "FREE"
-                ),
-                OpenCodeModel(
-                    id = "mistral-large-latest",
-                    displayName = "Mistral Large",
-                    providerId = "mistral",
-                    isFree = false,
-                    contextTokens = 131_072,
-                    maxOutputTokens = 16_384
-                )
-            )
-        ),
-        OpenCodeProvider(
-            id = "together",
-            name = "Together AI",
-            subtitle = "Qwen Coder, Llama 3.3 y modelos open-weights",
-            defaultBaseUrl = "https://api.together.xyz/v1",
-            protocol = ProviderProtocol.OPENAI_COMPATIBLE,
-            requiresApiKey = true,
-            hasFreeModels = true,
-            modelsEndpointPath = "/models",
-            models = listOf(
-                OpenCodeModel(
-                    id = "Qwen/Qwen2.5-Coder-32B-Instruct",
-                    displayName = "Qwen 2.5 Coder 32B",
-                    providerId = "together",
-                    isFree = false,
-                    contextTokens = 32_768,
-                    maxOutputTokens = 8_192
-                ),
-                OpenCodeModel(
-                    id = "meta-llama/Llama-3.3-70B-Instruct-Turbo-Free",
-                    displayName = "Llama 3.3 70B Turbo Free",
-                    providerId = "together",
-                    isFree = true,
-                    contextTokens = 131_072,
-                    maxOutputTokens = 16_384
-                )
-            )
-        ),
-        OpenCodeProvider(
-            id = "xai",
-            name = "xAI Grok",
-            subtitle = "Grok 4, Grok Code Fast y Grok 3 (API compatible OpenAI)",
-            defaultBaseUrl = "https://api.x.ai/v1",
-            protocol = ProviderProtocol.OPENAI_COMPATIBLE,
-            requiresApiKey = true,
-            hasFreeModels = false,
-            modelsEndpointPath = "/models",
-            models = listOf(
-                OpenCodeModel(
-                    id = "grok-code-fast-1",
-                    displayName = "Grok Code Fast 1",
-                    providerId = "xai",
-                    isFree = false,
-                    contextTokens = 256_000,
-                    maxOutputTokens = 32_768
-                ),
-                OpenCodeModel(
-                    id = "grok-3-mini",
-                    displayName = "Grok 3 Mini",
-                    providerId = "xai",
-                    isFree = false,
-                    contextTokens = 131_072,
-                    maxOutputTokens = 32_768
-                ),
-                OpenCodeModel(
-                    id = "grok-3",
-                    displayName = "Grok 3",
-                    providerId = "xai",
-                    isFree = false,
-                    contextTokens = 131_072,
-                    maxOutputTokens = 32_768
-                )
-            )
-        ),
-        OpenCodeProvider(
-            id = "custom_openai",
-            name = "Custom OpenAI-Compatible",
-            subtitle = "Cualquier gateway vLLM, LM Studio, LiteLLM o proxy propio",
-            defaultBaseUrl = "http://127.0.0.1:8000/v1",
-            protocol = ProviderProtocol.OPENAI_COMPATIBLE,
-            requiresApiKey = false,
-            hasFreeModels = true,
-            modelsEndpointPath = "/models",
-            models = listOf(
-                OpenCodeModel(
-                    id = "default-model",
-                    displayName = "Custom Endpoint Model",
-                    providerId = "custom_openai",
-                    isFree = true,
-                    contextTokens = 128_000,
-                    maxOutputTokens = 16_384,
-                    badge = "CUSTOM"
-                )
-            )
-        ),
-        OpenCodeProvider(
-            id = "gemini_firebase",
-            name = "Gemini (Firebase AI)",
-            subtitle = "Requiere habilitar Firebase AI Logic en AI Studio",
-            defaultBaseUrl = "firebase://ai-logic",
-            protocol = ProviderProtocol.FIREBASE_PLACEHOLDER,
-            requiresApiKey = false,
-            hasFreeModels = true,
-            modelsEndpointPath = null,
-            models = listOf(
-                OpenCodeModel(
-                    id = "gemini-4-hydrogen",
-                    displayName = "Gemini 4 Hydrogen (Requiere Firebase)",
-                    providerId = "gemini_firebase",
-                    isFree = true,
-                    contextTokens = 1_048_576,
-                    maxOutputTokens = 65_536,
-                    badge = "FIREBASE"
-                ),
-                OpenCodeModel(
-                    id = "gemini-3.5-flash-lite",
-                    displayName = "Gemini 3.5 Flash-Lite (Requiere Firebase)",
-                    providerId = "gemini_firebase",
-                    isFree = true,
-                    contextTokens = 1_048_576,
-                    maxOutputTokens = 65_536,
-                    badge = "FIREBASE"
-                )
-            )
         )
     )
 
-    fun findProvider(providerId: String): OpenCodeProvider {
-        val cleanId = if (providerId == "opencode-free" || providerId == "opencode_free") "bansos" else providerId
-        return defaultProviders.firstOrNull { it.id == cleanId } ?: defaultProviders.first()
+    fun allProviders(custom: List<OpenCodeProvider> = customProviders): List<OpenCodeProvider> =
+        defaultProviders + custom
+
+    fun findProvider(providerId: String, custom: List<OpenCodeProvider> = customProviders): OpenCodeProvider {
+        val cleanId = when (providerId) {
+            "opencode-free", "opencode_free", "opencode_zen" -> "bansos"
+            else -> providerId
+        }
+        return allProviders(custom).firstOrNull { it.id == cleanId } ?: defaultProviders.first()
     }
 
     fun findModel(providerId: String, modelId: String): OpenCodeModel {
@@ -1037,7 +554,10 @@ object ProviderCatalog {
                             badge = if (isFree) "FREE" else if (provider.id == "ollama") "LOCAL" else "API",
                             usesResponsesApi = usesResponses || (builtIn?.usesResponsesApi == true),
                             apiBaseUrl = apiBase ?: builtIn?.apiBaseUrl,
-                            supportsReasoningEffort = supportsReasoningEffort || builtIn?.supportsReasoningEffort == true
+                            supportsReasoningEffort = supportsReasoningEffort || builtIn?.supportsReasoningEffort == true,
+                            supportsVision = (builtIn?.supportsVision == true) ||
+                                obj.optJSONObject("modalities")?.optJSONArray("input")?.toString()?.contains("image", ignoreCase = true) == true ||
+                                obj.optJSONObject("architecture")?.optJSONArray("input_modalities")?.toString()?.contains("image", ignoreCase = true) == true
                         )
                     )
                 }
@@ -1128,7 +648,7 @@ object ProviderCatalog {
         return candidates.firstOrNull { it > 0 }
     }
 
-    private fun inferContextTokensByModelId(modelId: String): Int {
+    internal fun inferContextTokensByModelId(modelId: String): Int {
         val low = modelId.lowercase(Locale.US)
         return when {
             "gemini-2" in low || "gemini-3" in low || "gemini-4" in low || "gpt-4.1" in low || "nemotron-3-ultra" in low -> 1_048_576

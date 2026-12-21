@@ -6,7 +6,9 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import dev.jin.coder.ai.CustomProviderSpec
 import dev.jin.coder.ai.McpClientManager
+import dev.jin.coder.ai.ProviderCatalog
 import dev.jin.coder.ai.McpServerConfig
 import dev.jin.coder.ai.ModelReasoningEffort
 import org.json.JSONObject
@@ -128,7 +130,9 @@ data class ProviderSettingsState(
     val terminalAliases: List<String> = emptyList(),
     val selectedToolchainIds: Set<String> = setOf("base", "git", "node_lts", "python", "build_essential"),
     val keepScreenOnDuringTasks: Boolean = true,
-    val notifyOnTaskCompletion: Boolean = true
+    val notifyOnTaskCompletion: Boolean = true,
+    val customProviders: List<CustomProviderSpec> = emptyList(),
+    val terminalHistory: List<String> = emptyList()
 ) {
     fun reasoningEffortFor(providerId: String, modelId: String): String =
         ModelReasoningEffort.normalize(reasoningEffortsByModel["$providerId/$modelId"])
@@ -170,6 +174,8 @@ class ProviderPreferences(private val context: Context) {
     private val selectedToolchainKey = stringPreferencesKey("selected_toolchain_ids_csv")
     private val keepScreenOnKey = booleanPreferencesKey("keep_screen_on_during_tasks")
     private val notifyOnCompletionKey = booleanPreferencesKey("notify_on_task_completion")
+    private val customProvidersKey = stringPreferencesKey("custom_providers_json")
+    private val terminalHistoryKey = stringPreferencesKey("terminal_history_json")
 
     private val egressModeKey = stringPreferencesKey("egress_mode")
     private val autoRotateOnLimitKey = booleanPreferencesKey("egress_auto_rotate_on_limit")
@@ -187,7 +193,10 @@ class ProviderPreferences(private val context: Context) {
     private fun baseUrlPref(providerId: String) = stringPreferencesKey("base_url_$providerId")
 
     val settingsFlow: Flow<ProviderSettingsState> = context.openCodeDataStore.data.map { prefs ->
-        val providerIds = dev.jin.coder.ai.ProviderCatalog.defaultProviders.map { it.id }
+        val customSpecs = CustomProviderSpec.decodeList(prefs[customProvidersKey].orEmpty())
+        val customOpenCodeProviders = customSpecs.map { it.toOpenCodeProvider() }
+        ProviderCatalog.customProviders = customOpenCodeProviders
+        val providerIds = ProviderCatalog.allProviders(customOpenCodeProviders).map { it.id }
         val keys = mutableMapOf<String, String>()
         val urls = mutableMapOf<String, String>()
         providerIds.forEach { id ->
@@ -249,9 +258,16 @@ class ProviderPreferences(private val context: Context) {
             probeModel = prefs[probeModelKey].orEmpty(),
             resumeMsg = prefs[resumeMsgKey]?.takeIf { it.isNotBlank() } ?: defaults.resumeMsg
         )
+        val termHistory = runCatching {
+            val arr = org.json.JSONArray(prefs[terminalHistoryKey].orEmpty())
+            (0 until arr.length()).mapNotNull { arr.optString(it).takeIf(String::isNotBlank) }
+        }.getOrDefault(emptyList())
+        val rawActiveProvider = prefs[activeProviderKey] ?: "bansos"
+        val resolvedActiveProvider = ProviderCatalog.findProvider(rawActiveProvider, customOpenCodeProviders).id
+        val rawActiveModel = prefs[activeModelKey] ?: "deepseek-v4.1-flash-free"
         ProviderSettingsState(
-            activeProviderId = prefs[activeProviderKey] ?: "bansos",
-            activeModelId = prefs[activeModelKey] ?: "deepseek-v4.1-flash-free",
+            activeProviderId = resolvedActiveProvider,
+            activeModelId = rawActiveModel,
             apiKeys = keys,
             customBaseUrls = urls,
             autoApproveSafeTools = prefs[autoApproveSafeKey] ?: true,
@@ -292,7 +308,9 @@ class ProviderPreferences(private val context: Context) {
             terminalAliases = aliases,
             selectedToolchainIds = savedToolchain,
             keepScreenOnDuringTasks = prefs[keepScreenOnKey] ?: true,
-            notifyOnTaskCompletion = prefs[notifyOnCompletionKey] ?: true
+            notifyOnTaskCompletion = prefs[notifyOnCompletionKey] ?: true,
+            customProviders = customSpecs,
+            terminalHistory = termHistory
         )
     }
 
@@ -484,7 +502,7 @@ class ProviderPreferences(private val context: Context) {
     fun exportNonSecretConfigJson(state: ProviderSettingsState): String {
         val sanitizedMcp = state.mcpServers.map { it.copy(bearerToken = "") }
         return JSONObject().apply {
-            put("schemaVersion", 4)
+            put("schemaVersion", 5)
             put("themePresetId", state.themePresetId)
             put("amoledHighContrastText", state.amoledHighContrastText)
             put("terminalFollowsTheme", state.terminalFollowsTheme)
@@ -503,6 +521,8 @@ class ProviderPreferences(private val context: Context) {
             put("selectedToolchainIds", org.json.JSONArray(state.selectedToolchainIds.sorted()))
             put("keepScreenOnDuringTasks", state.keepScreenOnDuringTasks)
             put("notifyOnTaskCompletion", state.notifyOnTaskCompletion)
+            put("customProviders", org.json.JSONArray(CustomProviderSpec.encodeList(state.customProviders)))
+            put("terminalHistory", org.json.JSONArray(state.terminalHistory))
             put("enabledToolsets", org.json.JSONArray(state.enabledToolsets.sorted()))
             put("pinnedProjectPaths", org.json.JSONArray(state.pinnedProjectPaths.sorted()))
             put("activeProviderId", state.activeProviderId)
@@ -605,6 +625,13 @@ class ProviderPreferences(private val context: Context) {
                 setNotifyOnTaskCompletion(obj.optBoolean("notifyOnTaskCompletion", true))
                 applied++
             }
+            obj.optJSONArray("customProviders")?.let { arr ->
+                val specs = CustomProviderSpec.decodeList(arr.toString())
+                if (specs.isNotEmpty()) {
+                    saveCustomProvidersList(specs)
+                    applied++
+                }
+            }
             if (obj.has("autoApproveSafeTools") || obj.has("autoApproveBash")) {
                 setToolApprovalPreferences(
                     autoApproveSafe = obj.optBoolean("autoApproveSafeTools", current.autoApproveSafeTools),
@@ -662,6 +689,56 @@ class ProviderPreferences(private val context: Context) {
             prefs[probeEnabledKey] = config.probeEnabled
             prefs[probeModelKey] = config.probeModel.trim()
             prefs[resumeMsgKey] = config.resumeMsg.trim().ifBlank { EgressConfig().resumeMsg }
+        }
+    }
+
+    suspend fun saveCustomProvidersList(specs: List<CustomProviderSpec>) {
+        val cleaned = specs.filter { it.id.isNotBlank() && it.id != "bansos" && it.baseUrl.isNotBlank() }
+        ProviderCatalog.customProviders = cleaned.map { it.toOpenCodeProvider() }
+        context.openCodeDataStore.edit { prefs ->
+            prefs[customProvidersKey] = CustomProviderSpec.encodeList(cleaned)
+        }
+    }
+
+    suspend fun upsertCustomProvider(spec: CustomProviderSpec, apiKey: String = "") {
+        context.openCodeDataStore.edit { prefs ->
+            val current = CustomProviderSpec.decodeList(prefs[customProvidersKey].orEmpty())
+            val updated = current.filterNot { it.id == spec.id } + spec
+            ProviderCatalog.customProviders = updated.map { it.toOpenCodeProvider() }
+            prefs[customProvidersKey] = CustomProviderSpec.encodeList(updated)
+            prefs[baseUrlPref(spec.id)] = spec.baseUrl.trim().trimEnd('/')
+            if (apiKey.isNotBlank()) {
+                prefs[apiKeyPref(spec.id)] = ApiKeyCipher.encrypt(apiKey.trim())
+            }
+        }
+    }
+
+    suspend fun deleteCustomProvider(providerId: String) {
+        if (providerId == "bansos") return
+        context.openCodeDataStore.edit { prefs ->
+            val current = CustomProviderSpec.decodeList(prefs[customProvidersKey].orEmpty())
+            val updated = current.filterNot { it.id == providerId }
+            ProviderCatalog.customProviders = updated.map { it.toOpenCodeProvider() }
+            prefs[customProvidersKey] = CustomProviderSpec.encodeList(updated)
+            prefs.remove(apiKeyPref(providerId))
+            prefs.remove(baseUrlPref(providerId))
+            if (prefs[activeProviderKey] == providerId) {
+                prefs[activeProviderKey] = "bansos"
+                prefs[activeModelKey] = "deepseek-v4.1-flash-free"
+            }
+        }
+    }
+
+    suspend fun appendTerminalHistory(command: String) {
+        val clean = command.trim()
+        if (clean.isEmpty()) return
+        context.openCodeDataStore.edit { prefs ->
+            val current = runCatching {
+                val arr = org.json.JSONArray(prefs[terminalHistoryKey].orEmpty())
+                (0 until arr.length()).mapNotNull { arr.optString(it).takeIf(String::isNotBlank) }
+            }.getOrDefault(emptyList())
+            val updated = (current.filterNot { it == clean } + clean).takeLast(60)
+            prefs[terminalHistoryKey] = org.json.JSONArray(updated).toString()
         }
     }
 }

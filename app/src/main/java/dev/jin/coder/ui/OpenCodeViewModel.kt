@@ -1503,6 +1503,53 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun saveCustomProvider(
+        name: String,
+        baseUrl: String,
+        protocol: dev.jin.coder.ai.ProviderProtocol,
+        defaultModelId: String,
+        apiKey: String,
+        requiresApiKey: Boolean,
+        supportsVision: Boolean,
+        supportsReasoningEffort: Boolean
+    ) {
+        val cleanName = name.trim()
+        val cleanUrl = baseUrl.trim().trimEnd('/')
+        val cleanModel = defaultModelId.trim()
+        if (cleanName.isBlank() || cleanUrl.isBlank() || cleanModel.isBlank()) {
+            _statusToast.value = "Completa nombre, URL base y modelo inicial"
+            return
+        }
+        val id = dev.jin.coder.ai.CustomProviderSpec.slugifyId(cleanName)
+        val spec = dev.jin.coder.ai.CustomProviderSpec(
+            id = id,
+            name = cleanName,
+            baseUrl = cleanUrl,
+            protocol = protocol,
+            defaultModelId = cleanModel,
+            requiresApiKey = requiresApiKey,
+            supportsVision = supportsVision,
+            supportsReasoningEffort = supportsReasoningEffort
+        )
+        viewModelScope.launch {
+            preferences.upsertCustomProvider(spec, apiKey)
+            preferences.setActiveModel(id, cleanModel)
+            _statusToast.value = "Proveedor '$cleanName' añadido y activado"
+        }
+    }
+
+    fun deleteCustomProvider(providerId: String) {
+        if (providerId == "bansos") return
+        viewModelScope.launch {
+            preferences.deleteCustomProvider(providerId)
+            _statusToast.value = "Proveedor personalizado eliminado"
+        }
+    }
+
+    fun appendTerminalHistory(command: String) {
+        viewModelScope.launch { preferences.appendTerminalHistory(command) }
+    }
+
     fun updateApprovalSettings(autoSafe: Boolean, autoBash: Boolean) {
         viewModelScope.launch {
             preferences.setToolApprovalPreferences(autoSafe, autoBash)
@@ -4031,13 +4078,10 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
             val rawProv = clean.substringBefore("/").lowercase()
             val rawModel = clean.substringAfter("/")
             val mappedId = when (rawProv) {
-                "opencode" -> "opencode_zen"
-                "github-copilot" -> "github_copilot"
-                "github-models" -> "github_models"
-                "custom" -> "custom_openai"
+                "opencode", "opencode-free", "opencode_free", "opencode_zen" -> "bansos"
                 else -> rawProv
             }
-            val matched = ProviderCatalog.defaultProviders.firstOrNull { it.id == mappedId }
+            val matched = ProviderCatalog.allProviders().firstOrNull { it.id == mappedId }
             if (matched != null && rawModel.isNotBlank()) {
                 return matched to rawModel
             }
@@ -4062,7 +4106,7 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
         val obj = JSONObject()
         obj.put("activeProviderId", prefs.activeProviderId)
         obj.put("activeModelId", prefs.activeModelId)
-        obj.put("providers", JSONArray(ProviderCatalog.defaultProviders.map {
+        obj.put("providers", JSONArray(ProviderCatalog.allProviders().map {
             JSONObject().put("id", it.id).put("name", it.name).put("hasFreeModels", it.hasFreeModels)
         }))
         return obj.toString()

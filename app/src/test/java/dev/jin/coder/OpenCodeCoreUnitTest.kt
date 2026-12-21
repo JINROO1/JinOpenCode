@@ -205,11 +205,17 @@ class OpenCodeCoreUnitTest {
     fun reasoningEffortIsNormalizedAndSentUsingProtocolSpecificFields() {
         assertEquals(ModelReasoningEffort.AUTO, ModelReasoningEffort.normalize("unsupported"))
         assertEquals(ModelReasoningEffort.HIGH, ModelReasoningEffort.normalize(" HIGH "))
-        assertTrue(ProviderCatalog.findModel("openai", "gpt-5").supportsReasoningEffort)
-        assertFalse(ProviderCatalog.findModel("openai", "gpt-4.1").supportsReasoningEffort)
-
+        val customSpec = dev.jin.coder.ai.CustomProviderSpec(
+            id = "custom_openai_test",
+            name = "OpenAI Test",
+            baseUrl = "https://api.openai.com/v1",
+            protocol = ProviderProtocol.OPENAI_COMPATIBLE,
+            defaultModelId = "gpt-5",
+            supportsReasoningEffort = true
+        )
+        assertTrue(ProviderCatalog.findModel("custom_openai_test", "gpt-5").id == "gpt-5")
         val client = OpenAiCompatibleClient()
-        val provider = ProviderCatalog.findProvider("openai")
+        val provider = customSpec.toOpenCodeProvider()
         val chatPayload = client.buildChatCompletionsPayload(
             provider = provider,
             modelId = "gpt-5",
@@ -238,48 +244,49 @@ class OpenCodeCoreUnitTest {
 
     @Test
     fun providerCatalogAndThemesIncludeCopilotAndAllPresets() {
-        val zen = ProviderCatalog.findProvider("opencode_zen")
-        assertTrue(zen.hasFreeModels)
-        assertTrue(zen.models.any { it.isFree })
+        assertEquals(listOf("bansos"), ProviderCatalog.defaultProviders.map { it.id })
+        val bansos = ProviderCatalog.findProvider("bansos")
+        assertTrue(bansos.hasFreeModels)
+        assertTrue(bansos.models.any { it.isFree })
+        assertEquals("bansos", ProviderCatalog.findProvider("opencode_zen").id)
+        assertEquals("bansos", ProviderCatalog.findProvider("opencode-free").id)
 
-        val bigPickle = ProviderCatalog.findModel("opencode_zen", "big-pickle")
+        val bigPickle = ProviderCatalog.findModel("bansos", "big-pickle")
         assertEquals(200_000, bigPickle.contextTokens)
         assertEquals("200K", bigPickle.contextWindow)
+        assertTrue(bigPickle.supportsReasoningEffort)
 
-        val nemotron = ProviderCatalog.findModel("opencode_zen", "nemotron-3-ultra-free")
-        assertEquals(1_048_576, nemotron.contextTokens)
-        assertEquals("1M", nemotron.contextWindow)
-
-        val muse = ProviderCatalog.findModel("opencode_zen", "muse-ember-1.1-free")
+        val muse = ProviderCatalog.findModel("bansos", "muse-ember-1.1-free")
         assertTrue(muse.usesResponsesApi)
+        assertTrue(muse.supportsVision)
         assertEquals("https://opencode.ai/inference/openai/v1", muse.apiBaseUrl)
 
-        val deepseekZen = ProviderCatalog.findModel("opencode_zen", "deepseek-v4.1-flash-free")
-        assertFalse(deepseekZen.usesResponsesApi)
-        assertEquals("https://opencode.ai/inference/openai/v1", deepseekZen.apiBaseUrl)
+        val subq = ProviderCatalog.findModel("bansos", "subq-savant-1.4-free")
+        assertTrue(subq.usesResponsesApi)
+        assertTrue(subq.supportsVision)
 
-        val deepseek = ProviderCatalog.findModel("deepseek", "deepseek-chat")
-        assertEquals(131_072, deepseek.contextTokens)
-        assertEquals("128K", deepseek.contextWindow)
+        val deepseekFree = ProviderCatalog.findModel("bansos", "deepseek-v4.1-flash-free")
+        assertFalse(deepseekFree.usesResponsesApi)
+        assertTrue(deepseekFree.supportsVision)
 
-        val sonnet = ProviderCatalog.findModel("anthropic", "claude-sonnet-4-20250514")
-        assertEquals(200_000, sonnet.contextTokens)
-        assertEquals(64_000, sonnet.maxOutputTokens)
-
-        val gpt5 = ProviderCatalog.findModel("openai", "gpt-5")
-        assertEquals(400_000, gpt5.contextTokens)
-        assertEquals("400K", gpt5.contextWindow)
-
-        val gh = ProviderCatalog.findProvider("github_models")
-        assertTrue(gh.hasFreeModels)
-        assertEquals("https://models.inference.ai.azure.com", gh.defaultBaseUrl)
-
-        val copilot = ProviderCatalog.findProvider("github_copilot")
-        assertEquals(ProviderProtocol.GITHUB_COPILOT, copilot.protocol)
-        assertTrue(copilot.models.isNotEmpty())
-
-        val openRouter = ProviderCatalog.findProvider("openrouter")
-        assertTrue(openRouter.models.any { it.id.endsWith(":free") })
+        val custom = dev.jin.coder.ai.CustomProviderSpec(
+            id = "custom_openrouter",
+            name = "OpenRouter",
+            baseUrl = "https://openrouter.ai/api/v1",
+            protocol = ProviderProtocol.OPENAI_COMPATIBLE,
+            defaultModelId = "qwen/qwen3-coder:free",
+            requiresApiKey = true,
+            supportsVision = true,
+            supportsReasoningEffort = true
+        )
+        val encoded = dev.jin.coder.ai.CustomProviderSpec.encodeList(listOf(custom))
+        val decoded = dev.jin.coder.ai.CustomProviderSpec.decodeList(encoded)
+        assertEquals(1, decoded.size)
+        assertEquals("custom_openrouter", decoded.first().id)
+        assertTrue(decoded.first().supportsVision)
+        val customProvList = listOf(custom.toOpenCodeProvider())
+        assertEquals("custom_openrouter", ProviderCatalog.findProvider("custom_openrouter", customProvList).id)
+        assertEquals(2, ProviderCatalog.allProviders(customProvList).size)
 
         val tokyo = paletteForPreset(OpenCodeThemePreset.TOKYO_NIGHT.name)
         val nord = paletteForPreset(OpenCodeThemePreset.NORD.name)
@@ -2204,7 +2211,13 @@ class OpenCodeCoreUnitTest {
         assertTrue(dev.jin.coder.ai.ModelReasoningEffort.options.containsAll(listOf("auto", "minimal", "low", "medium", "high", "xhigh")))
 
         val client = dev.jin.coder.ai.OpenAiCompatibleClient()
-        val provider = dev.jin.coder.ai.ProviderCatalog.defaultProviders.first { it.id == "openrouter" }
+        val provider = dev.jin.coder.ai.CustomProviderSpec(
+            id = "custom_test",
+            name = "Test",
+            baseUrl = "https://example.com/v1",
+            defaultModelId = "test-model",
+            supportsReasoningEffort = true
+        ).toOpenCodeProvider()
         val payload = client.buildChatCompletionsPayload(
             provider = provider,
             modelId = "test-model",

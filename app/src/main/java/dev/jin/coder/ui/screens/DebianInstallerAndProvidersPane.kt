@@ -636,6 +636,8 @@ fun ProvidersSettingsPane(
     onSelectModel: (providerId: String, modelId: String) -> Unit,
     onSaveProviderConfig: (providerId: String, apiKey: String, customUrl: String) -> Unit,
     onRefreshModels: (providerId: String) -> Unit,
+    onSaveCustomProvider: (name: String, baseUrl: String, protocol: ProviderProtocol, defaultModelId: String, apiKey: String, requiresApiKey: Boolean, supportsVision: Boolean, supportsReasoningEffort: Boolean) -> Unit = { _, _, _, _, _, _, _, _ -> },
+    onDeleteCustomProvider: (providerId: String) -> Unit = {},
     onTestProviderConnection: (providerId: String, apiKeyDraft: String, customUrlDraft: String) -> Unit = { _, _, _ -> },
     onUpdateApprovalSettings: (autoSafe: Boolean, autoBash: Boolean) -> Unit,
     onSaveEgressConfig: (EgressConfig) -> Unit = {},
@@ -668,11 +670,15 @@ fun ProvidersSettingsPane(
     var selectedSection by rememberSaveable { mutableStateOf(SettingsSection.GENERAL) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var freeOnlyFilter by rememberSaveable { mutableStateOf(false) }
-
-    val activeProvider = remember(settings.activeProviderId) {
-        ProviderCatalog.findProvider(settings.activeProviderId)
+    var showAddCustomProviderDialog by rememberSaveable { mutableStateOf(false) }
+    val allProviders = remember(settings.customProviders) {
+        ProviderCatalog.allProviders(settings.customProviders.map { it.toOpenCodeProvider() })
     }
-    val activeModel = remember(settings.activeProviderId, settings.activeModelId, liveModelsByProvider) {
+
+    val activeProvider = remember(settings.activeProviderId, allProviders) {
+        ProviderCatalog.findProvider(settings.activeProviderId, settings.customProviders.map { it.toOpenCodeProvider() })
+    }
+    val activeModel = remember(settings.activeProviderId, settings.activeModelId, liveModelsByProvider, settings.customProviders) {
         ProviderCatalog.resolveModel(
             providerId = settings.activeProviderId,
             modelId = settings.activeModelId,
@@ -683,8 +689,8 @@ fun ProvidersSettingsPane(
     val normalizedQuery = searchQuery.trim().lowercase(Locale.ROOT)
     val isSearching = normalizedQuery.isNotEmpty()
 
-    val orderedProviders = remember(settings.activeProviderId, freeOnlyFilter, normalizedQuery, liveModelsByProvider) {
-        ProviderCatalog.defaultProviders
+    val orderedProviders = remember(settings.activeProviderId, freeOnlyFilter, normalizedQuery, liveModelsByProvider, allProviders) {
+        allProviders
             .filter { provider ->
                 if (freeOnlyFilter && !provider.hasFreeModels) return@filter false
                 if (normalizedQuery.isEmpty()) return@filter true
@@ -1097,7 +1103,7 @@ fun ProvidersSettingsPane(
                                     iconTint = palette.primaryAccent,
                                     iconContainer = palette.primaryContainer,
                                     title = "Modelos y proveedores",
-                                    subtitle = "${ProviderCatalog.defaultProviders.size} proveedores · Activo: ${activeProvider.name}",
+                                    subtitle = "${allProviders.size} proveedor(es) · Activo: ${activeProvider.name}",
                                     onClick = { selectedSection = SettingsSection.MODELS }
                                 )
                                 HorizontalDivider(
@@ -1177,6 +1183,29 @@ fun ProvidersSettingsPane(
                                 )
                             }
                         }
+                        item {
+                            OutlinedButton(
+                                onClick = { showAddCustomProviderDialog = true },
+                                modifier = Modifier.fillMaxWidth().testTag("add_custom_provider_button"),
+                                border = BorderStroke(1.dp, palette.primaryAccent.copy(alpha = 0.55f)),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp), tint = palette.primaryAccent)
+                                Spacer(Modifier.width(6.dp))
+                                Text("Añadir proveedor personalizado", color = palette.primaryAccent)
+                            }
+                        }
+                        if (showAddCustomProviderDialog) {
+                            item {
+                                AddCustomProviderDialog(
+                                    onDismiss = { showAddCustomProviderDialog = false },
+                                    onSave = { name, baseUrl, proto, modelId, key, reqKey, vision, reasoning ->
+                                        onSaveCustomProvider(name, baseUrl, proto, modelId, key, reqKey, vision, reasoning)
+                                        showAddCustomProviderDialog = false
+                                    }
+                                )
+                            }
+                        }
 
                         if (!refreshMessage.isNullOrBlank()) {
                             item {
@@ -1226,6 +1255,7 @@ fun ProvidersSettingsPane(
                                 onSaveConfig = { key, url -> onSaveProviderConfig(provider.id, key, url) },
                                 onRefresh = { onRefreshModels(provider.id) },
                                 onTestConnection = { key, url -> onTestProviderConnection(provider.id, key, url) },
+                                onDeleteCustomProvider = if (provider.id != "bansos") ({ onDeleteCustomProvider(provider.id) }) else null,
                                 onStartGithubOAuth = onStartGithubOAuth,
                                 onCancelGithubOAuth = onCancelGithubOAuth
                             )
@@ -2829,6 +2859,75 @@ private fun McpServersManagerCard(
 }
 
 @Composable
+private fun AddCustomProviderDialog(
+    onDismiss: () -> Unit,
+    onSave: (String, String, ProviderProtocol, String, String, Boolean, Boolean, Boolean) -> Unit
+) {
+    val palette = LocalOpenCodePalette.current
+    var name by rememberSaveable { mutableStateOf("") }
+    var baseUrl by rememberSaveable { mutableStateOf("https://") }
+    var modelId by rememberSaveable { mutableStateOf("") }
+    var apiKey by rememberSaveable { mutableStateOf("") }
+    var isAnthropic by rememberSaveable { mutableStateOf(false) }
+    var requiresKey by rememberSaveable { mutableStateOf(true) }
+    var supportsVision by rememberSaveable { mutableStateOf(false) }
+    var supportsReasoning by rememberSaveable { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.surface,
+        title = { Text("Nuevo proveedor personalizado", color = TextPrimary, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Nombre (ej. OpenRouter, Ollama)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = baseUrl, onValueChange = { baseUrl = it }, label = { Text("URL base (ej. https://openrouter.ai/api/v1)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = modelId, onValueChange = { modelId = it }, label = { Text("ID de modelo inicial") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SelectablePill(label = "OpenAI compat.", selected = !isAnthropic, onClick = { isAnthropic = false })
+                    SelectablePill(label = "Anthropic", selected = isAnthropic, onClick = { isAnthropic = true })
+                }
+                OutlinedTextField(value = apiKey, onValueChange = { apiKey = it }, label = { Text(if (requiresKey) "API Key" else "API Key (opcional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text("Requiere API Key", color = TextSecondary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                    Switch(checked = requiresKey, onCheckedChange = { requiresKey = it })
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text("Soporta visión (imágenes)", color = TextSecondary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                    Switch(checked = supportsVision, onCheckedChange = { supportsVision = it })
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text("Soporta esfuerzo razonamiento", color = TextSecondary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                    Switch(checked = supportsReasoning, onCheckedChange = { supportsReasoning = it })
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = name.isNotBlank() && baseUrl.isNotBlank() && modelId.isNotBlank(),
+                onClick = {
+                    onSave(
+                        name,
+                        baseUrl,
+                        if (isAnthropic) ProviderProtocol.ANTHROPIC else ProviderProtocol.OPENAI_COMPATIBLE,
+                        modelId,
+                        apiKey,
+                        requiresKey,
+                        supportsVision,
+                        supportsReasoning
+                    )
+                }
+            ) { Text("Guardar") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancelar") }
+        }
+    )
+}
+
+@Composable
 private fun ProviderCard(
     provider: OpenCodeProvider,
     models: List<OpenCodeModel>,
@@ -2845,6 +2944,7 @@ private fun ProviderCard(
     onSaveConfig: (String, String) -> Unit,
     onRefresh: () -> Unit,
     onTestConnection: (String, String) -> Unit = { _, _ -> },
+    onDeleteCustomProvider: (() -> Unit)? = null,
     onStartGithubOAuth: () -> Unit,
     onCancelGithubOAuth: () -> Unit
 ) {
@@ -3130,11 +3230,24 @@ private fun ProviderCard(
                                 )
                             }
                             Spacer(Modifier.width(8.dp))
-                            StatusPill(
-                                text = model.badge,
-                                color = if (model.isFree) FreeBadgeGreen else TextSecondary,
-                                container = if (model.isFree) FreeBadgeContainer else palette.bg
-                            )
+                            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                StatusPill(
+                                    text = model.badge,
+                                    color = if (model.isFree) FreeBadgeGreen else TextSecondary,
+                                    container = if (model.isFree) FreeBadgeContainer else palette.bg
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    if (model.supportsVision) {
+                                        StatusPill(text = "👁 Visión", color = palette.secondaryAccent, container = palette.secondaryContainer)
+                                    }
+                                    if (model.supportsReasoningEffort) {
+                                        StatusPill(text = "⚡ Razon.", color = palette.primaryAccent, container = palette.primaryContainer)
+                                    }
+                                    if (model.usesResponsesApi) {
+                                        StatusPill(text = "Resp.", color = TextSecondary, container = palette.bg)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -3152,6 +3265,15 @@ private fun ProviderCard(
                     }
                 }
 
+                if (onDeleteCustomProvider != null) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton(onClick = onDeleteCustomProvider) {
+                            Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = StatusError, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Eliminar proveedor", color = StatusError, style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
                 if (provider.protocol != ProviderProtocol.FIREBASE_PLACEHOLDER) {
                     HorizontalDivider(color = palette.border.copy(alpha = 0.45f))
 

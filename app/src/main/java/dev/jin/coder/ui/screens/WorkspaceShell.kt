@@ -876,6 +876,10 @@ fun OpenCodeWorkspaceShell(
                             onSelectModel = { pId, mId -> viewModel.selectModel(pId, mId) },
                             onSaveProviderConfig = { pId, key, url -> viewModel.saveProviderConfig(pId, key, url) },
                             onRefreshModels = { pId -> viewModel.refreshLiveModels(pId) },
+                            onSaveCustomProvider = { name, url, proto, model, key, reqKey, vis, reas ->
+                                viewModel.saveCustomProvider(name, url, proto, model, key, reqKey, vis, reas)
+                            },
+                            onDeleteCustomProvider = { pId -> viewModel.deleteCustomProvider(pId) },
                             onUpdateApprovalSettings = { safe, bash -> viewModel.updateApprovalSettings(safe, bash) },
                             onSaveEgressConfig = { cfg -> viewModel.saveEgressConfig(cfg) },
                             onInstallWarpClient = { viewModel.installWarpClient() },
