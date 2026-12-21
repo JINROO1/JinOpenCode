@@ -972,6 +972,7 @@ fun ProvidersSettingsPane(
                                 onSaveConfig = { key, url -> onSaveProviderConfig(provider.id, key, url) },
                                 onRefresh = { onRefreshModels(provider.id) },
                                 onTestConnection = { key, url -> onTestProviderConnection(provider.id, key, url) },
+                                onDeleteCustomProvider = if (provider.id != "bansos") ({ onDeleteCustomProvider(provider.id) }) else null,
                                 onStartGithubOAuth = onStartGithubOAuth,
                                 onCancelGithubOAuth = onCancelGithubOAuth
                             )

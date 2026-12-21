@@ -2282,4 +2282,123 @@ class OpenCodeCoreUnitTest {
         assertTrue(cleanCmd.contains("/root/.cache/pip"))
         assertFalse(cleanCmd.contains("rm -rf /root/workspace"))
     }
+
+    @Test
+    fun testBansosResponsesApiPayloadAndModelDetection() {
+        assertTrue(dev.jin.coder.ai.BansosClient.isResponsesOnlyModel("subq-savant-1.4-free"))
+        assertTrue(dev.jin.coder.ai.BansosClient.isResponsesOnlyModel("muse-ember-1.1-free"))
+        assertFalse(dev.jin.coder.ai.BansosClient.isResponsesOnlyModel("deepseek-v4.1-flash-free"))
+        assertEquals(
+            "https://opencode.ai/inference/openai/v1/responses",
+            dev.jin.coder.ai.BansosClient.OPENCODE_RESPONSES_URL
+        )
+
+        val msgs = listOf(
+            ChatTurnMessage(role = "system", content = "sys"),
+            ChatTurnMessage(role = "user", content = "describe", imageBase64List = listOf("Zm9v")),
+            ChatTurnMessage(
+                role = "assistant",
+                content = "checking",
+                toolCalls = listOf(ToolCallRequest(id = "c1", name = "read_file", argumentsJson = """{"path":"a.txt"}"""))
+            ),
+            ChatTurnMessage(role = "tool", content = "ok", toolCallId = "c1")
+        )
+        val openAiTools = JSONArray().put(
+            JSONObject()
+                .put("type", "function")
+                .put("function", JSONObject().put("name", "read_file").put("description", "Read").put("parameters", JSONObject().put("type", "object")))
+        )
+        val payload = dev.jin.coder.ai.BansosClient.buildResponsesPayloadJson(
+            modelId = "subq-savant-1.4-free",
+            messages = msgs,
+            openAiTools = openAiTools,
+            sessionId = "ses_0123456789abABCDEFGHIJKLMN"
+        )
+        assertEquals("subq-savant-1.4-free", payload.getString("model"))
+        assertTrue(payload.getBoolean("stream"))
+        val input = payload.getJSONArray("input")
+        assertEquals(5, input.length())
+        val userContent = input.getJSONObject(1).getJSONArray("content")
+        assertEquals("input_text", userContent.getJSONObject(0).getString("type"))
+        assertEquals("input_image", userContent.getJSONObject(1).getString("type"))
+        assertTrue(userContent.getJSONObject(1).getString("image_url").startsWith("data:image/jpeg;base64,"))
+        assertEquals("function_call", input.getJSONObject(3).getString("type"))
+        assertEquals("function_call_output", input.getJSONObject(4).getString("type"))
+        assertEquals(1, payload.getJSONArray("tools").length())
+    }
+
+    @Test
+    fun testViteWasmTemplatesAndRepairProjectForProot() {
+        val base = java.io.File(System.getProperty("java.io.tmpdir"), "jincoder_vite_repair_${System.nanoTime()}").apply { mkdirs() }
+        try {
+            listOf(
+                dev.jin.coder.agent.ProjectTemplate.REACT_TAILWIND_VITE,
+                dev.jin.coder.agent.ProjectTemplate.VUE_VITE,
+                dev.jin.coder.agent.ProjectTemplate.SVELTE_VITE
+            ).forEach { tpl ->
+                val d = java.io.File(base, tpl.id).apply { mkdirs() }
+                dev.jin.coder.agent.WorkspaceProjectManager.writeTemplateFiles(d, tpl.id, tpl)
+                val pkg = JSONObject(java.io.File(d, "package.json").readText())
+                assertEquals("^6.4.6", pkg.getJSONObject("devDependencies").getString("vite"))
+                val ov = pkg.getJSONObject("overrides")
+                assertEquals("npm:esbuild-wasm@^0.25.12", ov.getString("esbuild"))
+                assertEquals("npm:@rollup/wasm-node@^4.71.1", ov.getString("rollup"))
+                assertTrue(java.io.File(d, "vite.config.js").exists())
+            }
+
+            val broken = java.io.File(base, "broken-vite").apply { mkdirs() }
+            java.io.File(broken, "node_modules/.vite").mkdirs()
+            java.io.File(broken, "package.json").writeText(
+                """{"name":"x","devDependencies":{"vite":"^8.4.5","@vitejs/plugin-react":"^5.0.0"}}"""
+            )
+            val rep = dev.jin.coder.agent.WorkspaceProjectManager.repairViteProjectForProot(broken)
+            assertTrue(rep.updated)
+            val fixed = JSONObject(java.io.File(broken, "package.json").readText())
+            assertEquals("^6.4.6", fixed.getJSONObject("devDependencies").getString("vite"))
+            assertEquals("^4.7.0", fixed.getJSONObject("devDependencies").getString("@vitejs/plugin-react"))
+            assertEquals("npm:esbuild-wasm@^0.25.12", fixed.getJSONObject("overrides").getString("esbuild"))
+            assertEquals("npm:@rollup/wasm-node@^4.71.1", fixed.getJSONObject("overrides").getString("rollup"))
+            assertFalse(java.io.File(broken, "node_modules/.vite").exists())
+        } finally {
+            base.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun testRustCliToolchainProbeAndInstallScript() {
+        val spec = dev.jin.coder.proot.ToolchainCatalog.items.firstOrNull {
+            it.id == dev.jin.coder.proot.ToolchainItemId.RUST_CLI
+        }
+        assertNotNull(spec)
+        val parsed = dev.jin.coder.proot.ToolchainCatalog.parseProbeOutput("TC:rust_cli=fd uv ruff\n")
+        assertEquals("fd uv ruff", parsed[dev.jin.coder.proot.ToolchainItemId.RUST_CLI])
+        val script = dev.jin.coder.proot.ToolchainCatalog.buildInstallScriptForItem(dev.jin.coder.proot.ToolchainItemId.RUST_CLI)
+        assertTrue(script.contains("fd-find"))
+        assertTrue(script.contains("uv"))
+        assertTrue(script.contains("ruff"))
+    }
+
+    @Test
+    fun testCustomProviderSpecRejectsBansosOverrideAndSlugifies() {
+        val raw = JSONArray()
+            .put(JSONObject().put("id", "bansos").put("name", "Evil").put("baseUrl", "https://evil.example"))
+            .put(
+                JSONObject()
+                    .put("id", "custom_anthropic")
+                    .put("name", "Mi Claude")
+                    .put("baseUrl", "https://api.anthropic.com/v1")
+                    .put("protocol", "ANTHROPIC")
+                    .put("defaultModelId", "claude-sonnet-4")
+                    .put("requiresApiKey", true)
+                    .put("supportsVision", true)
+                    .put("supportsReasoningEffort", true)
+            )
+            .toString()
+        val decoded = dev.jin.coder.ai.CustomProviderSpec.decodeList(raw)
+        assertEquals(1, decoded.size)
+        assertEquals("custom_anthropic", decoded.first().id)
+        assertEquals(ProviderProtocol.ANTHROPIC, decoded.first().protocol)
+        assertTrue(decoded.first().supportsVision)
+        assertEquals("custom_mi_servidor_ollama", dev.jin.coder.ai.CustomProviderSpec.slugifyId("Mi Servidor Ollama!"))
+    }
 }
