@@ -1561,7 +1561,7 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
     val prootProcesses: StateFlow<List<ProotProcessEntry>> = _prootProcesses.asStateFlow()
 
     fun repairViteProject(projectDebianPath: String) {
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             val dir = WorkspaceProjectManager.resolveHostProjectDir(installer, projectDebianPath)
             val res = WorkspaceProjectManager.repairViteProjectForProot(dir)
             _statusToast.value = res.summary
@@ -1569,7 +1569,7 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun refreshProotProcesses() {
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             val script = """
                 ps -eo pid=,rss=,args= 2>/dev/null | grep -E 'node|vite|esbuild|python|uvicorn|next|npm' | grep -v grep | head -n 20
                 echo "---PORTS---"
@@ -1603,7 +1603,7 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
 
     fun killProotProcess(pid: Int) {
         if (pid <= 1) return
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             runCatching { prootManager.executeCommand("kill -TERM $pid 2>/dev/null || kill -KILL $pid 2>/dev/null || true", timeoutMs = 5_000L) }
             _statusToast.value = "Señal de parada enviada al PID $pid"
             refreshProotProcesses()
@@ -1611,7 +1611,7 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun cleanupStaleProotProcesses() {
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             runCatching {
                 prootManager.executeCommand(
                     "pkill -f 'vite|esbuild|node_modules/.bin' 2>/dev/null || true",

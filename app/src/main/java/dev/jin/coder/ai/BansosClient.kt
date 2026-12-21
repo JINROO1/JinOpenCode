@@ -408,9 +408,7 @@ class BansosClient(
             )
             if (responsesOk) return@flow
             val fallbacks = resolveKiloFallbackModels(modelId, hasImages = hasImages)
-            emit(AiStreamEvent.TextDelta("
-> *(Bansos: /responses no disponible para `$modelId`; usando respaldo KiloCode gratuito)*
-"))
+            emit(AiStreamEvent.TextDelta("\n> *(Bansos: /responses no disponible para `$modelId`; usando respaldo KiloCode gratuito)*\n"))
             executeKiloStreamWithFallback(fallbacks, messages, callerTools, hasImages = hasImages)
             return@flow
         }

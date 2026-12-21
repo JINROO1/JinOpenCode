@@ -105,7 +105,7 @@ fun DebianTerminalPane(
     var searchQuery by rememberSaveable { mutableStateOf("") }
     val visibleLines = remember(lines, searchQuery) {
         val q = searchQuery.trim()
-        if (q.isEmpty()) lines else lines.filter { it.text.contains(q, ignoreCase = true) }
+        if (q.isEmpty()) lines else lines.filter { it.plainText.contains(q, ignoreCase = true) }
     }
     val listState = rememberLazyListState()
 

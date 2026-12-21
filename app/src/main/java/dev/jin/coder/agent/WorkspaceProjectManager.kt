@@ -720,8 +720,7 @@ object WorkspaceProjectManager {
             overrides.put("rollup", desiredRollup)
             actions.add("overrides.rollup -> @rollup/wasm-node@^4.71.1")
         }
-        pkgFile.writeText(pkg.toString(2) + "
-")
+        pkgFile.writeText(pkg.toString(2) + "\n")
 
         val cacheVite = File(projectDir, "node_modules/.vite")
         if (cacheVite.exists()) {
