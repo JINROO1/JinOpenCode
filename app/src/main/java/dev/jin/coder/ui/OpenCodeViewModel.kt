@@ -3056,6 +3056,10 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
                     projectConfig.skills.joinToString(", ") { "${it.name} (${it.description})" })
             }
             appendLine("""
+                |Compatibilidad PRoot/Android arm64 para Vite y bundlers JS:
+                |- Los binarios nativos de `esbuild`, `rollup` y `rolldown` (Vite 8+) pueden provocar `SIGBUS`/`SIGILL` dentro de PRoot/arm64.
+                |- Al crear o reparar proyectos Vite/React/Vue/Svelte, usa Vite 6 (`"vite": "^6.4.6"`, `"@vitejs/plugin-react": "^4.7.0"`), crea `vite.config.js` y añade `"overrides": { "esbuild": "npm:esbuild-wasm@^0.25.12", "rollup": "npm:@rollup/wasm-node@^4.71.1" }` en `package.json`.
+                |- Si un proyecto existente falla con `SIGBUS` o `SIGILL` al ejecutar `vite`, aplica esos `overrides` (sin recompilar binarios Go), borra `node_modules` y `package-lock.json`, y ejecuta `npm install`. `UV_USE_IO_URING=0` y `/dev/shm` ya están configurados por el runtime.
                 |Plugins OpenCode v2: inspecciona primero `opencode.json` y `.opencode/plugins/`; las dependencias npm se declaran en `plugin` y deben instalarse en Debian. El subconjunto disponible incluye hooks documentados en `app_docs(topic=plugin_architecture)`, herramientas, modos BUILD/PLAN, perfiles de agente, prompts, workflows y contribuciones UI declarativas (`ui.sections`/`ui.actions`) renderizadas por Compose. Esta capa no implementa todo el runtime upstream; no asumas que APIs no listadas (por ejemplo `permission.ask`) están conectadas. Consulta también `docs/PLUGINS.md` y no instales ni ejecutes plugins de terceros sin revisar su código y efectos.
             |""".trimMargin())
             if (!projectConfig.agentsInstructions.isNullOrBlank()) {

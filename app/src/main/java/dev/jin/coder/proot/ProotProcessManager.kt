@@ -526,6 +526,7 @@ class ProotProcessManager(
             installer.workspaceDir.mkdirs()
         }
         val prootTmp = File(context.cacheDir, "proot_tmp").apply { mkdirs() }
+        val prootShm = File(context.cacheDir, "proot_shm").apply { mkdirs() }
         val hasFullDebianBash = File(rootfsDir, "bin/bash").exists() || File(rootfsDir, "usr/bin/bash").exists()
         val usingProot = report.hasProotBinary && hasFullDebianBash
 
@@ -537,6 +538,7 @@ class ProotProcessManager(
                 "-0",
                 "-r", rootfsDir.absolutePath,
                 "-b", "/dev",
+                "-b", "${prootShm.absolutePath}:/dev/shm",
                 "-b", "/proc",
                 "-b", "/sys",
                 "-b", "/dev/urandom:/dev/random",
@@ -546,6 +548,8 @@ class ProotProcessManager(
                 "HOME=/root",
                 "USER=root",
                 "LANG=C.UTF-8",
+                "TMPDIR=/tmp",
+                "UV_USE_IO_URING=0",
                 "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
             )
             extraEnv.forEach { (k, v) -> args.add("$k=$v") }
@@ -604,6 +608,7 @@ class ProotProcessManager(
             installer.workspaceDir.mkdirs()
         }
         val prootTmp = File(context.cacheDir, "proot_tmp").apply { mkdirs() }
+        val prootShm = File(context.cacheDir, "proot_shm").apply { mkdirs() }
 
         val pb = if (report.hasProotBinary) {
             val prootBin = report.prootBinaryFile!!.absolutePath
@@ -613,6 +618,7 @@ class ProotProcessManager(
                 "-0",
                 "-r", rootfsDir.absolutePath,
                 "-b", "/dev",
+                "-b", "${prootShm.absolutePath}:/dev/shm",
                 "-b", "/proc",
                 "-b", "/sys",
                 "-b", "/dev/urandom:/dev/random",
@@ -625,6 +631,8 @@ class ProotProcessManager(
                     put("HOME", "/root")
                     put("USER", "root")
                     put("LANG", "C.UTF-8")
+                    put("TMPDIR", "/tmp")
+                    put("UV_USE_IO_URING", "0")
                     put("SSL_CERT_FILE", "/etc/ssl/certs/ca-certificates.crt")
                     put("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
                     put("PROOT_TMP_DIR", prootTmp.absolutePath)
@@ -664,6 +672,7 @@ class ProotProcessManager(
         debianWorkDir: String,
         command: String?
     ): ProotLaunchSpec {
+        val prootShm = File(context.cacheDir, "proot_shm").apply { mkdirs() }
         val prootBin = report.prootBinaryFile!!.absolutePath
         val args = mutableListOf(
             prootBin,
@@ -671,6 +680,7 @@ class ProotProcessManager(
             "-0",
             "-r", rootfsDir.absolutePath,
             "-b", "/dev",
+            "-b", "${prootShm.absolutePath}:/dev/shm",
             "-b", "/proc",
             "-b", "/sys",
             "-b", "/dev/urandom:/dev/random",
@@ -681,6 +691,8 @@ class ProotProcessManager(
             "USER=root",
             "TERM=xterm-256color",
             "LANG=C.UTF-8",
+            "TMPDIR=/tmp",
+            "UV_USE_IO_URING=0",
             "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
         )
         dev.jin.coder.egress.ProxyRouterHolder.buildProotProxyEnvMap().forEach { (k, v) ->

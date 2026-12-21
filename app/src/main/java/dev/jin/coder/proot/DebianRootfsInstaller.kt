@@ -412,6 +412,7 @@ class DebianRootfsInstaller(
         ensureRealDirectory(rootfsBaseDir)
         ensureRealDirectory(File(rootfsBaseDir, "etc"))
         ensureRealDirectory(File(rootfsBaseDir, "tmp"))
+        ensureRealDirectory(File(rootfsBaseDir, "dev/shm"))
         ensureRealDirectory(File(rootfsBaseDir, "root"))
         ensureRealDirectory(workspaceDir)
 

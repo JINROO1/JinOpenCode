@@ -1108,6 +1108,33 @@ class OpenCodeCoreUnitTest {
     }
 
     @Test
+    fun testReactViteTemplateUsesWasmOverridesAndViteConfig() {
+        val tmpDir = kotlin.io.path.createTempDirectory("jincoder-vite-tpl").toFile()
+        try {
+            dev.jin.coder.agent.WorkspaceProjectManager.writeTemplateFiles(
+                dir = tmpDir,
+                displayName = "WebBonita",
+                template = dev.jin.coder.agent.ProjectTemplate.REACT_VITE
+            )
+            val pkgFile = java.io.File(tmpDir, "package.json")
+            assertTrue(pkgFile.exists())
+            val pkg = org.json.JSONObject(pkgFile.readText())
+            val devDeps = pkg.getJSONObject("devDependencies")
+            assertEquals("^6.4.6", devDeps.getString("vite"))
+            assertEquals("^4.7.0", devDeps.getString("@vitejs/plugin-react"))
+            val overrides = pkg.getJSONObject("overrides")
+            assertEquals("npm:esbuild-wasm@^0.25.12", overrides.getString("esbuild"))
+            assertEquals("npm:@rollup/wasm-node@^4.71.1", overrides.getString("rollup"))
+            val cfgFile = java.io.File(tmpDir, "vite.config.js")
+            assertTrue(cfgFile.exists())
+            assertTrue(cfgFile.readText().contains("defineConfig"))
+            assertTrue(cfgFile.readText().contains("react()"))
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun testSessionUpdateDoesNotCascadeDeleteMessages() = kotlinx.coroutines.runBlocking {
         val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>()
         val db = dev.jin.coder.data.OpenCodeDatabase.getInstance(app)

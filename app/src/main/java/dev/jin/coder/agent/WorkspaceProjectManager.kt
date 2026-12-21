@@ -415,7 +415,7 @@ object WorkspaceProjectManager {
         return count to totalSize
     }
 
-    private fun writeTemplateFiles(dir: File, displayName: String, template: ProjectTemplate) {
+    internal fun writeTemplateFiles(dir: File, displayName: String, template: ProjectTemplate) {
         val gitignore = "node_modules/\nbuild/\ndist/\n.venv/\n__pycache__/\n.env\n*.log\n"
         File(dir, ".gitignore").writeText(gitignore)
         val pkgName = sanitizeSlug(displayName).ifBlank { "app" }
@@ -511,7 +511,10 @@ object WorkspaceProjectManager {
                 )
             }
             ProjectTemplate.REACT_VITE -> {
-                File(dir, "README.md").writeText("# $displayName\n\nEjecuta `npm install && npm run dev`.\n")
+                File(dir, "README.md").writeText(
+                    "# $displayName\n\nEjecuta `npm install && npm run dev`.\n\n" +
+                        "Configurado con `esbuild-wasm` y `@rollup/wasm-node` (via `overrides` en `package.json`) para evitar `SIGBUS`/`SIGILL` en PRoot/Android arm64.\n"
+                )
                 File(dir, "package.json").writeText(
                     """
                     {
@@ -521,9 +524,18 @@ object WorkspaceProjectManager {
                       "type": "module",
                       "scripts": { "dev": "vite --host 0.0.0.0", "build": "vite build" },
                       "dependencies": { "react": "^18.3.1", "react-dom": "^18.3.1" },
-                      "devDependencies": { "@vitejs/plugin-react": "^4.3.0", "vite": "^6.0.0" }
+                      "devDependencies": { "@vitejs/plugin-react": "^4.7.0", "vite": "^6.4.6" },
+                      "overrides": {
+                        "esbuild": "npm:esbuild-wasm@^0.25.12",
+                        "rollup": "npm:@rollup/wasm-node@^4.71.1"
+                      }
                     }
                     """.trimIndent() + "\n"
+                )
+                File(dir, "vite.config.js").writeText(
+                    "import { defineConfig } from 'vite';\n" +
+                        "import react from '@vitejs/plugin-react';\n\n" +
+                        "export default defineConfig({\n  plugins: [react()]\n});\n"
                 )
                 File(dir, "index.html").writeText("<!doctype html><html><body><div id=\"root\"></div><script type=\"module\" src=\"/src/main.jsx\"></script></body></html>\n")
                 File(dir, "src").mkdirs()
