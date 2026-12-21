@@ -116,8 +116,8 @@ class BansosClientHttpTest {
         val sseResp = buildString {
             append("data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"Pensando...\"}\n\n")
             append("data: {\"type\":\"response.output_text.delta\",\"delta\":\"Respuesta nativa\"}\n\n")
-            append("data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"call_id\":\"fc_1\",\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\"}}\n\n")
-            append("data: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"fc_1\",\"delta\":\"\\\"a.txt\\\"}\"}\n\n")
+            append("data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"id\":\"item_9\",\"call_id\":\"fc_1\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\"}}\n\n")
+            append("data: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"item_9\",\"delta\":\"\\\"a.txt\\\"}\"}\n\n")
             append("data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":12,\"output_tokens\":8}}}\n\n")
             append("data: [DONE]\n\n")
         }
@@ -143,8 +143,13 @@ class BansosClientHttpTest {
         assertEquals("read_file", okDone.toolCalls.first().name)
         assertEquals("/opencode/responses", server.takeRequest().path)
 
-        // Now simulate /responses 500 -> should fallback to KiloCode gateway cleanly
-        server.enqueue(MockResponse().setResponseCode(500).setBody("upstream down"))
+        // Now simulate /responses 429 FreeUsageLimitError -> honest HTTP 429 notice + KiloCode fallback
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(429)
+                .setHeader("retry-after", "3600")
+                .setBody("""{"error":{"type":"FreeUsageLimitError","message":"Free usage limit reached"}}""")
+        )
         server.enqueue(
             MockResponse()
                 .setResponseCode(200)
@@ -160,6 +165,7 @@ class BansosClientHttpTest {
         ).toList()
         val fbDone = fbEvents.filterIsInstance<AiStreamEvent.Completed>().single()
         assertTrue(fbDone.fullText.contains("Fallback OK"))
+        assertTrue(fbEvents.filterIsInstance<AiStreamEvent.TextDelta>().any { it.delta.contains("HTTP 429") })
         assertEquals("/opencode/responses", server.takeRequest().path)
         assertEquals("/kilo/chat/completions", server.takeRequest().path)
     }

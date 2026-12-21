@@ -1096,7 +1096,7 @@ class OpenCodeCoreUnitTest {
         )
 
         val subqVisionChain = dev.jin.coder.ai.BansosClient.resolveKiloFallbackModels("subq-savant-1.4-free", hasImages = true)
-        assertEquals("subquadratic/subq-savant-1.4", subqVisionChain.first())
+        assertEquals("nvidia/nemotron-3.5-super-vl:free", subqVisionChain.first())
         assertTrue(subqVisionChain.contains("nvidia/nemotron-3.5-super-vl:free"))
         assertTrue(subqVisionChain.contains("openrouter/free"))
         assertFalse(subqVisionChain.contains("kilo-auto/free"))

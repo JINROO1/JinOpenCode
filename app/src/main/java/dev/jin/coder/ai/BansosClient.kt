@@ -175,7 +175,6 @@ class BansosClient(
 
         val KILO_VISION_FALLBACK_MODELS = listOf(
             "nvidia/nemotron-3.5-super-vl:free",
-            "subquadratic/subq-savant-1.4",
             "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
             "openrouter/free"
         )
@@ -197,12 +196,7 @@ class BansosClient(
 
         internal fun resolveKiloFallbackModels(requestedModelId: String, hasImages: Boolean): List<String> {
             if (!hasImages) return listOf(DEFAULT_KILO_FALLBACK_MODEL)
-            val ordered = linkedSetOf<String>()
-            if (requestedModelId.contains("subq-savant", ignoreCase = true)) {
-                ordered.add("subquadratic/subq-savant-1.4")
-            }
-            ordered.addAll(KILO_VISION_FALLBACK_MODELS)
-            return ordered.toList()
+            return KILO_VISION_FALLBACK_MODELS.toList()
         }
 
         val OPENCODE_MODELS = setOf(
@@ -404,18 +398,35 @@ class BansosClient(
             return@flow
         }
 
-        // Despacho nativo /responses para modelos Responses-API-only (subq-savant-1.4-free, muse-ember-1.1-free)
+        // Despacho nativo /responses con wire v3 (<env> + read/shell) para modelos Responses-API-only
         if (isResponsesOnlyModel(modelId)) {
             val rSession = if (!sessionId.isNullOrBlank() && SESSION_REGEX.matches(sessionId)) sessionId else currentSession(conversationId)
-            val responsesOk = executeOpencodeResponsesStream(
+            val rWire = prepareOpencodeWire(messages, callerTools, conversationId, allowTools)
+            val outcome = executeOpencodeResponsesStream(
                 modelId = modelId,
-                messages = messages,
-                callerTools = callerTools,
+                messages = rWire.messages,
+                wireTools = rWire.wireTools,
+                wireToCallerMap = rWire.wireToCallerMap,
+                validCallerToolNames = rWire.validCallerToolNames,
                 sessionId = rSession
             )
-            if (responsesOk) return@flow
+            if (outcome is ResponsesStreamOutcome.Success) return@flow
             val fallbacks = resolveKiloFallbackModels(modelId, hasImages = hasImages)
-            emit(AiStreamEvent.TextDelta("\n> *(Bansos: /responses no disponible para `$modelId`; usando respaldo KiloCode gratuito)*\n"))
+            val notice = when (outcome) {
+                is ResponsesStreamOutcome.RateLimited -> {
+                    val waitHint = outcome.retryAfterSec?.takeIf { it > 0 }?.let { sec ->
+                        val min = (sec + 59) / 60
+                        ", reintento en ~${min} min"
+                    }.orEmpty()
+                    "OpenCode Zen alcanzó su límite gratuito (HTTP 429$waitHint); usando respaldo KiloCode gratuito"
+                }
+                is ResponsesStreamOutcome.Failed ->
+                    "OpenCode Zen /responses devolvió ${outcome.reason}; usando respaldo KiloCode gratuito"
+                ResponsesStreamOutcome.Success -> ""
+            }
+            if (notice.isNotBlank()) {
+                emit(AiStreamEvent.TextDelta("\n> *($notice)*\n"))
+            }
             executeKiloStreamWithFallback(fallbacks, messages, callerTools, hasImages = hasImages)
             return@flow
         }
@@ -904,13 +915,21 @@ class BansosClient(
         var name: String,
         val arguments: StringBuilder
     )
+    private sealed interface ResponsesStreamOutcome {
+        data object Success : ResponsesStreamOutcome
+        data class RateLimited(val retryAfterSec: Int?) : ResponsesStreamOutcome
+        data class Failed(val reason: String) : ResponsesStreamOutcome
+    }
+
     private suspend fun FlowCollector<AiStreamEvent>.executeOpencodeResponsesStream(
         modelId: String,
         messages: List<ChatTurnMessage>,
-        callerTools: JSONArray,
+        wireTools: JSONArray,
+        wireToCallerMap: Map<String, String>,
+        validCallerToolNames: Set<String>,
         sessionId: String
-    ): Boolean {
-        val payload = buildResponsesPayloadJson(modelId, messages, callerTools, sessionId)
+    ): ResponsesStreamOutcome {
+        val payload = buildResponsesPayloadJson(modelId, messages, wireTools, sessionId)
         val traceId = randomHex(16)
         val spanId = randomHex(8)
         val request = Request.Builder()
@@ -935,12 +954,22 @@ class BansosClient(
         return try {
             call.execute().use { resp ->
                 if (!resp.isSuccessful) {
-                    return@use false
+                    val code = resp.code
+                    val errBody = runCatching { resp.body?.string().orEmpty() }.getOrDefault("").trim()
+                    if (code == 429) {
+                        val retrySec = resp.header("retry-after")?.trim()?.toIntOrNull()
+                        return@use ResponsesStreamOutcome.RateLimited(retrySec)
+                    }
+                    val snippet = runCatching {
+                        JSONObject(errBody).optJSONObject("error")?.optString("message").orEmpty()
+                    }.getOrDefault("").ifBlank { errBody.take(120) }.replace("\n", " ").trim()
+                    return@use ResponsesStreamOutcome.Failed(if (snippet.isNotBlank()) "HTTP $code: $snippet" else "HTTP $code")
                 }
-                val body = resp.body ?: return@use false
+                val body = resp.body ?: return@use ResponsesStreamOutcome.Failed("respuesta vacía")
                 val textOut = StringBuilder()
                 val reasoningOut = StringBuilder()
                 val callsById = linkedMapOf<String, MutableToolCall>()
+                val itemIdToCallId = mutableMapOf<String, String>()
                 var activeCallId: String? = null
                 var promptTokens = 0
                 var completionTokens = 0
@@ -967,7 +996,9 @@ class BansosClient(
                             "response.output_item.added" -> {
                                 val item = evt.optJSONObject("item") ?: continue
                                 if (item.optString("type") == "function_call") {
-                                    val cId = item.optString("call_id").ifBlank { item.optString("id").ifBlank { "call_${callsById.size}" } }
+                                    val itemId = item.optString("id")
+                                    val cId = item.optString("call_id").ifBlank { itemId.ifBlank { "call_${callsById.size}" } }
+                                    if (itemId.isNotBlank()) itemIdToCallId[itemId] = cId
                                     activeCallId = cId
                                     callsById[cId] = MutableToolCall(
                                         id = cId,
@@ -978,7 +1009,11 @@ class BansosClient(
                             }
                             "response.function_call_arguments.delta" -> {
                                 val delta = optNonNullString(evt, "delta") ?: continue
-                                val cId = evt.optString("item_id").takeIf { callsById.containsKey(it) } ?: activeCallId ?: continue
+                                val rawItemId = evt.optString("item_id")
+                                val cId = itemIdToCallId[rawItemId]
+                                    ?: rawItemId.takeIf { callsById.containsKey(it) }
+                                    ?: activeCallId
+                                    ?: continue
                                 callsById[cId]?.arguments?.append(delta)
                             }
                             "response.completed" -> {
@@ -994,9 +1029,20 @@ class BansosClient(
                 }
                 val parsedCalls = callsById.values
                     .filter { it.name.isNotBlank() }
-                    .map { ToolCallRequest(id = it.id, name = it.name, argumentsJson = it.arguments.toString().ifBlank { "{}" }) }
+                    .mapNotNull { callItem ->
+                        val resolved = wireToCallerMap[callItem.name.trim()] ?: callItem.name.trim()
+                        if (validCallerToolNames.isNotEmpty() && resolved !in validCallerToolNames) {
+                            null
+                        } else {
+                            ToolCallRequest(
+                                id = callItem.id,
+                                name = resolved,
+                                argumentsJson = callItem.arguments.toString().ifBlank { "{}" }
+                            )
+                        }
+                    }
                 if (textOut.isEmpty() && parsedCalls.isEmpty() && reasoningOut.isEmpty()) {
-                    false
+                    ResponsesStreamOutcome.Failed("stream vacío")
                 } else {
                     emit(
                         AiStreamEvent.Completed(
@@ -1008,18 +1054,18 @@ class BansosClient(
                             reportedOutputTokens = completionTokens.takeIf { it > 0 }
                         )
                     )
-                    true
+                    ResponsesStreamOutcome.Success
                 }
             }
         } catch (ce: CancellationException) {
             call.cancel()
             throw ce
-        } catch (_: Exception) {
+        } catch (e: Exception) {
             if (!currentCoroutineContext().isActive) {
                 call.cancel()
                 throw CancellationException("Responses stream cancelled")
             }
-            false
+            ResponsesStreamOutcome.Failed(e.message?.take(100) ?: "error de red")
         }
     }
 
