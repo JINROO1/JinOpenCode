@@ -72,36 +72,42 @@ data class CustomProviderSpec(
     val defaultModelId: String,
     val requiresApiKey: Boolean = true,
     val supportsVision: Boolean = false,
-    val supportsReasoningEffort: Boolean = false
+    val supportsReasoningEffort: Boolean = false,
+    val additionalModels: List<String> = emptyList()
 ) {
+    val allModelIds: List<String>
+        get() = (listOf(defaultModelId.trim().ifBlank { "default" }) + additionalModels.map { it.trim() })
+            .filter { it.isNotBlank() }
+            .distinct()
+
     fun toOpenCodeProvider(): OpenCodeProvider {
         val cleanProtocol = when (protocol) {
             ProviderProtocol.ANTHROPIC -> ProviderProtocol.ANTHROPIC
             else -> ProviderProtocol.OPENAI_COMPATIBLE
         }
-        val cleanModel = defaultModelId.trim().ifBlank { "default" }
+        val modelIds = allModelIds.ifEmpty { listOf("default") }
         return OpenCodeProvider(
             id = id,
             name = name.trim().ifBlank { id },
-            subtitle = "Proveedor personalizado (${if (cleanProtocol == ProviderProtocol.ANTHROPIC) "Anthropic" else "OpenAI Compatible"})",
+            subtitle = "Proveedor personalizado (${if (cleanProtocol == ProviderProtocol.ANTHROPIC) "Anthropic" else "OpenAI Compatible"}) · ${modelIds.size} modelo(s)",
             defaultBaseUrl = baseUrl.trim().trimEnd('/'),
             protocol = cleanProtocol,
             requiresApiKey = requiresApiKey,
             hasFreeModels = !requiresApiKey,
             modelsEndpointPath = "/models",
-            models = listOf(
+            models = modelIds.map { mId ->
                 OpenCodeModel(
-                    id = cleanModel,
-                    displayName = cleanModel,
+                    id = mId,
+                    displayName = mId,
                     providerId = id,
                     isFree = !requiresApiKey,
-                    contextTokens = ProviderCatalog.inferContextTokensByModelId(cleanModel),
+                    contextTokens = ProviderCatalog.inferContextTokensByModelId(mId),
                     maxOutputTokens = 16_384,
                     badge = "CUSTOM",
                     supportsReasoningEffort = supportsReasoningEffort,
                     supportsVision = supportsVision
                 )
-            )
+            }
         )
     }
 
@@ -118,6 +124,7 @@ data class CustomProviderSpec(
                     put("requiresApiKey", spec.requiresApiKey)
                     put("supportsVision", spec.supportsVision)
                     put("supportsReasoningEffort", spec.supportsReasoningEffort)
+                    put("additionalModels", org.json.JSONArray(spec.additionalModels.map { it.trim() }.filter { it.isNotBlank() }.distinct()))
                 })
             }
             return arr.toString()
@@ -143,7 +150,10 @@ data class CustomProviderSpec(
                         defaultModelId = o.optString("defaultModelId", "default").trim().ifBlank { "default" },
                         requiresApiKey = o.optBoolean("requiresApiKey", true),
                         supportsVision = o.optBoolean("supportsVision", false),
-                        supportsReasoningEffort = o.optBoolean("supportsReasoningEffort", false)
+                        supportsReasoningEffort = o.optBoolean("supportsReasoningEffort", false),
+                        additionalModels = o.optJSONArray("additionalModels")?.let { ma ->
+                            (0 until ma.length()).mapNotNull { i -> ma.optString(i).trim().takeIf { it.isNotBlank() } }.distinct()
+                        } ?: emptyList()
                     )
                 }
             }.getOrDefault(emptyList())
@@ -154,11 +164,15 @@ data class CustomProviderSpec(
                 .replace(Regex("[^a-z0-9]+"), "_")
                 .trim('_')
                 .ifBlank { "provider" }
-            return if (base == "bansos" || base == "opencode_zen" || base == "opencode-free") {
-                "custom_$base"
-            } else {
-                "custom_$base"
-            }
+            return "custom_$base"
+        }
+
+        fun slugifyUniqueId(name: String, existingIds: Set<String>): String {
+            val root = slugifyId(name)
+            if (root !in existingIds) return root
+            var idx = 2
+            while ("${root}_$idx" in existingIds) idx++
+            return "${root}_$idx"
         }
     }
 }
@@ -477,23 +491,24 @@ object ProviderCatalog {
             ensureModelsDevLoaded(client)
 
             val baseUrl = (customBaseUrl?.takeIf { it.isNotBlank() } ?: provider.defaultBaseUrl).trimEnd('/')
-            val url = if (provider.id == "opencode_zen" && customBaseUrl.isNullOrBlank()) {
-                "https://opencode.ai/zen/v1/models"
+            val isBansos = provider.id == "bansos"
+            val url = if (isBansos && customBaseUrl.isNullOrBlank()) {
+                "https://opencode.ai/inference/v1/models"
             } else {
                 "$baseUrl${provider.modelsEndpointPath}"
             }
 
             val reqBuilder = Request.Builder()
                 .url(url)
-                .header("User-Agent", if (provider.id == "opencode_zen") "opencode/2.6.3" else "OpenCode-Android/1.0")
+                .header("User-Agent", if (isBansos) BansosClient.getOpenCodeUA() else "JinCoder-Android/1.0")
                 .get()
-            if (provider.id == "opencode_zen") {
-                reqBuilder.header("x-opencode-client", "cli")
+            if (isBansos) {
+                reqBuilder.header("x-opencode-client", BansosClient.OPENCODE_CLIENT)
             }
             if (!apiKey.isNullOrBlank()) {
                 reqBuilder.header("Authorization", "Bearer ${apiKey.trim()}")
-            } else if (provider.id == "opencode_zen") {
-                reqBuilder.header("Authorization", "Bearer public")
+            } else if (isBansos) {
+                reqBuilder.header("Authorization", BansosClient.AUTH_HEADER)
             }
             client.newCall(reqBuilder.build()).execute().use { resp ->
                 if (!resp.isSuccessful) {
@@ -512,7 +527,7 @@ object ProviderCatalog {
                     val apiObj = obj.optJSONObject("api")
                     val chatObj = apiObj?.optJSONObject("chat-completions")
                     val responsesObj = apiObj?.optJSONObject("responses")
-                    if (apiObj != null && chatObj == null && responsesObj == null && provider.id == "opencode_zen") {
+                    if (apiObj != null && chatObj == null && responsesObj == null && isBansos) {
                         // Skip non-OpenAI-compatible protocols like `systemone` on OpenCode Zen
                         continue
                     }
@@ -606,11 +621,7 @@ object ProviderCatalog {
 
     private fun lookupModelsDev(providerId: String, modelId: String): ModelsDevEntry? {
         val devProvider = when (providerId) {
-            "opencode_zen" -> "opencode"
-            "github_copilot" -> "github-copilot"
-            "github_models" -> "github-models"
-            "together" -> "togetherai"
-            "gemini_firebase" -> "google"
+            "bansos", "opencode_zen" -> "opencode"
             else -> providerId
         }
         return modelsDevCache["$devProvider/$modelId"]

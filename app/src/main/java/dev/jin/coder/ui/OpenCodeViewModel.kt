@@ -1341,11 +1341,21 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
 
             when (val poll = githubOAuthManager.pollForAccessToken(challenge)) {
                 is DeviceOAuthPollResult.Success -> {
-                    preferences.saveProviderConfig("github_copilot", poll.accessToken, "")
-                    preferences.saveProviderConfig("github_models", poll.accessToken, "")
-                    preferences.setActiveModel("github_copilot", "gpt-4.1")
+                    val ghSpec = dev.jin.coder.ai.CustomProviderSpec(
+                        id = "custom_github_models",
+                        name = "GitHub Models (OAuth)",
+                        baseUrl = "https://models.inference.ai.azure.com",
+                        protocol = dev.jin.coder.ai.ProviderProtocol.OPENAI_COMPATIBLE,
+                        defaultModelId = "gpt-4.1",
+                        requiresApiKey = true,
+                        supportsVision = true,
+                        supportsReasoningEffort = true,
+                        additionalModels = listOf("gpt-4.1-mini", "gpt-4o", "o3-mini")
+                    )
+                    preferences.upsertCustomProvider(ghSpec, poll.accessToken)
+                    preferences.setActiveModel(ghSpec.id, ghSpec.defaultModelId)
                     _githubOAuthState.value = GitHubOAuthUiState.Authorized
-                    _statusToast.value = "GitHub Copilot autorizado por OAuth"
+                    _statusToast.value = "GitHub Models configurado como proveedor personalizado"
                 }
                 is DeviceOAuthPollResult.Failed -> {
                     _githubOAuthState.value = GitHubOAuthUiState.Error(poll.message)
@@ -1511,7 +1521,9 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
         apiKey: String,
         requiresApiKey: Boolean,
         supportsVision: Boolean,
-        supportsReasoningEffort: Boolean
+        supportsReasoningEffort: Boolean,
+        additionalModelsCsv: String = "",
+        existingId: String? = null
     ) {
         val cleanName = name.trim()
         val cleanUrl = baseUrl.trim().trimEnd('/')
@@ -1520,7 +1532,13 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
             _statusToast.value = "Completa nombre, URL base y modelo inicial"
             return
         }
-        val id = dev.jin.coder.ai.CustomProviderSpec.slugifyId(cleanName)
+        val extraModels = additionalModelsCsv.split(",", "\n", ";")
+            .map { it.trim() }
+            .filter { it.isNotBlank() && it != cleanModel }
+            .distinct()
+        val existingIds = providerSettings.value.customProviders.map { it.id }.toSet()
+        val id = existingId?.takeIf { it.isNotBlank() && it != "bansos" }
+            ?: dev.jin.coder.ai.CustomProviderSpec.slugifyUniqueId(cleanName, existingIds)
         val spec = dev.jin.coder.ai.CustomProviderSpec(
             id = id,
             name = cleanName,
@@ -1529,12 +1547,17 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
             defaultModelId = cleanModel,
             requiresApiKey = requiresApiKey,
             supportsVision = supportsVision,
-            supportsReasoningEffort = supportsReasoningEffort
+            supportsReasoningEffort = supportsReasoningEffort,
+            additionalModels = extraModels
         )
         viewModelScope.launch {
             preferences.upsertCustomProvider(spec, apiKey)
-            preferences.setActiveModel(id, cleanModel)
-            _statusToast.value = "Proveedor '$cleanName' añadido y activado"
+            if (existingId == null) {
+                preferences.setActiveModel(id, cleanModel)
+                _statusToast.value = "Proveedor '$cleanName' añadido y activado"
+            } else {
+                _statusToast.value = "Proveedor '$cleanName' actualizado (${spec.allModelIds.size} modelos)"
+            }
         }
     }
 

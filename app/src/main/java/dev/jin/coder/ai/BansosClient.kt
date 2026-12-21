@@ -1,5 +1,9 @@
 package dev.jin.coder.ai
 
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.FlowCollector
 import dev.jin.coder.agent.CustomAgentSpec
 import dev.jin.coder.agent.PluginDiscoveredTool
@@ -36,7 +40,10 @@ class BansosClient(
     private val httpClient: OkHttpClient = ProxyRouterHolder.buildDynamicClient(
         connectTimeoutSec = 25L,
         readTimeoutSec = 90L
-    )
+    ),
+    internal val opencodeChatUrl: String = OPENCODE_CHAT_URL,
+    internal val opencodeResponsesUrl: String = OPENCODE_RESPONSES_URL,
+    internal val kiloChatUrl: String = KILO_CHAT_URL
 ) {
     companion object {
         const val PROVIDER_ID = "bansos"
@@ -443,7 +450,7 @@ class BansosClient(
             val traceId = randomHex(16)
             val spanId = randomHex(8)
             val reqBuilder = Request.Builder()
-                .url(OPENCODE_CHAT_URL)
+                .url(opencodeChatUrl)
                 .header("User-Agent", getOpenCodeUA())
                 .header("Authorization", AUTH_HEADER)
                 .header("x-opencode-client", OPENCODE_CLIENT)
@@ -634,7 +641,7 @@ class BansosClient(
         }
 
         val req = Request.Builder()
-            .url(KILO_CHAT_URL)
+            .url(kiloChatUrl)
             .header("Content-Type", "application/json")
             .header("Accept", "text/event-stream")
             .post(payload.toString().toRequestBody("application/json".toMediaType()))
@@ -907,7 +914,7 @@ class BansosClient(
         val traceId = randomHex(16)
         val spanId = randomHex(8)
         val request = Request.Builder()
-            .url(OPENCODE_RESPONSES_URL)
+            .url(opencodeResponsesUrl)
             .header("User-Agent", getOpenCodeUA())
             .header("Authorization", AUTH_HEADER)
             .header("x-opencode-client", OPENCODE_CLIENT)
@@ -924,8 +931,9 @@ class BansosClient(
             .post(payload.toString().toRequestBody("application/json".toMediaType()))
             .build()
 
-        return runCatching {
-            httpClient.newCall(request).execute().use { resp ->
+        val call = httpClient.newCall(request)
+        return try {
+            call.execute().use { resp ->
                 if (!resp.isSuccessful) {
                     return@use false
                 }
@@ -939,6 +947,7 @@ class BansosClient(
 
                 body.charStream().buffered().use { reader ->
                     while (true) {
+                        currentCoroutineContext().ensureActive()
                         val rawLine = reader.readLine() ?: break
                         if (!rawLine.startsWith("data:")) continue
                         val dataStr = rawLine.removePrefix("data:").trim()
@@ -1002,7 +1011,16 @@ class BansosClient(
                     true
                 }
             }
-        }.getOrDefault(false)
+        } catch (ce: CancellationException) {
+            call.cancel()
+            throw ce
+        } catch (_: Exception) {
+            if (!currentCoroutineContext().isActive) {
+                call.cancel()
+                throw CancellationException("Responses stream cancelled")
+            }
+            false
+        }
     }
 
 }

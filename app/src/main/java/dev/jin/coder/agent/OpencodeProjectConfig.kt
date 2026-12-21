@@ -252,9 +252,7 @@ object OpencodeProjectConfigLoader {
                     while (pKeys.hasNext()) {
                         val pId = pKeys.next()
                         val normalizedProv = when (pId.lowercase()) {
-                            "opencode" -> "opencode_zen"
-                            "github-copilot" -> "github_copilot"
-                            "github-models" -> "github_models"
+                            "opencode", "opencode-free", "opencode_free", "opencode_zen" -> "bansos"
                             else -> pId
                         }
                         val modelsObj = provObj.optJSONObject(pId)?.optJSONObject("models") ?: continue

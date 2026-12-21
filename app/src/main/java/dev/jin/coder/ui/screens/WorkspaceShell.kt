@@ -882,8 +882,8 @@ fun OpenCodeWorkspaceShell(
                             onSelectModel = { pId, mId -> viewModel.selectModel(pId, mId) },
                             onSaveProviderConfig = { pId, key, url -> viewModel.saveProviderConfig(pId, key, url) },
                             onRefreshModels = { pId -> viewModel.refreshLiveModels(pId) },
-                            onSaveCustomProvider = { name, url, proto, model, key, reqKey, vis, reas ->
-                                viewModel.saveCustomProvider(name, url, proto, model, key, reqKey, vis, reas)
+                            onSaveCustomProvider = { name, url, proto, model, key, reqKey, vis, reas, extraCsv, existingId ->
+                                viewModel.saveCustomProvider(name, url, proto, model, key, reqKey, vis, reas, extraCsv, existingId)
                             },
                             onDeleteCustomProvider = { pId -> viewModel.deleteCustomProvider(pId) },
                             onUpdateApprovalSettings = { safe, bash -> viewModel.updateApprovalSettings(safe, bash) },

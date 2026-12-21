@@ -2054,13 +2054,18 @@ private fun MessageCard(
                             }.getOrNull()
                         }
                         if (bmp != null) {
+                            var showSentZoom by remember(b64) { mutableStateOf(false) }
+                            if (showSentZoom) {
+                                FullscreenZoomImageDialog(bitmap = bmp, onDismiss = { showSentZoom = false })
+                            }
                             Image(
                                 bitmap = bmp,
-                                contentDescription = "Imagen adjunta en mensaje",
+                                contentDescription = "Imagen adjunta en mensaje (tocar para ampliar)",
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
                                     .size(84.dp)
                                     .clip(RoundedCornerShape(8.dp))
+                                    .clickable { showSentZoom = true }
                             )
                         }
                     }

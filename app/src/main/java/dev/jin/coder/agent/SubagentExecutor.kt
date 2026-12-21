@@ -285,10 +285,7 @@ class SubagentExecutor(
             val rawProv = clean.substringBefore("/").lowercase()
             val rawModel = clean.substringAfter("/")
             val mappedProvId = when (rawProv) {
-                "opencode" -> "bansos"
-                "github-copilot" -> "github_copilot"
-                "github-models" -> "github_models"
-                "custom" -> "custom_openai"
+                "opencode", "opencode-free", "opencode_free", "opencode_zen" -> "bansos"
                 else -> rawProv
             }
             val matchedProv = ProviderCatalog.allProviders().firstOrNull { it.id == mappedProvId }

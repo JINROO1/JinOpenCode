@@ -60,7 +60,7 @@ class OpenAiCompatibleClient(
                 ?: modelApiBaseUrl?.takeIf { it.isNotBlank() }
                 ?: provider.defaultBaseUrl
             ).trimEnd('/')
-        val isOpenCodeGateway = provider.id == "opencode_zen" || baseUrl.contains("opencode.ai", ignoreCase = true)
+        val isOpenCodeGateway = provider.id == "bansos" || baseUrl.contains("opencode.ai", ignoreCase = true)
         val effectiveUsesResponses = usesResponsesApi ||
             (isOpenCodeGateway && (modelId.startsWith("muse-ember", ignoreCase = true) || modelId.startsWith("subq-savant", ignoreCase = true)))
         val endpoint = if (effectiveUsesResponses) "$baseUrl/responses" else "$baseUrl/chat/completions"

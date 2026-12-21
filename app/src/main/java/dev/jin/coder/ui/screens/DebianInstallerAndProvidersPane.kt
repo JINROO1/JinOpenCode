@@ -1,5 +1,6 @@
 package dev.jin.coder.ui.screens
 
+import androidx.compose.material.icons.filled.Edit
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
@@ -636,7 +637,7 @@ fun ProvidersSettingsPane(
     onSelectModel: (providerId: String, modelId: String) -> Unit,
     onSaveProviderConfig: (providerId: String, apiKey: String, customUrl: String) -> Unit,
     onRefreshModels: (providerId: String) -> Unit,
-    onSaveCustomProvider: (name: String, baseUrl: String, protocol: ProviderProtocol, defaultModelId: String, apiKey: String, requiresApiKey: Boolean, supportsVision: Boolean, supportsReasoningEffort: Boolean) -> Unit = { _, _, _, _, _, _, _, _ -> },
+    onSaveCustomProvider: (name: String, baseUrl: String, protocol: ProviderProtocol, defaultModelId: String, apiKey: String, requiresApiKey: Boolean, supportsVision: Boolean, supportsReasoningEffort: Boolean, additionalModelsCsv: String, existingId: String?) -> Unit = { _, _, _, _, _, _, _, _, _, _ -> },
     onDeleteCustomProvider: (providerId: String) -> Unit = {},
     onTestProviderConnection: (providerId: String, apiKeyDraft: String, customUrlDraft: String) -> Unit = { _, _, _ -> },
     onUpdateApprovalSettings: (autoSafe: Boolean, autoBash: Boolean) -> Unit,
@@ -671,6 +672,7 @@ fun ProvidersSettingsPane(
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var freeOnlyFilter by rememberSaveable { mutableStateOf(false) }
     var showAddCustomProviderDialog by rememberSaveable { mutableStateOf(false) }
+    var editingCustomProviderId by rememberSaveable { mutableStateOf<String?>(null) }
     val allProviders = remember(settings.customProviders) {
         ProviderCatalog.allProviders(settings.customProviders.map { it.toOpenCodeProvider() })
     }
@@ -972,6 +974,10 @@ fun ProvidersSettingsPane(
                                 onSaveConfig = { key, url -> onSaveProviderConfig(provider.id, key, url) },
                                 onRefresh = { onRefreshModels(provider.id) },
                                 onTestConnection = { key, url -> onTestProviderConnection(provider.id, key, url) },
+                                onEditCustomProvider = if (provider.id != "bansos") ({
+                                    editingCustomProviderId = provider.id
+                                    showAddCustomProviderDialog = true
+                                }) else null,
                                 onDeleteCustomProvider = if (provider.id != "bansos") ({ onDeleteCustomProvider(provider.id) }) else null,
                                 onStartGithubOAuth = onStartGithubOAuth,
                                 onCancelGithubOAuth = onCancelGithubOAuth
@@ -1186,7 +1192,7 @@ fun ProvidersSettingsPane(
                         }
                         item {
                             OutlinedButton(
-                                onClick = { showAddCustomProviderDialog = true },
+                                onClick = { editingCustomProviderId = null; showAddCustomProviderDialog = true },
                                 modifier = Modifier.fillMaxWidth().testTag("add_custom_provider_button"),
                                 border = BorderStroke(1.dp, palette.primaryAccent.copy(alpha = 0.55f)),
                                 shape = RoundedCornerShape(10.dp)
@@ -1198,10 +1204,16 @@ fun ProvidersSettingsPane(
                         }
                         if (showAddCustomProviderDialog) {
                             item {
+                                val editingSpec = settings.customProviders.firstOrNull { it.id == editingCustomProviderId }
                                 AddCustomProviderDialog(
-                                    onDismiss = { showAddCustomProviderDialog = false },
-                                    onSave = { name, baseUrl, proto, modelId, key, reqKey, vision, reasoning ->
-                                        onSaveCustomProvider(name, baseUrl, proto, modelId, key, reqKey, vision, reasoning)
+                                    initialSpec = editingSpec,
+                                    onDismiss = {
+                                        editingCustomProviderId = null
+                                        showAddCustomProviderDialog = false
+                                    },
+                                    onSave = { name, baseUrl, proto, modelId, key, reqKey, vision, reasoning, extraCsv, existingId ->
+                                        onSaveCustomProvider(name, baseUrl, proto, modelId, key, reqKey, vision, reasoning, extraCsv, existingId)
+                                        editingCustomProviderId = null
                                         showAddCustomProviderDialog = false
                                     }
                                 )
@@ -1256,6 +1268,10 @@ fun ProvidersSettingsPane(
                                 onSaveConfig = { key, url -> onSaveProviderConfig(provider.id, key, url) },
                                 onRefresh = { onRefreshModels(provider.id) },
                                 onTestConnection = { key, url -> onTestProviderConnection(provider.id, key, url) },
+                                onEditCustomProvider = if (provider.id != "bansos") ({
+                                    editingCustomProviderId = provider.id
+                                    showAddCustomProviderDialog = true
+                                }) else null,
                                 onDeleteCustomProvider = if (provider.id != "bansos") ({ onDeleteCustomProvider(provider.id) }) else null,
                                 onStartGithubOAuth = onStartGithubOAuth,
                                 onCancelGithubOAuth = onCancelGithubOAuth
@@ -2861,23 +2877,26 @@ private fun McpServersManagerCard(
 
 @Composable
 private fun AddCustomProviderDialog(
+    initialSpec: dev.jin.coder.ai.CustomProviderSpec? = null,
     onDismiss: () -> Unit,
-    onSave: (String, String, ProviderProtocol, String, String, Boolean, Boolean, Boolean) -> Unit
+    onSave: (String, String, ProviderProtocol, String, String, Boolean, Boolean, Boolean, String, String?) -> Unit
 ) {
     val palette = LocalOpenCodePalette.current
-    var name by rememberSaveable { mutableStateOf("") }
-    var baseUrl by rememberSaveable { mutableStateOf("https://") }
-    var modelId by rememberSaveable { mutableStateOf("") }
-    var apiKey by rememberSaveable { mutableStateOf("") }
-    var isAnthropic by rememberSaveable { mutableStateOf(false) }
-    var requiresKey by rememberSaveable { mutableStateOf(true) }
-    var supportsVision by rememberSaveable { mutableStateOf(false) }
-    var supportsReasoning by rememberSaveable { mutableStateOf(false) }
+    val k = initialSpec?.id ?: "new"
+    var name by rememberSaveable(k) { mutableStateOf(initialSpec?.name.orEmpty()) }
+    var baseUrl by rememberSaveable(k) { mutableStateOf(initialSpec?.baseUrl ?: "https://") }
+    var modelId by rememberSaveable(k) { mutableStateOf(initialSpec?.defaultModelId.orEmpty()) }
+    var extraModelsCsv by rememberSaveable(k) { mutableStateOf(initialSpec?.additionalModels?.joinToString(", ").orEmpty()) }
+    var apiKey by rememberSaveable(k) { mutableStateOf("") }
+    var isAnthropic by rememberSaveable(k) { mutableStateOf(initialSpec?.protocol == ProviderProtocol.ANTHROPIC) }
+    var requiresKey by rememberSaveable(k) { mutableStateOf(initialSpec?.requiresApiKey ?: true) }
+    var supportsVision by rememberSaveable(k) { mutableStateOf(initialSpec?.supportsVision ?: false) }
+    var supportsReasoning by rememberSaveable(k) { mutableStateOf(initialSpec?.supportsReasoningEffort ?: false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = palette.surface,
-        title = { Text("Nuevo proveedor personalizado", color = TextPrimary, fontWeight = FontWeight.Bold) },
+        title = { Text(if (initialSpec == null) "Nuevo proveedor personalizado" else "Editar proveedor", color = TextPrimary, fontWeight = FontWeight.Bold) },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -2885,12 +2904,13 @@ private fun AddCustomProviderDialog(
             ) {
                 OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Nombre (ej. OpenRouter, Ollama)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = baseUrl, onValueChange = { baseUrl = it }, label = { Text("URL base (ej. https://openrouter.ai/api/v1)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = modelId, onValueChange = { modelId = it }, label = { Text("ID de modelo inicial") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = modelId, onValueChange = { modelId = it }, label = { Text("ID de modelo principal") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = extraModelsCsv, onValueChange = { extraModelsCsv = it }, label = { Text("Modelos extra (separados por coma)") }, singleLine = false, maxLines = 3, modifier = Modifier.fillMaxWidth())
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     SelectablePill(label = "OpenAI compat.", selected = !isAnthropic, onClick = { isAnthropic = false })
                     SelectablePill(label = "Anthropic", selected = isAnthropic, onClick = { isAnthropic = true })
                 }
-                OutlinedTextField(value = apiKey, onValueChange = { apiKey = it }, label = { Text(if (requiresKey) "API Key" else "API Key (opcional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = apiKey, onValueChange = { apiKey = it }, label = { Text(if (initialSpec != null) "Nueva API Key (vacío = conservar)" else if (requiresKey) "API Key" else "API Key (opcional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                     Text("Requiere API Key", color = TextSecondary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                     Switch(checked = requiresKey, onCheckedChange = { requiresKey = it })
@@ -2917,7 +2937,9 @@ private fun AddCustomProviderDialog(
                         apiKey,
                         requiresKey,
                         supportsVision,
-                        supportsReasoning
+                        supportsReasoning,
+                        extraModelsCsv,
+                        initialSpec?.id
                     )
                 }
             ) { Text("Guardar") }
@@ -2945,6 +2967,7 @@ private fun ProviderCard(
     onSaveConfig: (String, String) -> Unit,
     onRefresh: () -> Unit,
     onTestConnection: (String, String) -> Unit = { _, _ -> },
+    onEditCustomProvider: (() -> Unit)? = null,
     onDeleteCustomProvider: (() -> Unit)? = null,
     onStartGithubOAuth: () -> Unit,
     onCancelGithubOAuth: () -> Unit
@@ -3266,12 +3289,21 @@ private fun ProviderCard(
                     }
                 }
 
-                if (onDeleteCustomProvider != null) {
+                if (onEditCustomProvider != null || onDeleteCustomProvider != null) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        TextButton(onClick = onDeleteCustomProvider) {
-                            Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = StatusError, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Eliminar proveedor", color = StatusError, style = MaterialTheme.typography.labelMedium)
+                        if (onEditCustomProvider != null) {
+                            TextButton(onClick = onEditCustomProvider) {
+                                Icon(Icons.Default.Edit, contentDescription = null, tint = palette.secondaryAccent, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Editar", color = palette.secondaryAccent, style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                        if (onDeleteCustomProvider != null) {
+                            TextButton(onClick = onDeleteCustomProvider) {
+                                Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = StatusError, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Eliminar proveedor", color = StatusError, style = MaterialTheme.typography.labelMedium)
+                            }
                         }
                     }
                 }
