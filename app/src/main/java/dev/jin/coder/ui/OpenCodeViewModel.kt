@@ -1550,6 +1550,79 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch { preferences.appendTerminalHistory(command) }
     }
 
+    data class ProotProcessEntry(
+        val pid: Int,
+        val rssMb: Float,
+        val command: String,
+        val ports: List<Int> = emptyList()
+    )
+
+    private val _prootProcesses = MutableStateFlow<List<ProotProcessEntry>>(emptyList())
+    val prootProcesses: StateFlow<List<ProotProcessEntry>> = _prootProcesses.asStateFlow()
+
+    fun repairViteProject(projectDebianPath: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val dir = WorkspaceProjectManager.resolveHostProjectDir(installer, projectDebianPath)
+            val res = WorkspaceProjectManager.repairViteProjectForProot(dir)
+            _statusToast.value = res.summary
+        }
+    }
+
+    fun refreshProotProcesses() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val script = """
+                ps -eo pid=,rss=,args= 2>/dev/null | grep -E 'node|vite|esbuild|python|uvicorn|next|npm' | grep -v grep | head -n 20
+                echo "---PORTS---"
+                cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | awk 'NR>1 && ${'$'}4=="0A" {print ${'$'}2}' | head -n 30
+            """.trimIndent()
+            val out = runCatching { prootManager.executeCommand(script, timeoutMs = 8_000L).stdout }.getOrDefault("")
+            val parts = out.split("---PORTS---")
+            val listeningPorts = parts.getOrNull(1).orEmpty().lineSequence()
+                .mapNotNull { line -> line.substringAfter(':', "").trim().toIntOrNull(16) }
+                .filter { it in 1024..65535 }
+                .distinct()
+                .sorted()
+                .toList()
+            val entries = parts.firstOrNull().orEmpty().lineSequence().mapNotNull { line ->
+                val trimmed = line.trim()
+                if (trimmed.isEmpty()) return@mapNotNull null
+                val tokens = trimmed.split(Regex("\\s+"), limit = 3)
+                if (tokens.size < 3) return@mapNotNull null
+                val pid = tokens[0].toIntOrNull() ?: return@mapNotNull null
+                val rssKb = tokens[1].toLongOrNull() ?: 0L
+                ProotProcessEntry(
+                    pid = pid,
+                    rssMb = rssKb / 1024f,
+                    command = tokens[2].take(120),
+                    ports = listeningPorts
+                )
+            }.toList()
+            _prootProcesses.value = entries
+        }
+    }
+
+    fun killProotProcess(pid: Int) {
+        if (pid <= 1) return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { prootManager.executeCommand("kill -TERM $pid 2>/dev/null || kill -KILL $pid 2>/dev/null || true", timeoutMs = 5_000L) }
+            _statusToast.value = "Señal de parada enviada al PID $pid"
+            refreshProotProcesses()
+        }
+    }
+
+    fun cleanupStaleProotProcesses() {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                prootManager.executeCommand(
+                    "pkill -f 'vite|esbuild|node_modules/.bin' 2>/dev/null || true",
+                    timeoutMs = 5_000L
+                )
+            }
+            _statusToast.value = "Limpieza de servidores/watchers PRoot enviada"
+            refreshProotProcesses()
+        }
+    }
+
     fun updateApprovalSettings(autoSafe: Boolean, autoBash: Boolean) {
         viewModelScope.launch {
             preferences.setToolApprovalPreferences(autoSafe, autoBash)

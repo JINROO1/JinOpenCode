@@ -8,7 +8,8 @@ enum class ToolchainItemId(val id: String) {
     BUILD_ESSENTIAL("build_essential"),
     GO("go"),
     RUST("rust"),
-    PHP("php")
+    PHP("php"),
+    RUST_CLI("rust_cli")
 }
 
 data class ToolchainToolSpec(
@@ -113,6 +114,14 @@ object ToolchainCatalog {
             sizeHint = "~45 MB",
             defaultSelected = false,
             aptPackages = listOf("php-cli", "composer")
+        ),
+        ToolchainToolSpec(
+            id = ToolchainItemId.RUST_CLI,
+            title = "Rust CLI (fd, uv, ruff)",
+            subtitle = "Herramientas rápidas en Rust sin instalar rustc: búsqueda fd, Python uv y linter ruff",
+            sizeHint = "~22 MB",
+            defaultSelected = false,
+            aptPackages = listOf("fd-find")
         )
     )
 
@@ -177,6 +186,13 @@ object ToolchainCatalog {
             if command -v php >/dev/null 2>&1 && command -v composer >/dev/null 2>&1; then
               echo "TC:php=${'$'}(php -r 'echo PHP_VERSION;' 2>/dev/null | head -n1)"
             fi
+            if command -v fd >/dev/null 2>&1 || command -v fdfind >/dev/null 2>&1 || command -v uv >/dev/null 2>&1 || command -v ruff >/dev/null 2>&1; then
+              RC=""
+              (command -v fd >/dev/null 2>&1 || command -v fdfind >/dev/null 2>&1) && RC="${'$'}RC fd"
+              command -v uv >/dev/null 2>&1 && RC="${'$'}RC uv"
+              command -v ruff >/dev/null 2>&1 && RC="${'$'}RC ruff"
+              echo "TC:rust_cli=${'$'}(echo ${'$'}RC | xargs)"
+            fi
         """.trimIndent()
     }
 
@@ -211,6 +227,28 @@ object ToolchainCatalog {
 
     fun buildInstallScriptForItem(id: ToolchainItemId): String {
         val spec = byId(id)
+        if (id == ToolchainItemId.RUST_CLI) {
+            return """
+                set -e
+                export DEBIAN_FRONTEND=noninteractive
+                export PATH="/usr/local/bin:/root/.local/bin:${'$'}PATH"
+                echo "[rust-cli] Instalando fd-find desde Debian apt..."
+                apt-get -o Dpkg::Use-Pty=0 -o Acquire::Check-Valid-Until=false install -y --no-install-recommends fd-find curl python3-pip
+                if command -v fdfind >/dev/null 2>&1 && [ ! -e /usr/local/bin/fd ]; then
+                  ln -sf "${'$'}(command -v fdfind)" /usr/local/bin/fd
+                fi
+                echo "[rust-cli] Instalando uv (gestor Python ultra rápido en Rust)..."
+                if ! command -v uv >/dev/null 2>&1; then
+                  curl -LsSf https://astral.sh/uv/install.sh | sh || python3 -m pip install --break-system-packages -U uv || true
+                  [ -x /root/.local/bin/uv ] && ln -sf /root/.local/bin/uv /usr/local/bin/uv || true
+                fi
+                echo "[rust-cli] Instalando ruff (linter/formatter Python en Rust)..."
+                if ! command -v ruff >/dev/null 2>&1; then
+                  python3 -m pip install --break-system-packages -U ruff || true
+                fi
+                echo "[rust-cli] Listo: fd=${'$'}(command -v fd || command -v fdfind || echo no), uv=${'$'}(uv --version 2>/dev/null || echo no), ruff=${'$'}(ruff --version 2>/dev/null || echo no)"
+            """.trimIndent()
+        }
         if (!spec.isNodeLts) {
             val pkgs = spec.aptPackages.joinToString(" ")
             return """

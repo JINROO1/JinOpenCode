@@ -1,5 +1,6 @@
 package dev.jin.coder.ui.screens
 
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -98,6 +99,11 @@ fun AgentProjectHubPane(
     onRenameProject: ((debianPath: String, newName: String, onSuccess: () -> Unit, onError: (String) -> Unit) -> Unit)? = null,
     onDeleteProject: ((debianPath: String, deleteSessions: Boolean) -> Unit)? = null,
     onExportProjectZip: ((debianPath: String) -> Unit)? = null,
+    onRepairViteProject: ((debianPath: String) -> Unit)? = null,
+    prootProcesses: List<dev.jin.coder.ui.OpenCodeViewModel.ProotProcessEntry> = emptyList(),
+    onRefreshProotProcesses: (() -> Unit)? = null,
+    onKillProotProcess: ((pid: Int) -> Unit)? = null,
+    onCleanupProotProcesses: (() -> Unit)? = null,
     onImportProjectZip: (() -> Unit)? = null,
     onOpenInTerminal: ((debianPath: String) -> Unit)? = null,
     onGetQuickScripts: ((debianPath: String) -> List<dev.jin.coder.ui.ProjectQuickScript>)? = null,
@@ -281,6 +287,68 @@ fun AgentProjectHubPane(
                                 color = palette.primaryAccent,
                                 fontWeight = FontWeight.SemiBold
                             )
+                        }
+                    }
+
+                    if (onRefreshProotProcesses != null) {
+                        var showProotProcs by rememberSaveable { mutableStateOf(false) }
+                        Spacer(Modifier.height(12.dp))
+                        Surface(
+                            color = palette.surface,
+                            border = BorderStroke(1.dp, palette.border),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().clickable {
+                                        showProotProcs = !showProotProcs
+                                        if (showProotProcs) onRefreshProotProcesses()
+                                    },
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Procesos PRoot y puertos (${prootProcesses.size})",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = TextPrimary,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TextButton(onClick = { onRefreshProotProcesses(); showProotProcs = true }) {
+                                        Text("Refrescar", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                    if (onCleanupProotProcesses != null && prootProcesses.isNotEmpty()) {
+                                        TextButton(onClick = onCleanupProotProcesses) {
+                                            Text("Limpiar", color = StatusError, style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
+                                }
+                                if (showProotProcs) {
+                                    if (prootProcesses.isEmpty()) {
+                                        Text("No hay servidores node/vite/python activos.", style = MaterialTheme.typography.bodySmall, color = TextMuted)
+                                    } else {
+                                        val allPorts = prootProcesses.flatMap { it.ports }.distinct().sorted()
+                                        if (allPorts.isNotEmpty()) {
+                                            Text("Puertos escuchando: ${allPorts.joinToString(", ")}", style = MaterialTheme.typography.labelSmall, color = palette.secondaryAccent)
+                                        }
+                                        prootProcesses.forEach { proc ->
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text("PID ${proc.pid} · ${"%.1f".format(proc.rssMb)} MB", style = MaterialTheme.typography.labelSmall, color = palette.primaryAccent, fontFamily = JetBrainsMonoFamily)
+                                                    Text(proc.command, style = MaterialTheme.typography.labelSmall, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                }
+                                                onKillProotProcess?.let { kill ->
+                                                    TextButton(onClick = { kill(proc.pid) }) {
+                                                        Text("Parar", color = StatusError, style = MaterialTheme.typography.labelSmall)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -682,6 +750,7 @@ fun AgentProjectHubPane(
                                     renameError = null
                                 }) else null,
                                 onExportZip = onExportProjectZip?.let { cb -> { cb(project.debianPath) } },
+                                onRepairVite = onRepairViteProject?.let { cb -> { cb(project.debianPath) } },
                                 onOpenInTerminal = onOpenInTerminal?.let { cb -> { cb(project.debianPath) } },
                                 quickScripts = onGetQuickScripts?.invoke(project.debianPath) ?: emptyList(),
                                 onRunQuickScript = onRunQuickScript?.let { cb -> { cmd -> cb(project.debianPath, cmd) } },
@@ -854,6 +923,7 @@ private fun ProjectListCard(
     onTogglePin: (() -> Unit)? = null,
     onRename: (() -> Unit)? = null,
     onExportZip: (() -> Unit)? = null,
+    onRepairVite: (() -> Unit)? = null,
     onOpenInTerminal: (() -> Unit)? = null,
     quickScripts: List<dev.jin.coder.ui.ProjectQuickScript> = emptyList(),
     onRunQuickScript: ((String) -> Unit)? = null,
@@ -963,6 +1033,13 @@ private fun ProjectListCard(
                                 DropdownMenuItem(
                                     text = { Text("Exportar .zip") },
                                     leadingIcon = { Icon(Icons.Default.FolderZip, contentDescription = null) },
+                                    onClick = { menuOpen = false; cb() }
+                                )
+                            }
+                            onRepairVite?.let { cb ->
+                                DropdownMenuItem(
+                                    text = { Text("Reparar Vite (PRoot)") },
+                                    leadingIcon = { Icon(Icons.Default.Build, contentDescription = null) },
                                     onClick = { menuOpen = false; cb() }
                                 )
                             }

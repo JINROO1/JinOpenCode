@@ -17,7 +17,10 @@ enum class ProjectTemplate(
     WEB("web", "Web (HTML/JS)", "index.html, styles.css y app.js listos para vista previa"),
     NODE("node", "Node.js", "package.json e index.js con script de inicio"),
     EXPRESS("express", "Express API", "Servidor REST minimalista con Express y healthcheck"),
-    REACT_VITE("vite", "React / Vite", "Base moderna con index.html, package.json y src/App.jsx"),
+    REACT_VITE("vite", "React / Vite", "React + Vite 6 WASM (seguro en PRoot/arm64)"),
+    REACT_TAILWIND_VITE("react_tailwind", "React + Tailwind", "React + Tailwind CSS v3 + Vite 6 WASM"),
+    VUE_VITE("vue_vite", "Vue 3 / Vite", "Vue 3 + Vite 6 WASM (sin binarios nativos)"),
+    SVELTE_VITE("svelte_vite", "Svelte 5 / Vite", "Svelte + Vite 6 WASM (sin binarios nativos)"),
     PYTHON("python", "Python", "main.py, requirements.txt y estructura básica"),
     FASTAPI("fastapi", "FastAPI", "API REST en Python con endpoint /health")
 }
@@ -542,6 +545,95 @@ object WorkspaceProjectManager {
                 File(dir, "src/main.jsx").writeText("import React from 'react';\nimport { createRoot } from 'react-dom/client';\nimport App from './App.jsx';\ncreateRoot(document.getElementById('root')).render(<App />);\n")
                 File(dir, "src/App.jsx").writeText("import React from 'react';\nexport default function App() {\n  return <main><h1>$displayName</h1></main>;\n}\n")
             }
+            ProjectTemplate.REACT_TAILWIND_VITE -> {
+                File(dir, "README.md").writeText(
+                    "# $displayName\n\nReact + Tailwind CSS + Vite 6 WASM (PRoot/arm64 safe).\nEjecuta `npm install && npm run dev`.\n"
+                )
+                File(dir, "package.json").writeText(
+                    """
+                    {
+                      "name": "$pkgName",
+                      "private": true,
+                      "version": "0.1.0",
+                      "type": "module",
+                      "scripts": { "dev": "vite --host 0.0.0.0", "build": "vite build" },
+                      "dependencies": { "react": "^18.3.1", "react-dom": "^18.3.1" },
+                      "devDependencies": {
+                        "@vitejs/plugin-react": "^4.7.0",
+                        "autoprefixer": "^10.4.20",
+                        "postcss": "^8.4.49",
+                        "tailwindcss": "^3.4.17",
+                        "vite": "^6.4.6"
+                      },
+                      "overrides": {
+                        "esbuild": "npm:esbuild-wasm@^0.25.12",
+                        "rollup": "npm:@rollup/wasm-node@^4.71.1"
+                      }
+                    }
+                    """.trimIndent() + "\n"
+                )
+                File(dir, "vite.config.js").writeText("import { defineConfig } from 'vite';\nimport react from '@vitejs/plugin-react';\nexport default defineConfig({ plugins: [react()] });\n")
+                File(dir, "tailwind.config.js").writeText("export default { content: ['./index.html', './src/**/*.{js,jsx,ts,tsx}'], theme: { extend: {} }, plugins: [] };\n")
+                File(dir, "postcss.config.js").writeText("export default { plugins: { tailwindcss: {}, autoprefixer: {} } };\n")
+                File(dir, "index.html").writeText("<!doctype html><html><body><div id=\"root\"></div><script type=\"module\" src=\"/src/main.jsx\"></script></body></html>\n")
+                File(dir, "src").mkdirs()
+                File(dir, "src/index.css").writeText("@tailwind base;\n@tailwind components;\n@tailwind utilities;\n")
+                File(dir, "src/main.jsx").writeText("import React from 'react';\nimport { createRoot } from 'react-dom/client';\nimport './index.css';\nimport App from './App.jsx';\ncreateRoot(document.getElementById('root')).render(<App />);\n")
+                File(dir, "src/App.jsx").writeText("import React from 'react';\nexport default function App() {\n  return <main className=\"min-h-screen bg-slate-950 text-slate-100 p-8\"><h1 className=\"text-3xl font-bold\">$displayName</h1></main>;\n}\n")
+            }
+            ProjectTemplate.VUE_VITE -> {
+                File(dir, "README.md").writeText(
+                    "# $displayName\n\nVue 3 + Vite 6 WASM (PRoot/arm64 safe).\nEjecuta `npm install && npm run dev`.\n"
+                )
+                File(dir, "package.json").writeText(
+                    """
+                    {
+                      "name": "$pkgName",
+                      "private": true,
+                      "version": "0.1.0",
+                      "type": "module",
+                      "scripts": { "dev": "vite --host 0.0.0.0", "build": "vite build" },
+                      "dependencies": { "vue": "^3.5.13" },
+                      "devDependencies": { "@vitejs/plugin-vue": "^5.2.3", "vite": "^6.4.6" },
+                      "overrides": {
+                        "esbuild": "npm:esbuild-wasm@^0.25.12",
+                        "rollup": "npm:@rollup/wasm-node@^4.71.1"
+                      }
+                    }
+                    """.trimIndent() + "\n"
+                )
+                File(dir, "vite.config.js").writeText("import { defineConfig } from 'vite';\nimport vue from '@vitejs/plugin-vue';\nexport default defineConfig({ plugins: [vue()] });\n")
+                File(dir, "index.html").writeText("<!doctype html><html><body><div id=\"app\"></div><script type=\"module\" src=\"/src/main.js\"></script></body></html>\n")
+                File(dir, "src").mkdirs()
+                File(dir, "src/main.js").writeText("import { createApp } from 'vue';\nimport App from './App.vue';\ncreateApp(App).mount('#app');\n")
+                File(dir, "src/App.vue").writeText("<template><main><h1>$displayName</h1></main></template>\n")
+            }
+            ProjectTemplate.SVELTE_VITE -> {
+                File(dir, "README.md").writeText(
+                    "# $displayName\n\nSvelte + Vite 6 WASM (PRoot/arm64 safe).\nEjecuta `npm install && npm run dev`.\n"
+                )
+                File(dir, "package.json").writeText(
+                    """
+                    {
+                      "name": "$pkgName",
+                      "private": true,
+                      "version": "0.1.0",
+                      "type": "module",
+                      "scripts": { "dev": "vite --host 0.0.0.0", "build": "vite build" },
+                      "devDependencies": { "@sveltejs/vite-plugin-svelte": "^5.0.3", "svelte": "^5.19.0", "vite": "^6.4.6" },
+                      "overrides": {
+                        "esbuild": "npm:esbuild-wasm@^0.25.12",
+                        "rollup": "npm:@rollup/wasm-node@^4.71.1"
+                      }
+                    }
+                    """.trimIndent() + "\n"
+                )
+                File(dir, "vite.config.js").writeText("import { defineConfig } from 'vite';\nimport { svelte } from '@sveltejs/vite-plugin-svelte';\nexport default defineConfig({ plugins: [svelte()] });\n")
+                File(dir, "index.html").writeText("<!doctype html><html><body><div id=\"app\"></div><script type=\"module\" src=\"/src/main.js\"></script></body></html>\n")
+                File(dir, "src").mkdirs()
+                File(dir, "src/main.js").writeText("import { mount } from 'svelte';\nimport App from './App.svelte';\nmount(App, { target: document.getElementById('app') });\n")
+                File(dir, "src/App.svelte").writeText("<main><h1>$displayName</h1></main>\n")
+            }
             ProjectTemplate.PYTHON -> {
                 File(dir, "README.md").writeText("# $displayName\n\nEjecuta `python3 main.py`.\n")
                 File(dir, "requirements.txt").writeText("# Añade dependencias aquí\n")
@@ -573,5 +665,74 @@ object WorkspaceProjectManager {
                 )
             }
         }
+    }
+
+    data class ViteRepairResult(
+        val updated: Boolean,
+        val summary: String,
+        val actions: List<String>
+    )
+
+    /**
+     * Parchea un proyecto Vite existente para evitar SIGBUS/SIGILL en PRoot/Android arm64:
+     * fija Vite ^6.4.6, @vitejs/plugin-react ^4.7.0 (si aplica), overrides WASM para esbuild/rollup
+     * y limpia cachés/binarios nativos en node_modules/.vite.
+     */
+    fun repairViteProjectForProot(projectDir: File): ViteRepairResult {
+        val pkgFile = File(projectDir, "package.json")
+        if (!pkgFile.exists()) {
+            return ViteRepairResult(false, "No se encontró package.json en ${projectDir.name}", emptyList())
+        }
+        val pkg = runCatching { org.json.JSONObject(pkgFile.readText()) }.getOrElse {
+            return ViteRepairResult(false, "package.json inválido: ${it.message}", emptyList())
+        }
+        val actions = mutableListOf<String>()
+        val deps = pkg.optJSONObject("dependencies")
+        val devDeps = pkg.optJSONObject("devDependencies")
+        val hasVite = (devDeps?.has("vite") == true) || (deps?.has("vite") == true)
+        if (!hasVite) {
+            return ViteRepairResult(false, "Este proyecto no declara 'vite' en package.json", emptyList())
+        }
+
+        if (devDeps != null && devDeps.has("vite") && devDeps.optString("vite") != "^6.4.6") {
+            devDeps.put("vite", "^6.4.6")
+            actions.add("vite -> ^6.4.6")
+        }
+        if (deps != null && deps.has("vite") && deps.optString("vite") != "^6.4.6") {
+            deps.put("vite", "^6.4.6")
+            actions.add("dependencies.vite -> ^6.4.6")
+        }
+        if (devDeps != null && devDeps.has("@vitejs/plugin-react")) {
+            val cur = devDeps.optString("@vitejs/plugin-react")
+            if (!cur.startsWith("^4.") && !cur.startsWith("4.")) {
+                devDeps.put("@vitejs/plugin-react", "^4.7.0")
+                actions.add("@vitejs/plugin-react -> ^4.7.0")
+            }
+        }
+        val overrides = pkg.optJSONObject("overrides") ?: org.json.JSONObject().also { pkg.put("overrides", it) }
+        val desiredEsbuild = "npm:esbuild-wasm@^0.25.12"
+        val desiredRollup = "npm:@rollup/wasm-node@^4.71.1"
+        if (overrides.optString("esbuild") != desiredEsbuild) {
+            overrides.put("esbuild", desiredEsbuild)
+            actions.add("overrides.esbuild -> esbuild-wasm@^0.25.12")
+        }
+        if (overrides.optString("rollup") != desiredRollup) {
+            overrides.put("rollup", desiredRollup)
+            actions.add("overrides.rollup -> @rollup/wasm-node@^4.71.1")
+        }
+        pkgFile.writeText(pkg.toString(2) + "
+")
+
+        val cacheVite = File(projectDir, "node_modules/.vite")
+        if (cacheVite.exists()) {
+            cacheVite.deleteRecursively()
+            actions.add("eliminado node_modules/.vite")
+        }
+        val summary = if (actions.isEmpty()) {
+            "El proyecto ya tenía overrides WASM seguros para PRoot."
+        } else {
+            "Reparado (${actions.joinToString(", ")}). Ejecuta: rm -rf node_modules package-lock.json && npm install"
+        }
+        return ViteRepairResult(updated = actions.isNotEmpty(), summary = summary, actions = actions)
     }
 }
