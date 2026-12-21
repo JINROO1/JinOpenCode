@@ -632,6 +632,17 @@ class ProviderPreferences(private val context: Context) {
                     applied++
                 }
             }
+            obj.optJSONObject("apiKeys")?.let { keysObj ->
+                val kIter = keysObj.keys()
+                while (kIter.hasNext()) {
+                    val pId = kIter.next()
+                    val v = keysObj.optString(pId).trim()
+                    if (v.isNotBlank()) {
+                        saveProviderConfig(pId, v, current.customBaseUrls[pId].orEmpty())
+                        applied++
+                    }
+                }
+            }
             if (obj.has("autoApproveSafeTools") || obj.has("autoApproveBash")) {
                 setToolApprovalPreferences(
                     autoApproveSafe = obj.optBoolean("autoApproveSafeTools", current.autoApproveSafeTools),
@@ -727,6 +738,28 @@ class ProviderPreferences(private val context: Context) {
                 prefs[activeModelKey] = "deepseek-v4.1-flash-free"
             }
         }
+    }
+
+    fun exportEncryptedConfigJson(state: ProviderSettingsState, password: String): String {
+        val base = JSONObject(exportNonSecretConfigJson(state))
+        val keysObj = JSONObject()
+        state.apiKeys.forEach { (k, v) -> if (v.isNotBlank()) keysObj.put(k, v) }
+        base.put("apiKeys", keysObj)
+        return SettingsCryptoBackup.encrypt(base.toString(2), password)
+    }
+
+    suspend fun importConfigJsonMaybeEncrypted(
+        rawJson: String,
+        current: ProviderSettingsState,
+        password: String?
+    ): Result<Int> {
+        val plain = if (SettingsCryptoBackup.isEncryptedEnvelope(rawJson)) {
+            val dec = SettingsCryptoBackup.decrypt(rawJson, password.orEmpty())
+            dec.getOrElse { return Result.failure(it) }
+        } else {
+            rawJson
+        }
+        return importNonSecretConfigJson(plain, current)
     }
 
     suspend fun appendTerminalHistory(command: String) {

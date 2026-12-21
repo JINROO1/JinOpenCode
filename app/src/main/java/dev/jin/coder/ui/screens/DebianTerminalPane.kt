@@ -1,5 +1,7 @@
 package dev.jin.coder.ui.screens
 
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.foundation.BorderStroke
@@ -88,6 +90,7 @@ fun DebianTerminalPane(
     onSelectTerminalTab: ((Int) -> Unit)? = null,
     onCreateTerminalTab: (() -> Unit)? = null,
     onCloseTerminalTab: ((Int) -> Unit)? = null,
+    onRenameTerminalTab: ((Int, String) -> Unit)? = null,
     persistedFontSizeSp: Float = 11.5f,
     onFontSizeChange: ((Float) -> Unit)? = null,
     terminalAliases: List<String> = emptyList(),
@@ -103,6 +106,9 @@ fun DebianTerminalPane(
     var historyCursor by rememberSaveable(commandHistory.size) { mutableStateOf(-1) }
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
+    var renameTabTarget by remember { mutableStateOf<Pair<Int, String>?>(null) }
+    var renameTabInput by rememberSaveable { mutableStateOf("") }
+    val termContext = androidx.compose.ui.platform.LocalContext.current
     val visibleLines = remember(lines, searchQuery) {
         val q = searchQuery.trim()
         if (q.isEmpty()) lines else lines.filter { it.plainText.contains(q, ignoreCase = true) }
@@ -149,6 +155,17 @@ fun DebianTerminalPane(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (isActive) palette.primaryAccent else TextSecondary
                             )
+                            if (onRenameTerminalTab != null && isActive) {
+                                Text(
+                                    text = "✎",
+                                    color = TextMuted,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.clickable {
+                                        renameTabTarget = tabId to tabLabel
+                                        renameTabInput = tabLabel
+                                    }.padding(horizontal = 3.dp)
+                                )
+                            }
                             if (tabId != 1 && onCloseTerminalTab != null) {
                                 Text(
                                     text = "×",
@@ -183,6 +200,34 @@ fun DebianTerminalPane(
                     )
                 }
             }
+        }
+        renameTabTarget?.let { (tId, _) ->
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { renameTabTarget = null },
+                containerColor = palette.surface,
+                title = { Text("Renombrar pestaña", color = TextPrimary) },
+                text = {
+                    androidx.compose.material3.OutlinedTextField(
+                        value = renameTabInput,
+                        onValueChange = { renameTabInput = it },
+                        singleLine = true,
+                        label = { Text("Nombre") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                },
+                confirmButton = {
+                    androidx.compose.material3.TextButton(
+                        enabled = renameTabInput.isNotBlank(),
+                        onClick = {
+                            onRenameTerminalTab?.invoke(tId, renameTabInput)
+                            renameTabTarget = null
+                        }
+                    ) { Text("Guardar", color = palette.primaryAccent) }
+                },
+                dismissButton = {
+                    androidx.compose.material3.TextButton(onClick = { renameTabTarget = null }) { Text("Cancelar") }
+                }
+            )
         }
         if (searchOpen) {
             Surface(color = palette.surfaceElevated, border = BorderStroke(1.dp, palette.border), modifier = Modifier.fillMaxWidth()) {
@@ -331,8 +376,24 @@ fun DebianTerminalPane(
                             terminalFollowsTheme -> palette.primaryAccent.copy(alpha = 0.94f)
                             else -> DiffAddedText.copy(alpha = 0.92f)
                         }
-                        val annotated = remember(line, baseColor) {
-                            AnsiTerminalBuffer.toAnnotatedString(line, baseColor)
+                        val annotated = remember(line, baseColor, searchQuery, palette.primaryContainer) {
+                            val base = AnsiTerminalBuffer.toAnnotatedString(line, baseColor)
+                            val q = searchQuery.trim()
+                            if (q.isEmpty()) base else buildAnnotatedString {
+                                append(base)
+                                val hay = base.text
+                                var start = 0
+                                while (true) {
+                                    val found = hay.indexOf(q, startIndex = start, ignoreCase = true)
+                                    if (found < 0) break
+                                    addStyle(
+                                        SpanStyle(background = palette.primaryContainer, color = palette.primaryAccent),
+                                        found,
+                                        found + q.length
+                                    )
+                                    start = found + q.length
+                                }
+                            }
                         }
                         SelectionContainer {
                             Text(
@@ -390,6 +451,15 @@ fun DebianTerminalPane(
                 "cat /etc/os-release" to { onSendCommand("cat /etc/os-release") },
                 "A-" to { val nv = (fontSizeSp - 1).coerceAtLeast(8); fontSizeSp = nv; onFontSizeChange?.invoke(nv.toFloat()) },
                 "A+" to { val nv = (fontSizeSp + 1).coerceAtMost(20); fontSizeSp = nv; onFontSizeChange?.invoke(nv.toFloat()) },
+                "Copiar" to {
+                    val text = visibleLines.takeLast(80).joinToString("\n") { it.plainText }
+                    copyPlainTextToClipboard(termContext, text)
+                },
+                "Pegar" to {
+                    val cm = termContext.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                    val clipText = cm?.primaryClip?.getItemAt(0)?.coerceToText(termContext)?.toString().orEmpty()
+                    if (clipText.isNotBlank()) commandInput += clipText
+                },
                 "|" to { commandInput += "|" },
                 "/" to { commandInput += "/" },
                 "-" to { commandInput += "-" }

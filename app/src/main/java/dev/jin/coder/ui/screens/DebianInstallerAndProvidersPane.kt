@@ -653,7 +653,8 @@ fun ProvidersSettingsPane(
     onToggleKeepScreenOn: (Boolean) -> Unit = {},
     onToggleNotifyOnCompletion: (Boolean) -> Unit = {},
     onExportSettingsJson: () -> String = { "{}" },
-    onImportSettingsJson: (String) -> Unit = {},
+    onExportEncryptedSettingsJson: (String) -> Result<String> = { Result.failure(IllegalStateException("No disponible")) },
+    onImportSettingsJson: (String, String?) -> Unit = { _, _ -> },
     onReloadPlugins: () -> Unit = {},
     onInstallNodeForPlugins: () -> Unit = {},
     onCreateStarterPlugin: () -> Unit = {},
@@ -1355,6 +1356,7 @@ fun ProvidersSettingsPane(
                         item {
                             ConfigBackupCard(
                                 onExportJson = onExportSettingsJson,
+                                onExportEncryptedJson = onExportEncryptedSettingsJson,
                                 onImportJson = onImportSettingsJson
                             )
                         }
@@ -3416,54 +3418,120 @@ private fun ProviderCard(
 @Composable
 private fun ConfigBackupCard(
     onExportJson: () -> String,
-    onImportJson: (String) -> Unit
+    onExportEncryptedJson: (String) -> Result<String>,
+    onImportJson: (String, String?) -> Unit
 ) {
     val palette = LocalOpenCodePalette.current
     val context = LocalContext.current
     var exportedNotice by remember { mutableStateOf(false) }
+    var showEncryptExportDialog by rememberSaveable { mutableStateOf(false) }
+    var encryptPassword by rememberSaveable { mutableStateOf("") }
+    var encryptError by rememberSaveable { mutableStateOf<String?>(null) }
     var showImportDialog by rememberSaveable { mutableStateOf(false) }
     var importInput by rememberSaveable { mutableStateOf("") }
+    var importPassword by rememberSaveable { mutableStateOf("") }
+
+    if (showEncryptExportDialog) {
+        AlertDialog(
+            onDismissRequest = { showEncryptExportDialog = false; encryptPassword = ""; encryptError = null },
+            containerColor = palette.surface,
+            title = { Text("Exportar respaldo cifrado (con API keys)", color = TextPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Cifra tus proveedores y API keys con PBKDF2-SHA256 + AES-256-GCM.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                    OutlinedTextField(
+                        value = encryptPassword,
+                        onValueChange = { encryptPassword = it; encryptError = null },
+                        singleLine = true,
+                        label = { Text("Contraseña (mín. 4 caracteres)") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (!encryptError.isNullOrBlank()) {
+                        Text(encryptError.orEmpty(), color = StatusError, style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = encryptPassword.length >= 4,
+                    onClick = {
+                        val res = onExportEncryptedJson(encryptPassword)
+                        res.onSuccess { cipherJson ->
+                            copyPlainTextToClipboard(context, cipherJson)
+                            exportedNotice = true
+                            encryptPassword = ""
+                            showEncryptExportDialog = false
+                        }.onFailure { err ->
+                            encryptError = err.localizedMessage ?: "Error cifrando respaldo"
+                        }
+                    }
+                ) { Text("Cifrar y copiar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEncryptExportDialog = false; encryptPassword = "" }) { Text("Cancelar") }
+            }
+        )
+    }
 
     if (showImportDialog) {
+        val isEncrypted = dev.jin.coder.data.SettingsCryptoBackup.isEncryptedEnvelope(importInput)
+        val previewSummary = remember(importInput) {
+            if (importInput.isBlank()) "" else dev.jin.coder.data.SettingsCryptoBackup.summarizeConfigJson(importInput)
+        }
         AlertDialog(
-            onDismissRequest = { showImportDialog = false },
+            onDismissRequest = { showImportDialog = false; importPassword = "" },
             containerColor = palette.surface,
             title = { Text("Importar configuración JSON", color = TextPrimary) },
             text = {
-                OutlinedTextField(
-                    value = importInput,
-                    onValueChange = { importInput = it },
-                    minLines = 5,
-                    maxLines = 10,
-                    label = { Text("Pega el JSON exportado (sin secretos)") },
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = palette.primaryAccent,
-                        unfocusedBorderColor = palette.border,
-                        focusedTextColor = TextPrimary,
-                        unfocusedTextColor = TextPrimary,
-                        cursorColor = palette.primaryAccent
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = importInput,
+                        onValueChange = { importInput = it },
+                        minLines = 4,
+                        maxLines = 9,
+                        label = { Text("Pega el JSON exportado (plano o cifrado)") },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = palette.primaryAccent,
+                            unfocusedBorderColor = palette.border,
+                            focusedTextColor = TextPrimary,
+                            unfocusedTextColor = TextPrimary,
+                            cursorColor = palette.primaryAccent
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (previewSummary.isNotBlank()) {
+                        Text("Vista previa: $previewSummary", style = MaterialTheme.typography.labelSmall, color = palette.secondaryAccent)
+                    }
+                    if (isEncrypted) {
+                        OutlinedTextField(
+                            value = importPassword,
+                            onValueChange = { importPassword = it },
+                            singleLine = true,
+                            label = { Text("Contraseña para descifrar") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        onImportJson(importInput)
+                        onImportJson(importInput, importPassword.takeIf { isEncrypted })
                         importInput = ""
+                        importPassword = ""
                         showImportDialog = false
                     },
-                    enabled = importInput.isNotBlank(),
+                    enabled = importInput.isNotBlank() && (!isEncrypted || importPassword.isNotBlank()),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = palette.primaryAccent,
                         contentColor = palette.bg
                     )
                 ) {
-                    Text("Importar")
+                    Text("Confirmar importación")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showImportDialog = false }) {
+                TextButton(onClick = { showImportDialog = false; importPassword = "" }) {
                     Text("Cancelar", color = TextSecondary)
                 }
             }
@@ -3485,7 +3553,7 @@ private fun ConfigBackupCard(
                     color = TextPrimary
                 )
                 Text(
-                    text = "Incluye tema, AMOLED, permisos, WARP y MCP sin claves ni tokens",
+                    text = "Exportación plana sin claves, o cifrada con contraseña (PBKDF2 + AES-256-GCM) incluyendo API keys",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextMuted
                 )

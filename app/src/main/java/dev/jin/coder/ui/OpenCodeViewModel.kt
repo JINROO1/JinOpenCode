@@ -419,6 +419,12 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun renameTerminalTab(tabId: Int, newTitle: String) {
+        val clean = newTitle.trim().take(24)
+        if (clean.isEmpty()) return
+        _terminalTabs.value = _terminalTabs.value.map { if (it.id == tabId) it.copy(label = clean) else it }
+    }
+
     fun createTerminalTab() {
         if (_terminalTabs.value.size >= 5) {
             _statusToast.value = "Máximo 5 pestañas de terminal simultáneas."
@@ -1389,6 +1395,21 @@ class OpenCodeViewModel(application: Application) : AndroidViewModel(application
 
     fun exportNonSecretSettingsJson(): String {
         return preferences.exportNonSecretConfigJson(providerSettings.value)
+    }
+
+    fun exportEncryptedSettingsJson(password: String): Result<String> = runCatching {
+        preferences.exportEncryptedConfigJson(providerSettings.value, password)
+    }
+
+    fun importSettingsJsonMaybeEncrypted(rawJson: String, password: String?) {
+        viewModelScope.launch {
+            val res = preferences.importConfigJsonMaybeEncrypted(rawJson, providerSettings.value, password)
+            res.onSuccess { count ->
+                _statusToast.value = "Configuración importada ($count secciones/claves aplicadas)"
+            }.onFailure { err ->
+                _statusToast.value = "Error importando respaldo: ${err.localizedMessage ?: "contraseña o formato inválido"}"
+            }
+        }
     }
 
     fun importNonSecretSettingsJson(rawJson: String) {

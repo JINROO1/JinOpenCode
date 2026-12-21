@@ -417,6 +417,7 @@ fun OpenCodeWorkspaceShell(
         LocalWebPreviewDialog(
             projectLabel = activeProjectLabel,
             inlineHtml = remember(activeProjectLabel) { viewModel.buildInlineWebPreviewHtml() },
+            detectedPorts = remember(prootProcesses) { prootProcesses.flatMap { it.ports }.distinct().sorted() },
             onFixConsoleError = { errSnippet -> viewModel.sendErrorToAgentOrQueue("Consola JS (Vista previa web)", errSnippet) },
             onDismiss = { showWebPreviewDialog = false }
         )
@@ -833,6 +834,7 @@ fun OpenCodeWorkspaceShell(
                             onSelectTerminalTab = { viewModel.selectTerminalTab(it) },
                             onCreateTerminalTab = { viewModel.createTerminalTab() },
                             onCloseTerminalTab = { viewModel.closeTerminalTab(it) },
+                            onRenameTerminalTab = { id, label -> viewModel.renameTerminalTab(id, label) },
                             persistedFontSizeSp = providerSettings.terminalFontSizeSp,
                             onFontSizeChange = { sp -> viewModel.setTerminalFontSizeSp(sp) },
                             terminalAliases = providerSettings.terminalAliases,
@@ -902,7 +904,8 @@ fun OpenCodeWorkspaceShell(
                             providerTestResults = providerTestResults,
                             onTestProviderConnection = { pId, key, url -> viewModel.testProviderConnection(pId, key, url) },
                             onExportSettingsJson = { viewModel.exportNonSecretSettingsJson() },
-                            onImportSettingsJson = { json -> viewModel.importNonSecretSettingsJson(json) },
+                            onExportEncryptedSettingsJson = { pw -> viewModel.exportEncryptedSettingsJson(pw) },
+                            onImportSettingsJson = { json, pw -> viewModel.importSettingsJsonMaybeEncrypted(json, pw) },
                             onReloadPlugins = { viewModel.reloadPlugins() },
                             onInstallNodeForPlugins = { viewModel.installNodeForPlugins() },
                             onCreateStarterPlugin = { viewModel.createStarterPlugin() },
@@ -1024,6 +1027,7 @@ fun OpenCodeWorkspaceShell(
                                             onSelectTerminalTab = { viewModel.selectTerminalTab(it) },
                                             onCreateTerminalTab = { viewModel.createTerminalTab() },
                                             onCloseTerminalTab = { viewModel.closeTerminalTab(it) },
+                            onRenameTerminalTab = { id, label -> viewModel.renameTerminalTab(id, label) },
                             persistedFontSizeSp = providerSettings.terminalFontSizeSp,
                             onFontSizeChange = { sp -> viewModel.setTerminalFontSizeSp(sp) },
                             terminalAliases = providerSettings.terminalAliases,

@@ -1,5 +1,8 @@
 package dev.jin.coder.ui.screens
 
+import android.webkit.WebResourceResponse
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceError
 import androidx.compose.foundation.layout.Box
 import android.annotation.SuppressLint
 import android.webkit.ConsoleMessage
@@ -105,6 +108,7 @@ object LocalWebPreviewHelper {
 fun LocalWebPreviewDialog(
     projectLabel: String,
     inlineHtml: String?,
+    detectedPorts: List<Int> = emptyList(),
     onFixConsoleError: ((String) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
@@ -220,6 +224,31 @@ fun LocalWebPreviewDialog(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    if (detectedPorts.isNotEmpty()) {
+                        detectedPorts.take(4).forEach { port ->
+                            val portUrl = "http://127.0.0.1:$port"
+                            Surface(
+                                color = palette.secondaryContainer,
+                                shape = RoundedCornerShape(6.dp),
+                                modifier = Modifier.clickable {
+                                    modeLocalServer = true
+                                    urlInput = portUrl
+                                    activeUrl = portUrl
+                                    urlError = null
+                                    consoleLogs.clear()
+                                    reloadNonce++
+                                }
+                            ) {
+                                Text(
+                                    text = ":$port",
+                                    fontFamily = JetBrainsMonoFamily,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.secondaryAccent,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                    }
                     Text("Vista:", style = MaterialTheme.typography.labelSmall, color = TextMuted)
                     listOf("mobile" to "Móvil 390", "tablet" to "Tablet 768", "desktop" to "Escritorio").forEach { (id, label) ->
                         val active = viewportMode == id
@@ -263,7 +292,21 @@ fun LocalWebPreviewDialog(
                                 settings.domStorageEnabled = true
                                 settings.allowFileAccess = false
                                 settings.allowContentAccess = false
-                                webViewClient = WebViewClient()
+                                webViewClient = object : WebViewClient() {
+                                    override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                                        if (consoleLogs.size > 60) consoleLogs.removeAt(0)
+                                        val desc = error?.description?.toString().orEmpty().ifBlank { "Error de red" }
+                                        val urlStr = request?.url?.toString().orEmpty()
+                                        consoleLogs.add("ERROR" to "NET: $desc ($urlStr)")
+                                    }
+                                    override fun onReceivedHttpError(view: WebView?, request: WebResourceRequest?, errorResponse: WebResourceResponse?) {
+                                        val code = errorResponse?.statusCode ?: return
+                                        if (code >= 400) {
+                                            if (consoleLogs.size > 60) consoleLogs.removeAt(0)
+                                            consoleLogs.add("ERROR" to "HTTP $code: ${request?.url}")
+                                        }
+                                    }
+                                }
                                 webChromeClient = object : WebChromeClient() {
                                     override fun onConsoleMessage(cm: ConsoleMessage): Boolean {
                                         if (consoleLogs.size > 60) consoleLogs.removeAt(0)
@@ -311,6 +354,14 @@ fun LocalWebPreviewDialog(
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.weight(1f)
                             )
+                            if (consoleLogs.isNotEmpty()) {
+                                Text(
+                                    text = "Limpiar",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextMuted,
+                                    modifier = Modifier.clickable { consoleLogs.clear() }
+                                )
+                            }
                             Text(
                                 text = if (errorsOnly) "Solo errores ✓" else "Filtrar errores",
                                 style = MaterialTheme.typography.labelSmall,
