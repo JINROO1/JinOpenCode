@@ -2401,4 +2401,74 @@ class OpenCodeCoreUnitTest {
         assertTrue(decoded.first().supportsVision)
         assertEquals("custom_mi_servidor_ollama", dev.jin.coder.ai.CustomProviderSpec.slugifyId("Mi Servidor Ollama!"))
     }
+
+    @Test
+    fun testAlignedSplitDiffRowsPadShorterSide() {
+        val diff = dev.jin.coder.agent.UnifiedDiffGenerator.compute(
+            "a.txt",
+            "keep1\nold1\nold2\nkeep2",
+            "keep1\nnew1\nkeep2"
+        )
+        val rows = dev.jin.coder.agent.UnifiedDiffGenerator.buildAlignedSplitRows(diff.lines)
+        assertTrue(rows.any { it.left?.type == dev.jin.coder.agent.DiffLineType.REMOVED && it.right?.type == dev.jin.coder.agent.DiffLineType.ADDED })
+        assertTrue(rows.any { it.left?.type == dev.jin.coder.agent.DiffLineType.REMOVED && it.right == null })
+    }
+
+    @Test
+    fun testCustomProviderMultiModelAndUniqueSlug() {
+        val spec = dev.jin.coder.ai.CustomProviderSpec(
+            id = "custom_local",
+            name = "Local",
+            baseUrl = "http://127.0.0.1:11434/v1",
+            defaultModelId = "qwen3:8b",
+            additionalModels = listOf("llama3.2", "qwen3:8b", "deepseek-r1"),
+            requiresApiKey = false
+        )
+        val prov = spec.toOpenCodeProvider()
+        assertEquals(listOf("qwen3:8b", "llama3.2", "deepseek-r1"), prov.models.map { it.id })
+        val decoded = dev.jin.coder.ai.CustomProviderSpec.decodeList(dev.jin.coder.ai.CustomProviderSpec.encodeList(listOf(spec)))
+        assertEquals(listOf("llama3.2", "deepseek-r1"), decoded.first().additionalModels)
+
+        val existing = setOf("custom_ollama", "custom_ollama_2")
+        assertEquals("custom_ollama_3", dev.jin.coder.ai.CustomProviderSpec.slugifyUniqueId("Ollama", existing))
+    }
+
+    @Test
+    fun testSettingsCryptoBackupRoundTripAndWrongPassword() {
+        val plain = """{"themePresetId":"TOKYO_NIGHT","apiKeys":{"custom_x":"sk-secret-123"}}"""
+        val enc = dev.jin.coder.data.SettingsCryptoBackup.encrypt(plain, "miClave2026")
+        assertTrue(dev.jin.coder.data.SettingsCryptoBackup.isEncryptedEnvelope(enc))
+        assertFalse(enc.contains("sk-secret-123"))
+        assertEquals(plain, dev.jin.coder.data.SettingsCryptoBackup.decrypt(enc, "miClave2026").getOrThrow())
+        assertTrue(dev.jin.coder.data.SettingsCryptoBackup.decrypt(enc, "malaClave").isFailure)
+        assertTrue(dev.jin.coder.data.SettingsCryptoBackup.summarizeConfigJson(enc).contains("AES-256-GCM"))
+    }
+
+    @Test
+    fun testDetectUnsafeViteConfigAndProotDoctorParser() {
+        val dir = java.io.File(System.getProperty("java.io.tmpdir"), "jincoder_unsafe_vite_${System.nanoTime()}").apply { mkdirs() }
+        try {
+            java.io.File(dir, "package.json").writeText(
+                """{"devDependencies":{"vite":"^8.4.5","@vitejs/plugin-react":"^5.0.1"}}"""
+            )
+            val report = dev.jin.coder.agent.WorkspaceProjectManager.detectUnsafeViteConfig(dir)
+            assertTrue(report.usesVite)
+            assertFalse(report.isSafeForProot)
+            assertTrue(report.issues.size >= 3)
+
+            dev.jin.coder.agent.WorkspaceProjectManager.repairViteProjectForProot(dir)
+            val repaired = dev.jin.coder.agent.WorkspaceProjectManager.detectUnsafeViteConfig(dir)
+            assertTrue(repaired.isSafeForProot)
+        } finally {
+            dir.deleteRecursively()
+        }
+
+        val docOut = "DOC:dev_shm=OK|/dev/shm\nDOC:io_uring=0|UV_USE_IO_URING\nDOC:node=OK|v22.14.0\nDOC:bun=MISSING|no instalado\n"
+        val items = dev.jin.coder.proot.ToolchainCatalog.parseDoctorOutput(docOut)
+        assertEquals(4, items.size)
+        assertTrue(items.first { it.key == "dev_shm" }.ok)
+        assertTrue(items.first { it.key == "io_uring" }.ok)
+        assertFalse(items.first { it.key == "bun" }.ok)
+        assertNotNull(dev.jin.coder.proot.ToolchainCatalog.items.firstOrNull { it.id == dev.jin.coder.proot.ToolchainItemId.JS_PKG })
+    }
 }
