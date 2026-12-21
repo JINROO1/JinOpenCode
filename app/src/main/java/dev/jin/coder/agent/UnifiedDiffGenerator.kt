@@ -24,6 +24,11 @@ data class DiffComputation(
 )
 
 
+data class SplitDiffRow(
+    val left: DiffLine?,
+    val right: DiffLine?
+)
+
 data class DiffChangeHunk(
     val index: Int,
     val additions: Int,
@@ -208,5 +213,49 @@ object UnifiedDiffGenerator {
             }
         }
         return if (found) out.joinToString("\n") else null
+    }
+
+    /**
+     * Pairs REMOVED and ADDED runs line-by-line within each hunk, inserting null filler cells
+     * on the shorter side so side-by-side split diff columns stay vertically aligned.
+     */
+    fun buildAlignedSplitRows(lines: List<DiffLine>): List<SplitDiffRow> {
+        val rows = mutableListOf<SplitDiffRow>()
+        var i = 0
+        while (i < lines.size) {
+            val cur = lines[i]
+            when (cur.type) {
+                DiffLineType.HUNK_HEADER, DiffLineType.CONTEXT -> {
+                    rows.add(SplitDiffRow(left = cur, right = cur))
+                    i++
+                }
+                DiffLineType.REMOVED -> {
+                    val removedRun = mutableListOf<DiffLine>()
+                    while (i < lines.size && lines[i].type == DiffLineType.REMOVED) {
+                        removedRun.add(lines[i])
+                        i++
+                    }
+                    val addedRun = mutableListOf<DiffLine>()
+                    while (i < lines.size && lines[i].type == DiffLineType.ADDED) {
+                        addedRun.add(lines[i])
+                        i++
+                    }
+                    val maxLen = maxOf(removedRun.size, addedRun.size)
+                    for (k in 0 until maxLen) {
+                        rows.add(
+                            SplitDiffRow(
+                                left = removedRun.getOrNull(k),
+                                right = addedRun.getOrNull(k)
+                            )
+                        )
+                    }
+                }
+                DiffLineType.ADDED -> {
+                    rows.add(SplitDiffRow(left = null, right = cur))
+                    i++
+                }
+            }
+        }
+        return rows
     }
 }

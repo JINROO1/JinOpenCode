@@ -869,17 +869,31 @@ private fun UnifiedDiffCard(
                 }
             }
             if (splitMode) {
-                val leftLines = remember(lines) { lines.filter { it.type != DiffLineType.ADDED }.take(220) }
-                val rightLines = remember(lines) { lines.filter { it.type != DiffLineType.REMOVED }.take(220) }
-                Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
-                    Column(modifier = Modifier.width(300.dp)) {
-                        Text("ANTES", style = MaterialTheme.typography.labelSmall, color = DiffRemovedText, modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp))
-                        leftLines.forEach { DiffCodeRow(it) }
+                val splitRows = remember(lines) { UnifiedDiffGenerator.buildAlignedSplitRows(lines).take(220) }
+                Column(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+                    Row(modifier = Modifier.background(palette.surfaceElevated)) {
+                        Text("ANTES", style = MaterialTheme.typography.labelSmall, color = DiffRemovedText, modifier = Modifier.width(300.dp).padding(horizontal = 8.dp, vertical = 3.dp))
+                        VerticalDivider(color = palette.border)
+                        Text("DESPUÉS", style = MaterialTheme.typography.labelSmall, color = DiffAddedText, modifier = Modifier.width(300.dp).padding(horizontal = 8.dp, vertical = 3.dp))
                     }
-                    VerticalDivider(color = palette.border)
-                    Column(modifier = Modifier.width(300.dp)) {
-                        Text("DESPUÉS", style = MaterialTheme.typography.labelSmall, color = DiffAddedText, modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp))
-                        rightLines.forEach { DiffCodeRow(it) }
+                    splitRows.forEach { sRow ->
+                        Row(modifier = Modifier.fillMaxWidth()) {
+                            Box(modifier = Modifier.width(300.dp)) {
+                                if (sRow.left != null) {
+                                    DiffCodeRow(sRow.left)
+                                } else {
+                                    Spacer(Modifier.fillMaxWidth().height(18.dp).background(palette.sidebar.copy(alpha = 0.45f)))
+                                }
+                            }
+                            VerticalDivider(color = palette.border)
+                            Box(modifier = Modifier.width(300.dp)) {
+                                if (sRow.right != null) {
+                                    DiffCodeRow(sRow.right)
+                                } else {
+                                    Spacer(Modifier.fillMaxWidth().height(18.dp).background(palette.sidebar.copy(alpha = 0.45f)))
+                                }
+                            }
+                        }
                     }
                 }
             } else {
@@ -1349,6 +1363,7 @@ private fun FileContentPreviewCard(
                             Text(
                                 text = highlightedText,
                                 fontFamily = JetBrainsMonoFamily,
+                                fontSize = editorFontSizeSp.sp,
                                 style = MaterialTheme.typography.labelMedium,
                                 color = if (idx == highlightedLine) palette.primaryAccent else TextPrimary
                             )
