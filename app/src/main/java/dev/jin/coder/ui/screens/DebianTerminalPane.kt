@@ -169,8 +169,8 @@ fun DebianTerminalPane(
                                     color = TextMuted,
                                     style = MaterialTheme.typography.labelSmall,
                                     modifier = Modifier.clickable {
-                                        renameTabTarget = tabId to tabLabel
-                                        renameTabInput = tabLabel
+                                        renameTabTarget = tabId to label
+                                        renameTabInput = label
                                     }.padding(horizontal = 3.dp)
                                 )
                             }
