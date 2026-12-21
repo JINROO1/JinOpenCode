@@ -1071,6 +1071,43 @@ class OpenCodeCoreUnitTest {
     }
 
     @Test
+    fun testBansosVisionFallbackRouting() {
+        val textOnly = listOf(dev.jin.coder.ai.ChatTurnMessage(role = "user", content = "hola"))
+        val withImage = listOf(
+            dev.jin.coder.ai.ChatTurnMessage(
+                role = "user",
+                content = "que ves",
+                imageBase64List = listOf("AAAA")
+            )
+        )
+        assertFalse(dev.jin.coder.ai.BansosClient.hasImageAttachments(textOnly))
+        assertTrue(dev.jin.coder.ai.BansosClient.hasImageAttachments(withImage))
+
+        assertEquals(
+            listOf(dev.jin.coder.ai.BansosClient.DEFAULT_KILO_FALLBACK_MODEL),
+            dev.jin.coder.ai.BansosClient.resolveKiloFallbackModels("deepseek-v4.1-flash-free", hasImages = false)
+        )
+
+        val subqVisionChain = dev.jin.coder.ai.BansosClient.resolveKiloFallbackModels("subq-savant-1.4-free", hasImages = true)
+        assertEquals("subquadratic/subq-savant-1.4", subqVisionChain.first())
+        assertTrue(subqVisionChain.contains("nvidia/nemotron-3.5-super-vl:free"))
+        assertTrue(subqVisionChain.contains("openrouter/free"))
+        assertFalse(subqVisionChain.contains("kilo-auto/free"))
+
+        val genericVisionChain = dev.jin.coder.ai.BansosClient.resolveKiloFallbackModels("deepseek-v4.1-flash-free", hasImages = true)
+        assertEquals("nvidia/nemotron-3.5-super-vl:free", genericVisionChain.first())
+        assertFalse(genericVisionChain.contains("kilo-auto/free"))
+
+        assertTrue(
+            dev.jin.coder.ai.BansosClient.isImageUnsupportedError(
+                404,
+                """{"error":{"message":"No endpoints found that support image input","code":404}}"""
+            )
+        )
+        assertFalse(dev.jin.coder.ai.BansosClient.isImageUnsupportedError(429, "rate limited"))
+    }
+
+    @Test
     fun testSessionUpdateDoesNotCascadeDeleteMessages() = kotlinx.coroutines.runBlocking {
         val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>()
         val db = dev.jin.coder.data.OpenCodeDatabase.getInstance(app)

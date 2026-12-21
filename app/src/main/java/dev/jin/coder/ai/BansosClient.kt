@@ -62,8 +62,45 @@ class BansosClient(
             "recursive/flint-v1.1:free",
             "reflection/beam-contributor",
             "stealth/glyph-cluster",
-            "liquid/lfm-3-1.7b:free"
+            "liquid/lfm-3-1.7b:free",
+            "subquadratic/subq-savant-1.4"
         )
+
+        /**
+         * Modelos gratuitos de KiloCode Gateway con soporte real de entrada de imagen (input_modalities contiene "image").
+         * kilo-auto/free es solo texto y devuelve HTTP 404 "Filter by Image Support" cuando se adjunta una imagen.
+         */
+        val KILO_VISION_FALLBACK_MODELS = listOf(
+            "nvidia/nemotron-3.5-super-vl:free",
+            "subquadratic/subq-savant-1.4",
+            "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+            "openrouter/free"
+        )
+
+        internal fun hasImageAttachments(messages: List<ChatTurnMessage>): Boolean =
+            messages.any { it.role == "user" && it.imageBase64List.isNotEmpty() }
+
+        internal fun isImageUnsupportedError(httpCode: Int, errorBody: String): Boolean {
+            if (httpCode != 400 && httpCode != 404 && httpCode != 422) return false
+            val low = errorBody.lowercase(Locale.US)
+            return low.contains("image") && (
+                low.contains("support") ||
+                    low.contains("modal") ||
+                    low.contains("vision") ||
+                    low.contains("endpoint") ||
+                    low.contains("not allowed")
+                )
+        }
+
+        internal fun resolveKiloFallbackModels(requestedModelId: String, hasImages: Boolean): List<String> {
+            if (!hasImages) return listOf(DEFAULT_KILO_FALLBACK_MODEL)
+            val ordered = linkedSetOf<String>()
+            if (requestedModelId.contains("subq-savant", ignoreCase = true)) {
+                ordered.add("subquadratic/subq-savant-1.4")
+            }
+            ordered.addAll(KILO_VISION_FALLBACK_MODELS)
+            return ordered.toList()
+        }
 
         val OPENCODE_MODELS = setOf(
             "big-pickle",
@@ -249,11 +286,18 @@ class BansosClient(
             allowTools = allowTools
         )
 
+        val hasImages = hasImageAttachments(messages)
         val isDirectKilo = isKiloModel(modelId)
 
         if (isDirectKilo) {
-            // Despacho directo a KiloCode Keyless Gateway
-            executeKiloStream(modelId, messages, callerTools)
+            // Despacho directo a KiloCode Keyless Gateway; si hay imágenes y el modelo elegido es solo texto
+            // o devuelve 404 "Filter by Image Support", cae automáticamente a modelos gratuitos con visión.
+            val kiloCandidates = if (hasImages) {
+                (listOf(modelId) + resolveKiloFallbackModels(modelId, hasImages = true)).distinct()
+            } else {
+                listOf(modelId)
+            }
+            executeKiloStreamWithFallback(kiloCandidates, messages, callerTools, hasImages = hasImages)
             return@flow
         }
 
@@ -426,17 +470,45 @@ class BansosClient(
             if (needKiloFallback || opencodeSuccess) break
         }
 
-        // Fallback automático transparente a KiloCode Gateway (resuelve el error 429 de cuota agotada)
+        // Fallback automático transparente a KiloCode Gateway (resuelve 429 de cuota o modelos que no aceptan /chat/completions).
+        // Si el turno incluye imágenes, nunca usar kilo-auto/free (solo texto) sino modelos gratuitos con visión.
         if (!opencodeSuccess && needKiloFallback) {
-            executeKiloStream(DEFAULT_KILO_FALLBACK_MODEL, messages, callerTools)
+            executeKiloStreamWithFallback(
+                resolveKiloFallbackModels(modelId, hasImages = hasImages),
+                messages,
+                callerTools,
+                hasImages = hasImages
+            )
         }
     }.flowOn(Dispatchers.IO)
 
-    private suspend fun kotlinx.coroutines.flow.FlowCollector<AiStreamEvent>.executeKiloStream(
+    private suspend fun kotlinx.coroutines.flow.FlowCollector<AiStreamEvent>.executeKiloStreamWithFallback(
+        kiloModels: List<String>,
+        messages: List<ChatTurnMessage>,
+        tools: JSONArray,
+        hasImages: Boolean
+    ) {
+        val candidates = kiloModels.distinct().ifEmpty { listOf(DEFAULT_KILO_FALLBACK_MODEL) }
+        for ((idx, candidate) in candidates.withIndex()) {
+            val isLast = idx == candidates.lastIndex
+            val succeeded = executeKiloStreamAttempt(
+                kiloModel = candidate,
+                messages = messages,
+                tools = tools,
+                hasImages = hasImages,
+                allowFallbackToNext = !isLast
+            )
+            if (succeeded) return
+        }
+    }
+
+    private suspend fun kotlinx.coroutines.flow.FlowCollector<AiStreamEvent>.executeKiloStreamAttempt(
         kiloModel: String,
         messages: List<ChatTurnMessage>,
-        tools: JSONArray
-    ) {
+        tools: JSONArray,
+        hasImages: Boolean,
+        allowFallbackToNext: Boolean
+    ): Boolean {
         val payload = JSONObject().apply {
             put("model", kiloModel)
             put("stream", true)
@@ -460,20 +532,35 @@ class BansosClient(
         try {
             resp = httpClient.newCall(req).execute()
         } catch (e: Exception) {
+            if (allowFallbackToNext) return false
             emit(AiStreamEvent.Error("[bansos_kilo_error] Error conectando con KiloCode Gateway: ${e.message}"))
-            return
+            return false
         }
 
-        resp.use { response ->
+        return resp.use { response ->
             if (!response.isSuccessful) {
-                val errText = response.body?.string().orEmpty().take(200)
-                emit(AiStreamEvent.Error("[bansos_kilo_error] HTTP ${response.code}: $errText"))
-                return
+                val fullErr = response.body?.string().orEmpty()
+                val errText = fullErr.take(220)
+                val imgUnsupported = isImageUnsupportedError(response.code, fullErr)
+                if (allowFallbackToNext && (imgUnsupported || response.code == 404 || response.code == 429 || response.code in 500..599)) {
+                    return@use false
+                }
+                if (hasImages && imgUnsupported) {
+                    emit(
+                        AiStreamEvent.Error(
+                            "[bansos_vision_error] El modelo '$kiloModel' no admite imágenes o no hay endpoint de visión gratuito disponible. Prueba 'Nemotron 3.5 Super VL Free', 'MiMo Flash Free' o 'DeepSeek Flash Free' (o un proveedor con visión como OpenRouter, Gemini, OpenAI o Anthropic). Detalle: HTTP ${response.code}: $errText"
+                        )
+                    )
+                } else {
+                    emit(AiStreamEvent.Error("[bansos_kilo_error] HTTP ${response.code}: $errText"))
+                }
+                return@use false
             }
 
             val body = response.body ?: run {
+                if (allowFallbackToNext) return@use false
                 emit(AiStreamEvent.Error("[bansos_kilo_error] Respuesta vacía de KiloCode"))
-                return
+                return@use false
             }
 
             val fullText = StringBuilder()
@@ -507,8 +594,9 @@ class BansosClient(
             } catch (e: Exception) {
                 // Si el stream se cortó al final pero ya recibimos texto o llamadas a tools, no abortar el turno
                 if (fullText.isEmpty() && toolAccumulators.isEmpty()) {
+                    if (allowFallbackToNext) return@use false
                     emit(AiStreamEvent.Error("[bansos_kilo_error] Error leyendo stream de KiloCode: ${e.message}"))
-                    return@use
+                    return@use false
                 }
             }
 
@@ -533,6 +621,7 @@ class BansosClient(
                     estimatedTokens = fullText.length / 4
                 )
             )
+            true
         }
     }
 
