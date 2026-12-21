@@ -1032,6 +1032,45 @@ class OpenCodeCoreUnitTest {
     }
 
     @Test
+    fun testBansosMultimodalImageMessagesPayload() {
+        val client = dev.jin.coder.ai.BansosClient()
+        val messages = listOf(
+            dev.jin.coder.ai.ChatTurnMessage(
+                role = "user",
+                content = "¿Qué hay en estas imágenes?",
+                imageBase64List = listOf("AAAA\nBBBB\r", "data:image/png;base64,CCCC", "   ")
+            ),
+            dev.jin.coder.ai.ChatTurnMessage(
+                role = "assistant",
+                content = "",
+                toolCalls = listOf(dev.jin.coder.ai.ToolCallRequest("tc_1", "list_files", "{}"))
+            ),
+            dev.jin.coder.ai.ChatTurnMessage(
+                role = "user",
+                content = "Solo texto"
+            )
+        )
+        val arr = client.buildMessagesJson(messages)
+        assertEquals(3, arr.length())
+
+        val multimodal = arr.getJSONObject(0)
+        assertEquals("user", multimodal.getString("role"))
+        val parts = multimodal.getJSONArray("content")
+        assertEquals(3, parts.length())
+        assertEquals("text", parts.getJSONObject(0).getString("type"))
+        assertEquals("¿Qué hay en estas imágenes?", parts.getJSONObject(0).getString("text"))
+        assertEquals("image_url", parts.getJSONObject(1).getString("type"))
+        assertEquals("data:image/jpeg;base64,AAAABBBB", parts.getJSONObject(1).getJSONObject("image_url").getString("url"))
+        assertEquals("data:image/png;base64,CCCC", parts.getJSONObject(2).getJSONObject("image_url").getString("url"))
+
+        val assistantToolMsg = arr.getJSONObject(1)
+        assertTrue(assistantToolMsg.isNull("content"))
+
+        val plainUser = arr.getJSONObject(2)
+        assertEquals("Solo texto", plainUser.getString("content"))
+    }
+
+    @Test
     fun testSessionUpdateDoesNotCascadeDeleteMessages() = kotlinx.coroutines.runBlocking {
         val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>()
         val db = dev.jin.coder.data.OpenCodeDatabase.getInstance(app)

@@ -632,13 +632,33 @@ class BansosClient(
         return WirePrepResult(updatedMessages, wireTools, wireToCaller, validCallerNames)
     }
 
-    private fun buildMessagesJson(messages: List<ChatTurnMessage>): JSONArray {
+    internal fun buildMessagesJson(messages: List<ChatTurnMessage>): JSONArray {
         val arr = JSONArray()
         for (m in messages) {
             val obj = JSONObject().apply {
                 put("role", m.role)
                 if (m.role == "assistant" && m.toolCalls.isNotEmpty() && m.content.isBlank()) {
                     put("content", JSONObject.NULL)
+                } else if (m.role == "user" && m.imageBase64List.isNotEmpty()) {
+                    val parts = JSONArray()
+                    val textContent = m.content.ifBlank { "Analiza la imagen adjunta." }
+                    parts.put(JSONObject().put("type", "text").put("text", textContent))
+                    for (raw in m.imageBase64List) {
+                        val cleaned = raw.trim().replace("\n", "").replace("\r", "")
+                        if (cleaned.isNotEmpty()) {
+                            val dataUrl = if (cleaned.startsWith("data:", ignoreCase = true)) {
+                                cleaned
+                            } else {
+                                "data:image/jpeg;base64,$cleaned"
+                            }
+                            parts.put(
+                                JSONObject()
+                                    .put("type", "image_url")
+                                    .put("image_url", JSONObject().put("url", dataUrl))
+                            )
+                        }
+                    }
+                    put("content", parts)
                 } else {
                     put("content", m.content)
                 }
